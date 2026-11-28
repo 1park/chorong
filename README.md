@@ -56,7 +56,19 @@ brew install chorong-sh/tap/chorong
 
 ### Prebuilt Binaries
 
-Download macOS and Linux binaries directly from
+Install with the shell script (verifies SHA-256 checksums against GitHub Releases):
+
+```sh
+curl -fsSL https://chorong.sh/install.sh | sh
+```
+
+Or install individual tools:
+
+```sh
+curl -fsSL https://chorong.sh/install.sh | sh -s -- decide factory
+```
+
+You can also download macOS and Linux archives directly from
 [GitHub Releases](https://github.com/chorong-sh/chorong/releases).
 
 ### From Source (Go 1.26+, no Bazel required)

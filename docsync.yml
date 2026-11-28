@@ -35,6 +35,7 @@ rules:
       - "release-please-config.json"
       - ".release-please-manifest.json"
       - "CHANGELOG.md"
+      - "install.sh"
     docs:
       - path: AGENTS.md
         section: "## Versioning & Releases"
