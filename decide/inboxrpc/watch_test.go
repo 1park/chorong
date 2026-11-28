@@ -111,6 +111,30 @@ func TestWatcherStartSinceDelta(t *testing.T) {
 	}
 }
 
+func runWatcher(t *testing.T, w *Watcher, buf int) <-chan WatchEvent {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	events := make(chan WatchEvent, buf)
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	w.onReady = func() { close(ready) }
+	go func() {
+		defer close(done)
+		w.Run(ctx, func(ev WatchEvent) {
+			select {
+			case events <- ev:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	<-ready
+	return events
+}
+
 func TestWatcherRunDeliversOnSignal(t *testing.T) {
 	h := newHub(t)
 	h.create(t, &decide.Item{Question: "zero"})
@@ -118,10 +142,7 @@ func TestWatcherRunDeliversOnSignal(t *testing.T) {
 	if _, err := w.Start(0); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	events := make(chan WatchEvent, 1)
-	go w.Run(ctx, func(ev WatchEvent) { events <- ev })
+	events := runWatcher(t, w, 1)
 	h.create(t, &decide.Item{Question: "one"})
 	w.Signal()
 	select {
@@ -292,13 +313,7 @@ func TestWatcherRunWakesOnExternalWrite(t *testing.T) {
 	if _, err := w.Start(0); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	events := make(chan WatchEvent, 4)
-	go w.Run(ctx, func(ev WatchEvent) { events <- ev })
-
-	// Give Run a moment to register the fsnotify watch before writing.
-	time.Sleep(50 * time.Millisecond)
+	events := runWatcher(t, w, 4)
 
 	// External ledger write without calling w.Signal().
 	h.create(t, &decide.Item{Question: "external"})
@@ -395,13 +410,7 @@ func TestWatcherPanelsFSNotifyNoIdleAndStalenessWake(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	events := make(chan WatchEvent, 8)
-	go w.Run(ctx, func(ev WatchEvent) { events <- ev })
-
-	// Give Run a moment to register the fsnotify watch before writing.
-	time.Sleep(50 * time.Millisecond)
+	events := runWatcher(t, w, 8)
 
 	// Confirm no events while idle.
 	select {
@@ -420,7 +429,7 @@ func TestWatcherPanelsFSNotifyNoIdleAndStalenessWake(t *testing.T) {
 		Title:      "CI",
 		Kind:       "kv",
 		Data:       json.RawMessage(`{"ok":true}`),
-		StaleAfter: "150ms",
+		StaleAfter: "300ms",
 	}); err != nil {
 		t.Fatal(err)
 	}

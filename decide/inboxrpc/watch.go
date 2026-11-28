@@ -93,6 +93,9 @@ type Watcher struct {
 	ledgerPolls int
 	statusPolls int
 	draftsPolls int
+
+	// onReady, if non-nil, is called by Run once fsnotify watches are set up.
+	onReady func()
 }
 
 func (w *Watcher) wakeCh() chan struct{} {
@@ -216,6 +219,9 @@ func (w *Watcher) Run(ctx context.Context, emit func(WatchEvent)) {
 	fsw, fsEvents, fsErrors, panelsWatched := w.openFSWatch()
 	if fsw != nil {
 		defer fsw.Close()
+	}
+	if w.onReady != nil {
+		w.onReady()
 	}
 	panelsDir := w.panelsDir()
 	var staleTimer *time.Timer
