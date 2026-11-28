@@ -374,7 +374,7 @@ func classifyPR(ctx context.Context, client GH, lookup *threadLookup, cfg config
 	if err != nil {
 		return PR{}, fmt.Errorf("%s#%d: %w", repo, item.Number, err)
 	}
-	comments := blockingComments(threads, cfg.Author)
+	comments := blockingComments(threads, cfg.Author, cfg.DispatchThreads)
 	id := ExtractID(item.Title, cfg.TitleIDPattern)
 	ci := "unknown"
 	if item.StatusCheckError == "" {
@@ -422,14 +422,14 @@ func classifyPR(ctx context.Context, client GH, lookup *threadLookup, cfg config
 	return out, nil
 }
 
-func blockingComments(threads []gh.Thread, author string) []Comment {
+func blockingComments(threads []gh.Thread, author, dispatchThreads string) []Comment {
 	out := make([]Comment, 0)
 	for _, thread := range threads {
 		if thread.IsResolved || len(thread.Comments) == 0 {
 			continue
 		}
 		last := thread.Comments[len(thread.Comments)-1]
-		if last.Author != nil && strings.EqualFold(last.Author.Login, author) {
+		if dispatchThreads != config.DispatchThreadsUnresolved && last.Author != nil && strings.EqualFold(last.Author.Login, author) {
 			continue
 		}
 		login := ""

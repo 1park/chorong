@@ -1525,3 +1525,54 @@ func TestCIFixInboxConfigResolution(t *testing.T) {
 		t.Fatalf("custom CIFixInbox = %q / %q, want %q", gotCustom.CIFixInbox, gotCustom.CIFixInboxDir(), wantCustom)
 	}
 }
+
+func TestLoadDispatchThreads(t *testing.T) {
+	t.Parallel()
+
+	if got := Defaults().DispatchThreads; got != DispatchThreadsUnaddressed {
+		t.Fatalf("Defaults().DispatchThreads = %q, want %q", got, DispatchThreadsUnaddressed)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "default when omitted", body: "", want: DispatchThreadsUnaddressed},
+		{name: "explicit unaddressed", body: "dispatch_threads=unaddressed\n", want: DispatchThreadsUnaddressed},
+		{name: "explicit unresolved", body: "dispatch_threads=unresolved\n", want: DispatchThreadsUnresolved},
+		{name: "trimmed unresolved", body: "dispatch_threads = unresolved \n", want: DispatchThreadsUnresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(t.TempDir(), "prsync.config")
+			mustWrite(t, p, tc.body)
+			got, err := Load(p)
+			if err != nil {
+				t.Fatalf("Load(%q) unexpected error: %v", tc.body, err)
+			}
+			if got.DispatchThreads != tc.want {
+				t.Fatalf("DispatchThreads = %q, want %q", got.DispatchThreads, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "unknown value", body: "dispatch_threads=all\n"},
+		{name: "empty value", body: "dispatch_threads=\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(t.TempDir(), "bad.config")
+			mustWrite(t, p, tc.body)
+			_, err := Load(p)
+			var keyErr *KeyError
+			if !errors.As(err, &keyErr) || keyErr.Key != "dispatch_threads" {
+				t.Fatalf("Load(%q) error = %v, want KeyError(dispatch_threads)", tc.body, err)
+			}
+		})
+	}
+}

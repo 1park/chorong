@@ -54,5 +54,6 @@ func logStartup(ctx context.Context, command string, cfg config.Config) {
 		"command", command,
 		"config_path", cfg.SourcePath,
 		"concurrency_wait_on", cfg.ConcurrencyWaitOn,
+		"dispatch_threads", cfg.DispatchThreads,
 	)
 }

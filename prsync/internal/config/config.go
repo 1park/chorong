@@ -120,6 +120,12 @@ Do not assume a particular CI provider or build system.
 
 var repoPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
 
+// DispatchThreads values controlling which unresolved review threads are dispatched.
+const (
+	DispatchThreadsUnaddressed = "unaddressed"
+	DispatchThreadsUnresolved  = "unresolved"
+)
+
 // Config is the resolved prsync configuration.
 type Config struct {
 	Repos            []string
@@ -206,6 +212,11 @@ type Config struct {
 	// re-request step in built-in review and resume prompts. off omits it
 	// and states that another tool handles reviewer requests.
 	DispatchRerequest string
+	// DispatchThreads is unaddressed or unresolved. unaddressed (default) skips
+	// unresolved review threads whose last comment is by the PR author.
+	// unresolved includes every unresolved review thread, including author-last
+	// threads.
+	DispatchThreads string
 	// PromptSuffix is appended after a blank line to every rendered dispatch
 	// prompt. Empty leaves prompts unchanged. It is not part of dedupe.
 	PromptSuffix string
@@ -422,6 +433,7 @@ func Defaults() Config {
 		MergePromptTemplate:       defaultMergePromptTemplate,
 		DispatchCatchup:           "rebase",
 		DispatchRerequest:         "on",
+		DispatchThreads:           DispatchThreadsUnaddressed,
 		CIFixPromptTemplate:       defaultCIFixPromptTemplate,
 		DispatchMaxParallel:       1,
 		DispatchLeaseInstruction:  defaultDispatchLeaseInstruction,
@@ -608,6 +620,9 @@ func validateDispatchPromptOptions(c Config) error {
 	if c.DispatchRerequest != "on" && c.DispatchRerequest != "off" {
 		return &KeyError{Key: "dispatch_rerequest", Reason: fmt.Sprintf("invalid value %q", c.DispatchRerequest)}
 	}
+	if c.DispatchThreads != DispatchThreadsUnaddressed && c.DispatchThreads != DispatchThreadsUnresolved {
+		return &KeyError{Key: "dispatch_threads", Reason: fmt.Sprintf("invalid value %q", c.DispatchThreads)}
+	}
 	return nil
 }
 
@@ -792,7 +807,7 @@ func applyOtherKey(cfg *Config, key, val string) error {
 		return nil
 	case "review_threads_ttl", "status_checks_ttl", "pr_view_closed_ttl":
 		return applyCacheTTL(cfg, key, val)
-	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_rerequest":
+	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_rerequest", "dispatch_threads":
 		return applyDispatchPromptOption(cfg, key, val)
 	case "open_missing_tabs", "open_tabs_workspace", "open_tabs_cwd", "open_tabs_agent",
 		"open_tabs_max_per_round", "open_tabs_ready_timeout":
@@ -884,6 +899,8 @@ func applyDispatchPromptOption(cfg *Config, key, val string) error {
 		cfg.DispatchCatchup = strings.TrimSpace(val)
 	case "dispatch_rerequest":
 		cfg.DispatchRerequest = strings.TrimSpace(val)
+	case "dispatch_threads":
+		cfg.DispatchThreads = strings.TrimSpace(val)
 	case "dispatch_max_parallel":
 		return applyPositiveInt(&cfg.DispatchMaxParallel, key, val)
 	}

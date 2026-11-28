@@ -580,6 +580,96 @@ func TestDispatchAddressedWithoutRebaseIsSkipped(t *testing.T) {
 	}
 }
 
+func TestDispatchAuthorLastThreadByDispatchThreadsConfig(t *testing.T) {
+	ghBin, herdrBin := fixtureBins(t)
+	threadsPath := filepath.Join(t.TempDir(), "author-last-threads.json")
+	threadsJSON := `{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "pageInfo": {"hasNextPage": false, "endCursor": null},
+          "nodes": [
+            {
+              "id": "PRRT_author_last",
+              "isResolved": false,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_author_last",
+                    "author": {"login": "alice"},
+                    "path": "src/widget.go",
+                    "line": 42,
+                    "url": "https://github.com/acme/widgets/pull/123#discussion_r99",
+                    "body": "Author reply but still unresolved."
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(threadsPath, []byte(threadsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", threadsPath)
+
+	for _, tc := range []struct {
+		name       string
+		configLine string
+		wantAction string
+	}{
+		{
+			name:       "default skips author-last thread as skipped_addressed",
+			configLine: "",
+			wantAction: dispatch.ActionSkippedAddressed,
+		},
+		{
+			name:       "unaddressed skips author-last thread as skipped_addressed",
+			configLine: "dispatch_threads=unaddressed",
+			wantAction: dispatch.ActionSkippedAddressed,
+		},
+		{
+			name:       "unresolved dispatches author-last thread",
+			configLine: "dispatch_threads=unresolved",
+			wantAction: dispatch.ActionDispatched,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := []string{}
+			if tc.configLine != "" {
+				extra = append(extra, tc.configLine)
+			}
+			statePath := filepath.Join(t.TempDir(), "state.json")
+			cfgPath := writeLiveConfig(t, ghBin, herdrBin, statePath, extra...)
+
+			var stdout, stderr bytes.Buffer
+			code := Execute(context.Background(), []string{"dispatch", "--config", cfgPath, "--go"}, &stdout, &stderr, executor.NewBasicExecutor())
+			if code != ExitOK {
+				t.Fatalf("dispatch --go exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+			}
+			got := decodeDispatch(t, stdout.Bytes())
+			if len(got.Results) != 1 || got.Results[0].Action != tc.wantAction {
+				t.Fatalf("dispatch --go results = %+v, want action %q", got.Results, tc.wantAction)
+			}
+			if tc.wantAction == dispatch.ActionDispatched && !strings.Contains(got.Results[0].RenderedPrompt, "Author reply but still unresolved.") {
+				t.Fatalf("rendered_prompt = %q, want author-last comment body", got.Results[0].RenderedPrompt)
+			}
+
+			// Verify loop uses the same dispatch_threads setting on a fresh state dir.
+			loopStatePath := filepath.Join(t.TempDir(), "state.json")
+			loopCfgPath := writeLiveConfig(t, ghBin, herdrBin, loopStatePath, extra...)
+			res := runSingleLoopRound(t, loopCfgPath)
+			if len(res.Dispatch.Results) != 1 || res.Dispatch.Results[0].Action != tc.wantAction {
+				t.Fatalf("loop dispatch results = %+v, want action %q", res.Dispatch.Results, tc.wantAction)
+			}
+		})
+	}
+}
+
 func TestDispatchNotFoundPR(t *testing.T) {
 	_, herdrBin := fixtureBins(t)
 	cfgPath := writeScanConfig(t, strings.Join([]string{

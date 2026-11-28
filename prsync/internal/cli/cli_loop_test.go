@@ -783,3 +783,66 @@ sleep 5
 		t.Fatalf("doctor detail while paused = %q, want last_gate=gated and pause_reason", doctorDetail)
 	}
 }
+
+func TestCLIDoctorReportsEffectiveDispatchThreads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, herdrBin := fixtureBins(t)
+
+	for _, tc := range []struct {
+		name       string
+		configLine string
+		wantDetail string
+	}{
+		{
+			name:       "default reports unaddressed",
+			configLine: "",
+			wantDetail: "dispatch_threads=unaddressed",
+		},
+		{
+			name:       "explicit unaddressed",
+			configLine: "dispatch_threads=unaddressed\n",
+			wantDetail: "dispatch_threads=unaddressed",
+		},
+		{
+			name:       "explicit unresolved",
+			configLine: "dispatch_threads=unresolved\n",
+			wantDetail: "dispatch_threads=unresolved",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			cfgPath := writeScanConfig(t, "herdr_bin="+herdrBin+"\nstate_file="+filepath.Join(stateDir, "state.json")+"\n"+tc.configLine)
+
+			docOut := runDoctorJSON(t, cfgPath)
+			chk := findDoctorCheck(t, docOut, "dispatch-threads")
+			if chk.Status != toolcli.StatusOK || chk.Detail != tc.wantDetail {
+				t.Fatalf("doctor json dispatch-threads = %+v, want ok / %q", chk, tc.wantDetail)
+			}
+
+			var stdout, stderr bytes.Buffer
+			_ = Execute(context.Background(), []string{"doctor", "--offline", "--config", cfgPath}, &stdout, &stderr, executor.NewBasicExecutor())
+			if !strings.Contains(stdout.String(), tc.wantDetail) {
+				t.Fatalf("doctor human output missing %q:\n%s", tc.wantDetail, stdout.String())
+			}
+		})
+	}
+
+	t.Run("invalid value reports fail", func(t *testing.T) {
+		stateDir := t.TempDir()
+		cfgPath := writeScanConfig(t, "herdr_bin="+herdrBin+"\nstate_file="+filepath.Join(stateDir, "state.json")+"\ndispatch_threads=bogus\n")
+
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{"doctor", "--offline", "--json", "--config", cfgPath}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != 2 {
+			t.Fatalf("doctor exit = %d, want 2; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		}
+		var out toolcli.DoctorOutput
+		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+			t.Fatalf("decode doctor json: %v\nstdout=%s", err, stdout.String())
+		}
+		chk := findDoctorCheck(t, out, "dispatch-threads")
+		if chk.Status != toolcli.StatusFail || !strings.Contains(chk.Detail, "dispatch_threads") {
+			t.Fatalf("doctor invalid dispatch-threads = %+v, want fail mentioning dispatch_threads", chk)
+		}
+	})
+}

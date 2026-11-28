@@ -19,24 +19,45 @@ func newPrsyncTool() toolcli.Tool {
 
 func newPrsyncToolWithConfig(configPath string) toolcli.Tool {
 	return toolcli.Tool{
-		Name:              "prsync",
-		MainPackage:       "github.com/chorong-sh/chorong/prsync/cmd/prsync",
-		SkillText:         skillText,
-		RequiredCommands:  []string{"gh", "git", "herdr"},
-		ExtraDoctorChecks: []toolcli.DoctorCheck{func(_ context.Context, _ bool) toolcli.CheckResult { return doctorLoopCheck(configPath) }},
+		Name:             "prsync",
+		MainPackage:      "github.com/chorong-sh/chorong/prsync/cmd/prsync",
+		SkillText:        skillText,
+		RequiredCommands: []string{"gh", "git", "herdr"},
+		ExtraDoctorCheckGroups: []toolcli.DoctorCheckGroup{
+			func(_ context.Context, _ bool) []toolcli.CheckResult { return doctorPrsyncChecks(configPath) },
+		},
 	}
 }
 
-func doctorLoopCheck(configPath string) toolcli.CheckResult {
+func doctorPrsyncChecks(configPath string) []toolcli.CheckResult {
 	cfg, err := config.Load(configPath)
 	if err != nil {
-		return toolcli.CheckResult{
-			Name:   "loop",
-			Status: toolcli.StatusWarn,
-			Detail: fmt.Sprintf("unknown (config error: %v)", err),
+		return []toolcli.CheckResult{
+			{
+				Name:   "dispatch-threads",
+				Status: toolcli.StatusFail,
+				Detail: fmt.Sprintf("unknown (config error: %v)", err),
+				Hint:   "fix the configuration file syntax or values",
+			},
+			{
+				Name:   "loop",
+				Status: toolcli.StatusWarn,
+				Detail: fmt.Sprintf("unknown (config error: %v)", err),
+			},
 		}
 	}
-	rep := loop.Inspect(filepath.Dir(cfg.StateFile), cfg.SourcePath, configPath != "", time.Now(), loop.DefaultStaleAfter, loop.ProcessAlive)
+	return []toolcli.CheckResult{
+		{
+			Name:   "dispatch-threads",
+			Status: toolcli.StatusOK,
+			Detail: fmt.Sprintf("dispatch_threads=%s", cfg.DispatchThreads),
+		},
+		doctorLoopCheckWithConfig(cfg, configPath != ""),
+	}
+}
+
+func doctorLoopCheckWithConfig(cfg config.Config, explicitConfig bool) toolcli.CheckResult {
+	rep := loop.Inspect(filepath.Dir(cfg.StateFile), cfg.SourcePath, explicitConfig, time.Now(), loop.DefaultStaleAfter, loop.ProcessAlive)
 	switch rep.State {
 	case loop.StateStale:
 		return toolcli.CheckResult{

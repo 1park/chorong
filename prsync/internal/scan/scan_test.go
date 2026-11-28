@@ -402,6 +402,83 @@ func TestRunAuthorLastCommentNotBlocking(t *testing.T) {
 	}
 }
 
+func TestRunDispatchThreadsAuthorLast(t *testing.T) {
+	t.Parallel()
+
+	line := 7
+	tests := []struct {
+		name            string
+		dispatchThreads string
+		wantUnaddressed bool
+		wantCount       int
+	}{
+		{
+			name:            "default skips author-last thread",
+			dispatchThreads: "",
+			wantUnaddressed: false,
+			wantCount:       0,
+		},
+		{
+			name:            "unaddressed skips author-last thread",
+			dispatchThreads: config.DispatchThreadsUnaddressed,
+			wantUnaddressed: false,
+			wantCount:       0,
+		},
+		{
+			name:            "unresolved includes author-last thread and still skips resolved",
+			dispatchThreads: config.DispatchThreadsUnresolved,
+			wantUnaddressed: true,
+			wantCount:       1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Defaults()
+			cfg.Author = "alice"
+			if tc.dispatchThreads != "" {
+				cfg.DispatchThreads = tc.dispatchThreads
+			}
+			g := &scriptGH{
+				list: map[string]listResult{"acme/widgets": {prs: fixturePRs()}},
+				threads: map[int][]gh.Thread{123: {
+					{
+						ID: "PRRT_own", IsResolved: false,
+						Comments: []gh.ThreadComment{{
+							ID: "PRRC_own", Author: &gh.ThreadAuthor{Login: "Alice"},
+							Path: "a.go", Line: &line, URL: "https://example.test/t1", Body: "still thinking on this",
+						}},
+					},
+					{
+						ID: "PRRT_done", IsResolved: true,
+						Comments: []gh.ThreadComment{{
+							ID: "PRRC_done", Author: &gh.ThreadAuthor{Login: "Alice"},
+							Path: "b.go", Line: &line, URL: "https://example.test/t2", Body: "resolved",
+						}},
+					},
+				}},
+			}
+			doc, err := Run(context.Background(), depsWith(g, fixtureHerdr{}), cfg, []string{"acme/widgets"}, fixtureNow)
+			if err != nil {
+				t.Fatalf("Run() unexpected error: %v", err)
+			}
+			pr := doc.PRs[0]
+			if pr.Unaddressed != tc.wantUnaddressed {
+				t.Fatalf("Unaddressed = %v, want %v", pr.Unaddressed, tc.wantUnaddressed)
+			}
+			if len(pr.BlockingComments) != tc.wantCount {
+				t.Fatalf("BlockingComments = %+v, want %d", pr.BlockingComments, tc.wantCount)
+			}
+			if tc.wantCount == 1 {
+				got := pr.BlockingComments[0]
+				if got.ThreadID != "PRRT_own" || got.CommentID != "PRRC_own" || got.Author != "Alice" || !got.HasAuthorReply {
+					t.Fatalf("BlockingComments[0] = %+v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestRunDeletedAuthorIsBlocking(t *testing.T) {
 	t.Parallel()
 

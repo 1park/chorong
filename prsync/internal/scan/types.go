@@ -166,7 +166,8 @@ type SuggestedReviewer struct {
 	Reasons []string `json:"reasons"`
 }
 
-// Comment is one unresolved review thread whose last author is not the PR author.
+// Comment is one unresolved review thread whose last author is not the PR author
+// (or any unresolved review thread when dispatch_threads=unresolved).
 type Comment struct {
 	ThreadID       string `json:"thread_id"`  //nolint:tagliatelle // brief outbound contract
 	CommentID      string `json:"comment_id"` //nolint:tagliatelle // brief outbound contract

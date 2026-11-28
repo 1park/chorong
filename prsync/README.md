@@ -184,6 +184,7 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `merge_prompt_template`    | built-in        | Prompt used with `dispatch --merge`.                        |
 | `dispatch_catchup`         | `rebase`        | `merge`: built-in preambles and conflicts merge, never force-push. |
 | `dispatch_rerequest`       | `on`            | `off`: built-in prompts omit reviewer re-requests.          |
+| `dispatch_threads`         | `unaddressed`   | `unresolved`: dispatch every unresolved thread, including author-last threads. |
 | `ci_fix_prompt_template`   | built-in        | Prompt used with `dispatch --ci-fix`.                       |
 | `ci_fix_inbox`             | `<state_dir>/ci_fix_inbox` | Directory for CI-fix hint JSON requests (gated by `policy_ci_fix`). |
 | `ci_ignore_checks`          | empty           | Check names left out of `ci_state`.                         |
