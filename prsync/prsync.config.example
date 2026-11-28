@@ -110,6 +110,10 @@
 # (default) falls back to the tab signals when agentbus cannot be read,
 # required holds the gate instead, off never asks agentbus.
 # gate_lease=auto
+# Report a workdir lease holder whose agent stays in herdr status
+# "blocked" longer than this Go duration (default 10m; 0 disables).
+# Reported in gate, loop round results, and doctor without taking over.
+# lease_blocked_holder_after=10m
 #
 # Tabs the gate never waits on, for coordinator tabs that never touch
 # the checkout: pane-id globs and tab-label globs, comma-separated.
@@ -217,11 +221,12 @@
 
 # Parallel dispatch: send prompts to up to N PR tabs concurrently without
 # waiting for each to finish before starting the next (default 1 = serial).
-# Values > 1 require gate_lease=required. Every prompt includes
-# dispatch_lease_instruction so agents serialize shared-checkout writes
+# Values > 1 require gate_lease=required, cannot be combined with
+# lease_provider!=off (or lease_claim_cmd/lease_release_cmd), and prepend
+# dispatch_lease_instruction to every prompt so agents serialize writes
 # with agentbus lease claim / agentbus lease release.
 # dispatch_max_parallel=1
-# dispatch_lease_instruction="Shared checkout: all agents share one working copy, so writes are serialized by the agentbus workdir lease. Run `agentbus lease claim --for 40m --why \"PR #{number}\"` before any write (file edits, git checkout/rebase/merge/commit/push, or builds/tests that modify tracked files), and run `agentbus lease release` when done."
+# dispatch_lease_instruction="Shared checkout: all agents share one working copy, so writes are serialized by the agentbus workdir lease. Before you hold the lease, do not read or change the working tree (it may be on another agent's branch); read your branch only through `git show origin/{head}:<path>`, `git diff origin/{base}...origin/{head}`, or `gh`. Run `agentbus lease claim --for 40m --why \"PR #{number}\"` before any checkout, edit, build, or test, and run `agentbus lease release` when done. Never wait for an answer while holding the lease: push or discard your change, leave the tree clean, run `agentbus lease release`, then ask."
 
 # Whitespace-separated settle tokens. Each token becomes its own
 # `herdr agent prompt --until <token>` flag (and `herdr agent wait

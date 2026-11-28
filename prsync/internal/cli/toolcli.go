@@ -9,7 +9,10 @@ import (
 
 	"github.com/chorong-sh/chorong/pkg/toolcli"
 	"github.com/chorong-sh/chorong/prsync/internal/config"
+	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
+	"github.com/chorong-sh/chorong/prsync/internal/herdr"
 	"github.com/chorong-sh/chorong/prsync/internal/loop"
+	executor "github.com/jaeyeom/go-cmdexec"
 	"github.com/spf13/cobra"
 )
 
@@ -24,12 +27,12 @@ func newPrsyncToolWithConfig(configPath string) toolcli.Tool {
 		SkillText:        skillText,
 		RequiredCommands: []string{"gh", "git", "herdr"},
 		ExtraDoctorCheckGroups: []toolcli.DoctorCheckGroup{
-			func(_ context.Context, _ bool) []toolcli.CheckResult { return doctorPrsyncChecks(configPath) },
+			func(ctx context.Context, _ bool) []toolcli.CheckResult { return doctorPrsyncChecks(ctx, configPath) },
 		},
 	}
 }
 
-func doctorPrsyncChecks(configPath string) []toolcli.CheckResult {
+func doctorPrsyncChecks(ctx context.Context, configPath string) []toolcli.CheckResult {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return []toolcli.CheckResult{
@@ -46,18 +49,57 @@ func doctorPrsyncChecks(configPath string) []toolcli.CheckResult {
 			},
 		}
 	}
-	return []toolcli.CheckResult{
+	rep := loop.Inspect(filepath.Dir(cfg.StateFile), cfg.SourcePath, configPath != "", time.Now(), loop.DefaultStaleAfter, loop.ProcessAlive)
+	checks := []toolcli.CheckResult{
 		{
 			Name:   "dispatch-threads",
 			Status: toolcli.StatusOK,
 			Detail: fmt.Sprintf("dispatch_threads=%s", cfg.DispatchThreads),
 		},
-		doctorLoopCheckWithConfig(cfg, configPath != ""),
+		doctorLoopCheckResult(rep),
 	}
+	if chk, ok := doctorBlockedLeaseHolderCheck(ctx, cfg, rep); ok {
+		checks = append(checks, chk)
+	}
+	return checks
 }
 
-func doctorLoopCheckWithConfig(cfg config.Config, explicitConfig bool) toolcli.CheckResult {
-	rep := loop.Inspect(filepath.Dir(cfg.StateFile), cfg.SourcePath, explicitConfig, time.Now(), loop.DefaultStaleAfter, loop.ProcessAlive)
+func doctorBlockedLeaseHolderCheck(ctx context.Context, cfg config.Config, rep loop.StatusReport) (toolcli.CheckResult, bool) {
+	var blocked *dispatch.BlockedLeaseHolder
+	var checked bool
+	if cfg.GateLease != "off" && cfg.LeaseBlockedHolderAfter > 0 {
+		exec := executor.NewBasicExecutor()
+		h := herdr.NewClient(exec, cfg.HerdrBin)
+		p := gateProbes(exec, h)
+		p.Remote = func(machine string) dispatch.RemoteHerdr { return machineHerdr(exec, cfg, machine) }
+		blocked, checked, _ = dispatch.CheckBlockedLeaseHolder(ctx, h, cfg, p, time.Now())
+	}
+	if !checked && rep.State == loop.StateRunning && rep.BlockedLeaseHolder != nil {
+		blocked = rep.BlockedLeaseHolder
+	}
+	if blocked == nil {
+		return toolcli.CheckResult{}, false
+	}
+	who := blocked.Name
+	if who == "" {
+		who = blocked.Handle
+	}
+	pane := blocked.PaneID
+	if blocked.Machine != "" && pane != "" {
+		pane = blocked.PaneID + "@" + blocked.Machine
+	}
+	if pane != "" && pane != who {
+		who = fmt.Sprintf("%s (pane %s)", who, pane)
+	}
+	return toolcli.CheckResult{
+		Name:   "lease-holder",
+		Status: toolcli.StatusWarn,
+		Detail: fmt.Sprintf("lease holder %s on %s has been blocked for %s (since %s; not taking over)", who, blocked.Checkout, blocked.BlockedFor, blocked.BlockedSince.Format(time.RFC3339)),
+		Hint:   "answer or release the blocked agent manually; prsync never takes over the lease",
+	}, true
+}
+
+func doctorLoopCheckResult(rep loop.StatusReport) toolcli.CheckResult {
 	switch rep.State {
 	case loop.StateStale:
 		return toolcli.CheckResult{

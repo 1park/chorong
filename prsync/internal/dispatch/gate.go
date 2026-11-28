@@ -100,6 +100,9 @@ type Result struct {
 	// Notes are checks the gate skipped, such as the dirty-tree check
 	// of another machine's checkout.
 	Notes []string `json:"notes,omitempty"`
+	// BlockedLeaseHolder is set when the checkout's lease holder's agent
+	// has remained in status "blocked" longer than lease_blocked_holder_after.
+	BlockedLeaseHolder *BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // outbound contract
 }
 
 // Busy is one tab, or the dispatch checkout, that holds the gate.
@@ -135,10 +138,14 @@ func gateCheckWithPolicy(ctx context.Context, h Herdr, cfg config.Config, runner
 	if err := gatePrecheck(ctx, h, cfg); err != nil {
 		return Result{}, err
 	}
-	run := &gateRun{roundStart: roundStartFrom(ctx, time.Now())}
+	now := time.Now()
+	if clk := probesFrom(ctx).Clock; clk != nil {
+		now = clk.Now()
+	}
+	run := &gateRun{roundStart: roundStartFrom(ctx, now)}
 	policy := gatePolicyFrom(cfg, runnerPane, matchedTabs)
 	policy.isDispatched = isDispatched
-	res, err := snapshot(ctx, h, policy, run)
+	res, err := snapshotAt(ctx, h, policy, run, now)
 	if err != nil {
 		if errors.Is(err, ErrLeaseRequired) {
 			return Result{
@@ -179,7 +186,7 @@ func waitWithPolicy(ctx context.Context, h Herdr, cfg config.Config, runnerPane 
 	for {
 		policy := gatePolicyFrom(cfg, runnerPane, matchedTabs)
 		policy.isDispatched = isDispatched
-		res, err = snapshot(ctx, h, policy, run)
+		res, err = snapshotAt(ctx, h, policy, run, clock.Now())
 		if err != nil {
 			return res, err
 		}
@@ -255,22 +262,25 @@ func MatchedTabs(doc scan.Document) map[string]struct{} {
 }
 
 type gatePolicy struct {
-	waitOn          string
-	runnerPane      string
-	matched         map[string]struct{}
-	ignoreBlocked   bool
-	cwdMode         string
-	checkout        string
-	ignoreProcs     []string
-	jobMinAge       time.Duration
-	buildTools      []string
-	buildToolIgnore []string
-	pendingQuestion string
-	leaseMode       string
-	exemptPanes     []string
-	exemptTabs      []string
-	parallel        bool
-	isDispatched    func(machine string, holder *LeaseHolder) bool
+	waitOn             string
+	runnerPane         string
+	matched            map[string]struct{}
+	ignoreBlocked      bool
+	cwdMode            string
+	checkout           string
+	ignoreProcs        []string
+	jobMinAge          time.Duration
+	buildTools         []string
+	buildToolIgnore    []string
+	pendingQuestion    string
+	leaseMode          string
+	blockedHolderAfter time.Duration
+	stateDir           string
+	configPath         string
+	exemptPanes        []string
+	exemptTabs         []string
+	parallel           bool
+	isDispatched       func(machine string, holder *LeaseHolder) bool
 	// machines are the other herdr machines whose tabs are waited on.
 	machines []string
 	// machine is set when the gate checks another machine's checkout
@@ -309,22 +319,25 @@ func gatePolicyFrom(cfg config.Config, runnerPane string, matched map[string]str
 		mode = "any"
 	}
 	p := gatePolicy{
-		waitOn:          cfg.ConcurrencyWaitOn,
-		runnerPane:      runnerPane,
-		matched:         matched,
-		ignoreBlocked:   cfg.ConcurrencyIgnoreBlocked,
-		cwdMode:         mode,
-		checkout:        cfg.Checkout,
-		ignoreProcs:     cfg.GateIgnoreProcs,
-		jobMinAge:       cfg.GateJobMinAge,
-		exemptPanes:     cfg.GateExemptPanes,
-		exemptTabs:      cfg.GateExemptTabs,
-		buildTools:      cfg.GateBuildTools,
-		buildToolIgnore: cfg.GateBuildToolIgnore,
-		pendingQuestion: cfg.GatePendingQuestion,
-		leaseMode:       cfg.GateLease,
-		parallel:        cfg.DispatchMaxParallel > 1,
-		machines:        gateMachines(cfg, matched),
+		waitOn:             cfg.ConcurrencyWaitOn,
+		runnerPane:         runnerPane,
+		matched:            matched,
+		ignoreBlocked:      cfg.ConcurrencyIgnoreBlocked,
+		cwdMode:            mode,
+		checkout:           cfg.Checkout,
+		ignoreProcs:        cfg.GateIgnoreProcs,
+		jobMinAge:          cfg.GateJobMinAge,
+		exemptPanes:        cfg.GateExemptPanes,
+		exemptTabs:         cfg.GateExemptTabs,
+		buildTools:         cfg.GateBuildTools,
+		buildToolIgnore:    cfg.GateBuildToolIgnore,
+		pendingQuestion:    cfg.GatePendingQuestion,
+		leaseMode:          cfg.GateLease,
+		blockedHolderAfter: cfg.LeaseBlockedHolderAfter,
+		stateDir:           resolvedStateDir(cfg),
+		configPath:         cfg.SourcePath,
+		parallel:           cfg.DispatchMaxParallel > 1,
+		machines:           gateMachines(cfg, matched),
 	}
 	if m := cfg.GateMachine(); m != "" {
 		// The machine is always read: an unreachable one is unsafe.
@@ -361,6 +374,10 @@ func hasTabOn(matched map[string]struct{}, machine string) bool {
 }
 
 func snapshot(ctx context.Context, h Herdr, policy gatePolicy, run *gateRun) (Result, error) {
+	return snapshotAt(ctx, h, policy, run, time.Now())
+}
+
+func snapshotAt(ctx context.Context, h Herdr, policy gatePolicy, run *gateRun, now time.Time) (Result, error) {
 	probes := &snapshotProbes{Probes: probesFrom(ctx), run: run, jobs: make(map[string]struct{})}
 	agents, down, lease, err := collectSnapshotInputs(ctx, h, policy, probes)
 	if err != nil {
@@ -379,8 +396,19 @@ func snapshot(ctx context.Context, h Herdr, policy gatePolicy, run *gateRun) (Re
 	if lease.unavailable != nil {
 		unavailable = append(unavailable, *lease.unavailable)
 	}
+	blockedHolder := probes.evaluateBlockedLeaseHolder(ctx, h, policy, lease, now)
 	run.prevJobs = probes.jobs
-	res := Result{Safe: len(busy) == 0, Busy: busy, SignalUnavailable: unavailable, Ignored: probes.ignored, Exempt: exempt}
+	res := Result{
+		Safe:               len(busy) == 0,
+		Busy:               busy,
+		SignalUnavailable:  unavailable,
+		Ignored:            probes.ignored,
+		Exempt:             exempt,
+		BlockedLeaseHolder: blockedHolder,
+	}
+	if blockedHolder != nil {
+		res.Notes = append(res.Notes, blockedLeaseHolderSummary(blockedHolder))
+	}
 	return finishSnapshotResult(ctx, policy, probes, lease, down, res), nil
 }
 
@@ -391,6 +419,7 @@ func collectSnapshotInputs(ctx context.Context, h Herdr, policy gatePolicy, prob
 		if agents, err = h.AgentList(ctx); err != nil {
 			return nil, nil, leaseVerdict{}, fmt.Errorf("agent list: %w", err)
 		}
+		probes.localAgents, probes.localAgentsOK = agents, true
 	}
 	lease, err := probes.lease(ctx, policy)
 	if err != nil {
@@ -413,7 +442,7 @@ func finishSnapshotResult(ctx context.Context, policy gatePolicy, probes *snapsh
 		// herdr --machine runs only herdr API calls, so the checkout's
 		// git state (and its build tools) cannot be read there.
 		res.Machine, res.LeaseKey = policy.machine, policy.leaseKey
-		res.Notes = []string{"checkout not inspected on " + policy.machine}
+		res.Notes = append(res.Notes, "checkout not inspected on "+policy.machine)
 		if len(down) > 0 {
 			res.Safe = false
 			res.Reason = "machine " + policy.machine + " unreachable"
@@ -450,6 +479,10 @@ func remoteAgents(ctx context.Context, machines []string, probes *snapshotProbes
 			list, err = client.AgentList(ctx)
 		}
 		if err != nil {
+			if probes.remoteAgentsCache == nil {
+				probes.remoteAgentsCache = make(map[string]remoteAgentList)
+			}
+			probes.remoteAgentsCache[m] = remoteAgentList{err: err}
 			cause := err.Error()
 			if ue := remotecall.AsUnreachable(err); ue != nil {
 				cause = ue.Cause
@@ -463,10 +496,16 @@ func remoteAgents(ctx context.Context, machines []string, probes *snapshotProbes
 			probes.remotes = make(map[string]RemoteHerdr)
 		}
 		probes.remotes[m] = client
+		if probes.remoteAgentsCache == nil {
+			probes.remoteAgentsCache = make(map[string]remoteAgentList)
+		}
+		machineList := make([]herdr.Agent, 0, len(list))
 		for _, a := range list {
 			a.Machine = m
+			machineList = append(machineList, a)
 			agents = append(agents, a)
 		}
+		probes.remoteAgentsCache[m] = remoteAgentList{agents: machineList}
 	}
 	return agents, down
 }

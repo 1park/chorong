@@ -81,10 +81,11 @@ const (
 
 // Document is the outbound dispatch JSON document.
 type Document struct {
-	GeneratedAt string      `json:"generated_at"` //nolint:tagliatelle // brief outbound contract
-	DryRun      bool        `json:"dry_run"`      //nolint:tagliatelle // brief outbound contract
-	Results     []Item      `json:"results"`
-	Summary     *RunSummary `json:"summary,omitempty"`
+	GeneratedAt        string              `json:"generated_at"` //nolint:tagliatelle // brief outbound contract
+	DryRun             bool                `json:"dry_run"`      //nolint:tagliatelle // brief outbound contract
+	Results            []Item              `json:"results"`
+	Summary            *RunSummary         `json:"summary,omitempty"`
+	BlockedLeaseHolder *BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // outbound contract
 }
 
 // RunSummary summarizes a parallel live dispatch run.

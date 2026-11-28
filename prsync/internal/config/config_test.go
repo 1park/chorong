@@ -1433,9 +1433,22 @@ func TestLoadParallelConfigAndValidation(t *testing.T) {
 	if def.DispatchMaxParallel != 1 {
 		t.Fatalf("DispatchMaxParallel default = %d, want 1", def.DispatchMaxParallel)
 	}
-	if !strings.Contains(def.DispatchLeaseInstruction, "agentbus lease claim") ||
-		!strings.Contains(def.DispatchLeaseInstruction, "agentbus lease release") {
-		t.Fatalf("DispatchLeaseInstruction default = %q, want lease claim & release commands", def.DispatchLeaseInstruction)
+	if def.LeaseBlockedHolderAfter != 10*time.Minute {
+		t.Fatalf("LeaseBlockedHolderAfter default = %s, want 10m", def.LeaseBlockedHolderAfter)
+	}
+	for _, want := range []string{
+		"agentbus lease claim",
+		"agentbus lease release",
+		"do not read or change the working tree",
+		"git show origin/{head}:<path>",
+		"git diff origin/{base}...origin/{head}",
+		"before any checkout, edit, build, or test",
+		"Never wait for an answer while holding the lease",
+		"leave the tree clean",
+	} {
+		if !strings.Contains(def.DispatchLeaseInstruction, want) {
+			t.Fatalf("DispatchLeaseInstruction default missing %q: %q", want, def.DispatchLeaseInstruction)
+		}
 	}
 	if def.Policy.LedgerFileConfigured {
 		t.Fatal("LedgerFileConfigured default = true, want false")
@@ -1446,6 +1459,7 @@ func TestLoadParallelConfigAndValidation(t *testing.T) {
 	mustWrite(t, okPath, strings.Join([]string{
 		"dispatch_max_parallel=3",
 		"gate_lease=required",
+		"lease_blocked_holder_after=15m",
 		`dispatch_lease_instruction="Claim PR #{number} before writing; release after"`,
 		"dispatch_ledger_file=" + filepath.Join(dir, "ledger.jsonl"),
 	}, "\n")+"\n")
@@ -1456,11 +1470,25 @@ func TestLoadParallelConfigAndValidation(t *testing.T) {
 	if got.DispatchMaxParallel != 3 {
 		t.Fatalf("DispatchMaxParallel = %d, want 3", got.DispatchMaxParallel)
 	}
+	if got.LeaseBlockedHolderAfter != 15*time.Minute {
+		t.Fatalf("LeaseBlockedHolderAfter = %s, want 15m", got.LeaseBlockedHolderAfter)
+	}
 	if got.DispatchLeaseInstruction != "Claim PR #{number} before writing; release after" {
 		t.Fatalf("DispatchLeaseInstruction = %q", got.DispatchLeaseInstruction)
 	}
 	if !got.Policy.LedgerFileConfigured {
 		t.Fatal("LedgerFileConfigured = false, want true")
+	}
+
+	// Zero disables blocked-holder detection.
+	zeroPath := filepath.Join(dir, "zero.config")
+	mustWrite(t, zeroPath, "lease_blocked_holder_after=0\n")
+	gotZero, err := Load(zeroPath)
+	if err != nil {
+		t.Fatalf("Load(zero) unexpected error: %v", err)
+	}
+	if gotZero.LeaseBlockedHolderAfter != 0 {
+		t.Fatalf("LeaseBlockedHolderAfter = %s, want 0", gotZero.LeaseBlockedHolderAfter)
 	}
 
 	for _, tc := range []struct {
@@ -1475,6 +1503,13 @@ func TestLoadParallelConfigAndValidation(t *testing.T) {
 		{name: "parallel with auto lease", body: "dispatch_max_parallel=3\ngate_lease=auto\n", key: "gate_lease"},
 		{name: "parallel with off lease", body: "dispatch_max_parallel=3\ngate_lease=off\n", key: "gate_lease"},
 		{name: "parallel with empty lease instruction", body: "dispatch_max_parallel=2\ngate_lease=required\ndispatch_lease_instruction=\n", key: "dispatch_lease_instruction"},
+		{name: "parallel with file lease provider", body: "dispatch_max_parallel=2\ngate_lease=required\nlease_provider=file\n", key: "lease_provider"},
+		{name: "parallel with agentbus lease provider", body: "dispatch_max_parallel=2\ngate_lease=required\nlease_provider=agentbus\n", key: "lease_provider"},
+		{name: "parallel with command lease provider", body: "dispatch_max_parallel=2\ngate_lease=required\nlease_provider=command\nlease_claim_cmd=true\n", key: "lease_provider"},
+		{name: "parallel with lease_claim_cmd", body: "dispatch_max_parallel=2\ngate_lease=required\nlease_claim_cmd=true\n", key: "lease_claim_cmd"},
+		{name: "parallel with lease_release_cmd", body: "dispatch_max_parallel=2\ngate_lease=required\nlease_release_cmd=true\n", key: "lease_release_cmd"},
+		{name: "negative lease_blocked_holder_after", body: "lease_blocked_holder_after=-1m\n", key: "lease_blocked_holder_after"},
+		{name: "invalid lease_blocked_holder_after", body: "lease_blocked_holder_after=soon\n", key: "lease_blocked_holder_after"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -284,6 +284,37 @@ func TestDispatchParallel3With5PRsFakeHerdrAndAgentbus(t *testing.T) {
 }
 
 func TestDispatchParallelRefusesWithoutLeaseAndAllowsDirtyUnderDispatchedLease(t *testing.T) {
+	t.Run("parallel with prsync lease hook refuses", func(t *testing.T) {
+		ghBin, herdrBin := fixtureBins(t)
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(t.TempDir(), "state.json"),
+			"gate_lease=required",
+			"lease_provider=command",
+			"lease_claim_cmd=true",
+		)
+		raw := mustScanJSON(t, parallelScanDoc(1))
+		restore := swapStdin(t, string(raw))
+		defer restore()
+
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{"dispatch", "--stdin", "--config", cfgPath, "--go", "--parallel", "2"}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitUsage {
+			t.Fatalf("dispatch exit = %d, want %d, stderr=%q", code, ExitUsage, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "lease_provider") {
+			t.Fatalf("dispatch stderr = %q, want lease_provider error", stderr.String())
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		code = Execute(context.Background(), []string{"loop", "--config", cfgPath, "--parallel", "2", "--max-rounds", "1"}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitUsage {
+			t.Fatalf("loop exit = %d, want %d, stderr=%q", code, ExitUsage, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "lease_provider") {
+			t.Fatalf("loop stderr = %q, want lease_provider error", stderr.String())
+		}
+	})
+
 	t.Run("parallel without gate_lease=required fails", func(t *testing.T) {
 		ghBin, herdrBin := fixtureBins(t)
 		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(t.TempDir(), "state.json"))

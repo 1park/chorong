@@ -60,6 +60,9 @@ func parallelPrecheck(ctx context.Context, h Herdr, cfg config.Config, cands []C
 	if cfg.GateLease != "required" {
 		return fmt.Errorf("%w: parallel dispatch (--parallel %d) requires gate_lease=required", ErrLeaseRequired, cfg.DispatchMaxParallel)
 	}
+	if key, reason := config.PrsyncLeaseHookConflict(cfg); key != "" {
+		return fmt.Errorf("%w: %s: %s", ErrLeaseRequired, key, reason)
+	}
 	probes := probesFrom(ctx)
 	if probes.Lease == nil {
 		return fmt.Errorf("%w: no agentbus lease probe available", ErrLeaseRequired)
@@ -152,45 +155,47 @@ type workerJob struct {
 }
 
 type workerDone struct {
-	idx         int
-	cand        Candidate
-	item        Item
-	prKey       string
-	tabKey      string
-	paneKey     string
-	gateStopErr error
-	fatalErr    error
+	idx           int
+	cand          Candidate
+	item          Item
+	prKey         string
+	tabKey        string
+	paneKey       string
+	blockedHolder *BlockedLeaseHolder
+	gateStopErr   error
+	fatalErr      error
 }
 
 type parallelCoordinator struct {
-	ctx         context.Context
-	h           Herdr
-	store       StateStore
-	cfg         config.Config
-	req         Request
-	now         time.Time
-	cands       []Candidate
-	st          State
-	matched     map[string]struct{}
-	clock       Clock
-	sleeper     Sleeper
-	budget      *tabBudget
-	openMu      sync.Mutex
-	gateMu      sync.Mutex
-	stopGate    atomic.Bool
-	dispatched  *dispatchedSet
-	results     []Item
-	pending     []int
-	inFlightPR  map[string]struct{}
-	inFlightTab map[string]struct{}
-	inFlightPan map[string]struct{}
-	active      int
-	maxInFlight int
-	stopping    bool
-	gateErr     error
-	fatalErr    error
-	settledTO   bool
-	doneCh      chan workerDone
+	ctx           context.Context
+	h             Herdr
+	store         StateStore
+	cfg           config.Config
+	req           Request
+	now           time.Time
+	cands         []Candidate
+	st            State
+	matched       map[string]struct{}
+	clock         Clock
+	sleeper       Sleeper
+	budget        *tabBudget
+	openMu        sync.Mutex
+	gateMu        sync.Mutex
+	stopGate      atomic.Bool
+	dispatched    *dispatchedSet
+	results       []Item
+	pending       []int
+	inFlightPR    map[string]struct{}
+	inFlightTab   map[string]struct{}
+	inFlightPan   map[string]struct{}
+	active        int
+	maxInFlight   int
+	stopping      bool
+	gateErr       error
+	fatalErr      error
+	settledTO     bool
+	blockedHolder *BlockedLeaseHolder
+	doneCh        chan workerDone
 }
 
 func dispatchLiveParallel(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, now time.Time, cands []Candidate, doc Document) (Document, error) {
@@ -232,6 +237,7 @@ func dispatchLiveParallel(ctx context.Context, h Herdr, store StateStore, cfg co
 	pc.runLoop()
 
 	doc.Results = pc.results
+	doc.BlockedLeaseHolder = pc.blockedHolder
 	summary := summarizeParallel(doc.Results, pc.maxInFlight)
 	doc.Summary = &summary
 	logParallelSummary(ctx, summary)
@@ -443,39 +449,42 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 		item := gateTimeoutItem(c, res.Busy, pc.req.Doc)
 		logResult(pc.ctx, item)
 		return workerDone{
-			idx:         j.idx,
-			cand:        c,
-			item:        item,
-			prKey:       j.prKey,
-			tabKey:      j.tabKey,
-			paneKey:     j.paneKey,
-			gateStopErr: fmt.Errorf("%w: %s", ErrTimeout, item.Detail),
+			idx:           j.idx,
+			cand:          c,
+			item:          item,
+			prKey:         j.prKey,
+			tabKey:        j.tabKey,
+			paneKey:       j.paneKey,
+			blockedHolder: res.BlockedLeaseHolder,
+			gateStopErr:   fmt.Errorf("%w: %s", ErrTimeout, item.Detail),
 		}
 	}
 	if errors.Is(err, ErrDirtyTree) {
 		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionGateUnsafe, Detail: res.Reason}
 		logResult(pc.ctx, item)
 		return workerDone{
-			idx:         j.idx,
-			cand:        c,
-			item:        item,
-			prKey:       j.prKey,
-			tabKey:      j.tabKey,
-			paneKey:     j.paneKey,
-			gateStopErr: fmt.Errorf("%w: %s", ErrDirtyTree, res.Reason),
+			idx:           j.idx,
+			cand:          c,
+			item:          item,
+			prKey:         j.prKey,
+			tabKey:        j.tabKey,
+			paneKey:       j.paneKey,
+			blockedHolder: res.BlockedLeaseHolder,
+			gateStopErr:   fmt.Errorf("%w: %s", ErrDirtyTree, res.Reason),
 		}
 	}
 	if err != nil {
 		failed := failItem(c, err)
 		logResult(pc.ctx, failed)
 		return workerDone{
-			idx:      j.idx,
-			cand:     c,
-			item:     failed,
-			prKey:    j.prKey,
-			tabKey:   j.tabKey,
-			paneKey:  j.paneKey,
-			fatalErr: err,
+			idx:           j.idx,
+			cand:          c,
+			item:          failed,
+			prKey:         j.prKey,
+			tabKey:        j.tabKey,
+			paneKey:       j.paneKey,
+			blockedHolder: res.BlockedLeaseHolder,
+			fatalErr:      err,
 		}
 	}
 
@@ -489,12 +498,13 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	item := markOpenedTab(sendPrompt(pc.ctx, pc.h, pc.cfg, c, pc.req, pc.clock, pc.sleeper), openedTab)
 	logResult(pc.ctx, item)
 	return workerDone{
-		idx:     j.idx,
-		cand:    c,
-		item:    item,
-		prKey:   j.prKey,
-		tabKey:  j.tabKey,
-		paneKey: j.paneKey,
+		idx:           j.idx,
+		cand:          c,
+		item:          item,
+		prKey:         j.prKey,
+		tabKey:        j.tabKey,
+		paneKey:       j.paneKey,
+		blockedHolder: res.BlockedLeaseHolder,
 	}
 }
 
@@ -508,6 +518,9 @@ func (pc *parallelCoordinator) handleDone(done workerDone) {
 		delete(pc.inFlightPan, done.paneKey)
 	}
 	pc.results[done.idx] = done.item
+	if done.blockedHolder != nil {
+		pc.blockedHolder = done.blockedHolder
+	}
 	pc.persistWorkerOutcome(done)
 	pc.applyWorkerStop(done)
 }

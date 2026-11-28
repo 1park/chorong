@@ -38,12 +38,14 @@ type LeaseStatus struct {
 	Holder   *LeaseHolder `json:"holder"`
 }
 
-// LeaseHolder is the lease holder. Deadline is RFC 3339, or empty for
-// the user's pause.
+// LeaseHolder is the lease holder. Since and Deadline are RFC 3339, or
+// empty for the user's pause.
 type LeaseHolder struct {
 	Handle   string `json:"handle"`
 	Name     string `json:"name"`
+	Since    string `json:"since,omitempty"`
 	Deadline string `json:"deadline"`
+	Why      string `json:"why,omitempty"`
 }
 
 // LeaseSource reads the agentbus workdir lease of a checkout.
@@ -120,6 +122,7 @@ func (a AgentbusLease) run(ctx context.Context, out any, args ...string) error {
 type leaseVerdict struct {
 	read        bool
 	free        bool
+	status      LeaseStatus
 	hold        *Busy
 	unavailable *Unavailable
 }
@@ -217,7 +220,7 @@ func (s *snapshotProbes) leaseUnreadable(ctx context.Context, policy gatePolicy,
 
 func (s *snapshotProbes) leaseRead(policy gatePolicy, st LeaseStatus) leaseVerdict {
 	s.run.leaseWarned = ""
-	out := leaseVerdict{read: true, free: st.State == "free"}
+	out := leaseVerdict{read: true, free: st.State == "free", status: st}
 	if policy.parallel {
 		switch st.State {
 		case "free":

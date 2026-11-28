@@ -370,8 +370,13 @@ func Run(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req 
 		DryRun:      cfg.DryRun,
 		Results:     []Item{},
 	}
-	if cfg.DispatchMaxParallel > 1 && cfg.GateLease != "required" {
-		return doc, fmt.Errorf("%w: parallel dispatch (--parallel %d) requires gate_lease=required", ErrLeaseRequired, cfg.DispatchMaxParallel)
+	if cfg.DispatchMaxParallel > 1 {
+		if cfg.GateLease != "required" {
+			return doc, fmt.Errorf("%w: parallel dispatch (--parallel %d) requires gate_lease=required", ErrLeaseRequired, cfg.DispatchMaxParallel)
+		}
+		if key, reason := config.PrsyncLeaseHookConflict(cfg); key != "" {
+			return doc, fmt.Errorf("%w: %s: %s", ErrLeaseRequired, key, reason)
+		}
 	}
 	cands, err := Candidates(req.Doc, req.PRs)
 	if err != nil {
@@ -488,6 +493,9 @@ func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg confi
 		return doc, liveStep{}
 	}
 	res, err := Wait(ctx, h, exemptNewPane(gateConfig(cfg, c.Repo), c.PR.Tab, openedTab), req.RunnerPane, matched, clock, sleeper)
+	if res.BlockedLeaseHolder != nil {
+		doc.BlockedLeaseHolder = res.BlockedLeaseHolder
+	}
 	if errors.Is(err, ErrTimeout) {
 		item = gateTimeoutItem(c, res.Busy, req.Doc)
 		logResult(ctx, item)
@@ -946,6 +954,9 @@ func annotateGate(ctx context.Context, h Herdr, cfg config.Config, req Request, 
 	res, err := GateCheck(ctx, h, cfg, req.RunnerPane, MatchedTabs(req.Doc))
 	if err != nil {
 		return fmt.Errorf("gate: %w", err)
+	}
+	if res.BlockedLeaseHolder != nil {
+		doc.BlockedLeaseHolder = res.BlockedLeaseHolder
 	}
 	busy := ""
 	busySignal := ""

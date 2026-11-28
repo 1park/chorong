@@ -102,6 +102,9 @@ type Probes struct {
 	// Self is this process. It and its ancestors never hold the gate as
 	// a build tool, so `make` running prsync does not block itself.
 	Self int
+	// Clock supplies wall-clock time for blocked-holder threshold checks.
+	// Nil defaults to real time.
+	Clock Clock
 }
 
 type probesCtxKey struct{}
@@ -187,6 +190,16 @@ type gateRun struct {
 	leaseGuardedKnown bool
 	// leaseWarned is the last lease error logged.
 	leaseWarned string
+	// blockedLeaseSince tracks when a lease holder's agent was first
+	// observed in status "blocked", keyed by checkout + "\x00" + handle.
+	blockedLeaseSince map[string]time.Time
+	// warnedBlockedHolder deduplicates gate_lease_holder_blocked warnings.
+	warnedBlockedHolder map[string]struct{}
+}
+
+type remoteAgentList struct {
+	agents []herdr.Agent
+	err    error
 }
 
 // snapshotProbes caches one process table, decide listing, and tab
@@ -194,6 +207,12 @@ type gateRun struct {
 type snapshotProbes struct {
 	Probes
 	run *gateRun
+
+	localAgents    []herdr.Agent
+	localAgentsErr error
+	localAgentsOK  bool
+
+	remoteAgentsCache map[string]remoteAgentList
 
 	procs    []Process
 	procsErr error

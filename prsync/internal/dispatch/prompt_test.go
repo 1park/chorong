@@ -759,6 +759,53 @@ func TestRenderPromptLeaseInstructionOnlyWhenParallel(t *testing.T) {
 	if !strings.HasPrefix(parallel, "Shared checkout:") {
 		t.Fatalf("lease instruction should lead the prompt, got: %q", parallel)
 	}
+	for _, want := range []string{
+		"do not read or change the working tree",
+		"git show origin/fix-widget:<path>",
+		"git diff origin/main...origin/fix-widget",
+		"before any checkout, edit, build, or test",
+		"Never wait for an answer while holding the lease",
+		"leave the tree clean",
+	} {
+		if !strings.Contains(parallel, want) {
+			t.Fatalf("parallel prompt missing %q: %q", want, parallel)
+		}
+	}
+
+	// Verify the instruction text appears in every prompt kind in parallel mode.
+	mqPR := pr
+	mqPR.Actions = []scan.Action{{Name: scan.ActionMergeQueueFix, CommentURL: "https://example.com/rca"}}
+	parkCfg := cfg
+	parkCfg.DispatchParkMode = "on"
+	parkCfg.DispatchAskTo = "manager"
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+		req  Request
+		pr   scan.PR
+	}{
+		{name: "comment", cfg: cfg, req: Request{}, pr: pr},
+		{name: "rebase", cfg: cfg, req: Request{Rebase: true}, pr: pr},
+		{name: "merge", cfg: cfg, req: Request{Merge: true}, pr: pr},
+		{name: "ci-fix", cfg: cfg, req: Request{CIFix: true, Hint: "test failed"}, pr: pr},
+		{name: "merge-queue-fix", cfg: cfg, req: Request{}, pr: mqPR},
+		{name: "job-park", cfg: parkCfg, req: Request{Job: &Job{ID: "j-1", Runner: "r"}}, pr: pr},
+		{name: "job-resume", cfg: parkCfg, req: Request{Job: &Job{ID: "j-1", Runner: "r", Saved: "fix-widget", Answer: "ok"}}, pr: pr},
+	} {
+		got := renderPrompt(tc.cfg, tc.req, tc.pr)
+		for _, want := range []string{
+			"Shared checkout:",
+			"git show origin/fix-widget:<path>",
+			"git diff origin/main...origin/fix-widget",
+			`agentbus lease claim --for 40m --why "PR #123"`,
+			"Never wait for an answer while holding the lease",
+			"agentbus lease release",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s prompt missing %q:\n%s", tc.name, want, got)
+			}
+		}
+	}
 
 	cfg.DispatchLeaseInstruction = "Run custom-lease take --pr {number} before write and custom-lease drop when finished."
 	custom := renderPrompt(cfg, Request{}, pr)

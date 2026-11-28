@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
 	"github.com/google/renameio/v2"
 )
 
@@ -21,19 +22,20 @@ const (
 
 // Heartbeat records the running loop's PID, round number, and timestamps.
 type Heartbeat struct {
-	PID            int       `json:"pid"`
-	ConfigPath     string    `json:"config_path,omitempty"` //nolint:tagliatelle // state file schema
-	Round          int       `json:"round"`
-	State          string    `json:"state"`
-	StartedAt      time.Time `json:"started_at"`                 //nolint:tagliatelle // state file schema
-	UpdatedAt      time.Time `json:"updated_at"`                 //nolint:tagliatelle // state file schema
-	LastRoundStart time.Time `json:"last_round_start,omitempty"` //nolint:tagliatelle // state file schema
-	LastRoundEnd   time.Time `json:"last_round_end,omitempty"`   //nolint:tagliatelle // state file schema
-	LastGateResult string    `json:"last_gate_result,omitempty"` //nolint:tagliatelle // state file schema
-	LastGateReason string    `json:"last_gate_reason,omitempty"` //nolint:tagliatelle // state file schema
-	PauseKind      string    `json:"pause_kind,omitempty"`       //nolint:tagliatelle // state file schema
-	PauseReason    string    `json:"pause_reason,omitempty"`     //nolint:tagliatelle // state file schema
-	PausedUntil    time.Time `json:"paused_until,omitempty"`     //nolint:tagliatelle // state file schema
+	PID                int                          `json:"pid"`
+	ConfigPath         string                       `json:"config_path,omitempty"` //nolint:tagliatelle // state file schema
+	Round              int                          `json:"round"`
+	State              string                       `json:"state"`
+	StartedAt          time.Time                    `json:"started_at"`                     //nolint:tagliatelle // state file schema
+	UpdatedAt          time.Time                    `json:"updated_at"`                     //nolint:tagliatelle // state file schema
+	LastRoundStart     time.Time                    `json:"last_round_start,omitempty"`     //nolint:tagliatelle // state file schema
+	LastRoundEnd       time.Time                    `json:"last_round_end,omitempty"`       //nolint:tagliatelle // state file schema
+	LastGateResult     string                       `json:"last_gate_result,omitempty"`     //nolint:tagliatelle // state file schema
+	LastGateReason     string                       `json:"last_gate_reason,omitempty"`     //nolint:tagliatelle // state file schema
+	PauseKind          string                       `json:"pause_kind,omitempty"`           //nolint:tagliatelle // state file schema
+	PauseReason        string                       `json:"pause_reason,omitempty"`         //nolint:tagliatelle // state file schema
+	PausedUntil        time.Time                    `json:"paused_until,omitempty"`         //nolint:tagliatelle // state file schema
+	BlockedLeaseHolder *dispatch.BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // state file schema
 }
 
 // WriteHeartbeat atomically persists hb to path.

@@ -345,6 +345,10 @@ type Config struct {
 	// agentbus workdir lease for a guarded checkout; required also
 	// holds the gate when the lease cannot be read.
 	GateLease string
+	// LeaseBlockedHolderAfter is how long a workdir lease holder's agent
+	// may remain in herdr status "blocked" before gate, loop, and doctor
+	// report it (0 disables; default 10m).
+	LeaseBlockedHolderAfter time.Duration
 	// GateExemptPanes are pane-id globs, and GateExemptTabs tab-label
 	// globs, that the gate never waits on.
 	GateExemptPanes []string
@@ -470,6 +474,7 @@ func Defaults() Config {
 		GateBuildToolIgnore:       slices.Clone(procinfo.DefaultBuildToolIgnore),
 		GatePendingQuestion:       "decide",
 		GateLease:                 "auto",
+		LeaseBlockedHolderAfter:   10 * time.Minute,
 		WakeBeforePrompt:          "auto",
 		GateJobMinAge:             procinfo.DefaultJobMinAge,
 		OpenTabsAgent:             []string{"claude"},
@@ -603,12 +608,18 @@ func validateGateAndDispatch(c Config) error {
 	if c.GateLease != "auto" && c.GateLease != "off" && c.GateLease != "required" {
 		return &KeyError{Key: "gate_lease", Reason: fmt.Sprintf("invalid value %q", c.GateLease)}
 	}
+	if c.LeaseBlockedHolderAfter < 0 {
+		return &KeyError{Key: "lease_blocked_holder_after", Reason: "must be >= 0"}
+	}
 	if c.DispatchMaxParallel < 1 {
 		return &KeyError{Key: "dispatch_max_parallel", Reason: "must be >= 1"}
 	}
 	if c.DispatchMaxParallel > 1 {
 		if c.GateLease != "required" {
 			return &KeyError{Key: "gate_lease", Reason: "must be required when dispatch_max_parallel > 1"}
+		}
+		if key, reason := PrsyncLeaseHookConflict(c); key != "" {
+			return &KeyError{Key: key, Reason: reason}
 		}
 		if strings.TrimSpace(c.DispatchLeaseInstruction) == "" {
 			return &KeyError{Key: "dispatch_lease_instruction", Reason: "must be non-empty when dispatch_max_parallel > 1"}
@@ -618,6 +629,22 @@ func validateGateAndDispatch(c Config) error {
 		return &KeyError{Key: "wake_before_prompt", Reason: fmt.Sprintf("invalid value %q", c.WakeBeforePrompt)}
 	}
 	return nil
+}
+
+// PrsyncLeaseHookConflict reports the conflicting config key and reason when
+// parallel mode is combined with a prsync-held lease hook around dispatches.
+func PrsyncLeaseHookConflict(c Config) (string, string) {
+	const msg = "cannot use a prsync-held lease hook with dispatch_max_parallel > 1 (parallel mode requires agent-held agentbus workdir lease)"
+	if c.Policy.LeaseProvider != "" && c.Policy.LeaseProvider != LeaseOff {
+		return "lease_provider", fmt.Sprintf("%s: lease_provider=%s", msg, c.Policy.LeaseProvider)
+	}
+	if strings.TrimSpace(c.Policy.LeaseClaimCmd) != "" {
+		return "lease_claim_cmd", msg
+	}
+	if strings.TrimSpace(c.Policy.LeaseReleaseCmd) != "" {
+		return "lease_release_cmd", msg
+	}
+	return "", ""
 }
 
 func validateDispatchPromptOptions(c Config) error {
@@ -829,6 +856,8 @@ func applyOtherKey(cfg *Config, key, val string) error {
 	case "gate_ignore_procs", "gate_build_tools", "gate_build_tool_ignore", "gate_pending_question",
 		"gate_lease", "gate_job_min_age", "gate_exempt_panes", "gate_exempt_tabs":
 		return applyGateSignal(cfg, key, val)
+	case "lease_blocked_holder_after":
+		return applyNonNegativeDuration(&cfg.LeaseBlockedHolderAfter, key, val)
 	case "team_cover", "team_cover_per_team", "team_cover_skip_teams",
 		"team_cover_exclude_logins", "team_cover_signals",
 		"team_cover_history_days", "team_cover_active_days", "team_cover_every",
@@ -937,7 +966,7 @@ func ResolveBuiltinPrompt(tmpl string, cfg Config) string {
 	}
 }
 
-const defaultDispatchLeaseInstruction = `Shared checkout: all agents share one working copy, so writes are serialized by the agentbus workdir lease. Run ` + "`agentbus lease claim --for 40m --why \"PR #{number}\"`" + ` before any write (file edits, git checkout/rebase/merge/commit/push, or builds/tests that modify tracked files), and run ` + "`agentbus lease release`" + ` when done.`
+const defaultDispatchLeaseInstruction = `Shared checkout: all agents share one working copy, so writes are serialized by the agentbus workdir lease. Before you hold the lease, do not read or change the working tree (it may be on another agent's branch); read your branch only through ` + "`git show origin/{head}:<path>`" + `, ` + "`git diff origin/{base}...origin/{head}`" + `, or ` + "`gh`" + `. Run ` + "`agentbus lease claim --for 40m --why \"PR #{number}\"`" + ` before any checkout, edit, build, or test, and run ` + "`agentbus lease release`" + ` when done. Never wait for an answer while holding the lease: push or discard your change, leave the tree clean, run ` + "`agentbus lease release`" + `, then ask.`
 
 func applyTeamCover(cfg *Config, key, val string) error {
 	if dst := teamCoverTTL(cfg, key); dst != nil {

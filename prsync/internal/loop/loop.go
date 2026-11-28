@@ -55,25 +55,26 @@ func (realSleeper) Sleep(ctx context.Context, d time.Duration) error {
 
 // RoundResult captures the outcome of one scan+dispatch round in loop mode.
 type RoundResult struct {
-	Round              int               `json:"round"`
-	StartedAt          time.Time         `json:"started_at"` //nolint:tagliatelle // outbound contract
-	EndedAt            time.Time         `json:"ended_at"`   //nolint:tagliatelle // outbound contract
-	Scan               scan.Document     `json:"-"`
-	Scanned            int               `json:"scanned"`
-	Gated              bool              `json:"gated,omitempty"`
-	GateReason         string            `json:"gate_reason,omitempty"` //nolint:tagliatelle // outbound contract
-	GateChecked        bool              `json:"-"`
-	GatePause          time.Duration     `json:"-"`
-	RateLimited        bool              `json:"rate_limited,omitempty"`     //nolint:tagliatelle // outbound contract
-	RateLimitReset     time.Time         `json:"rate_limit_reset,omitempty"` //nolint:tagliatelle // outbound contract
-	Dispatch           dispatch.Document `json:"dispatch"`
-	CIFixInbox         []dispatch.Item   `json:"ci_fix_inbox,omitempty"` //nolint:tagliatelle // outbound contract
-	BotRereview        []policy.Decision `json:"bot_rereview,omitempty"` //nolint:tagliatelle // outbound contract
-	RereviewPreview    []policy.Decision `json:"-"`
-	NeedsJudgment      []JudgmentItem    `json:"needs_judgment"`       //nolint:tagliatelle // outbound contract
-	NeedsJudgmentCount int               `json:"needs_judgment_count"` //nolint:tagliatelle // outbound contract
-	Err                string            `json:"error,omitempty"`
-	FatalErr           error             `json:"-"`
+	Round              int                          `json:"round"`
+	StartedAt          time.Time                    `json:"started_at"` //nolint:tagliatelle // outbound contract
+	EndedAt            time.Time                    `json:"ended_at"`   //nolint:tagliatelle // outbound contract
+	Scan               scan.Document                `json:"-"`
+	Scanned            int                          `json:"scanned"`
+	Gated              bool                         `json:"gated,omitempty"`
+	GateReason         string                       `json:"gate_reason,omitempty"` //nolint:tagliatelle // outbound contract
+	GateChecked        bool                         `json:"-"`
+	GatePause          time.Duration                `json:"-"`
+	RateLimited        bool                         `json:"rate_limited,omitempty"`     //nolint:tagliatelle // outbound contract
+	RateLimitReset     time.Time                    `json:"rate_limit_reset,omitempty"` //nolint:tagliatelle // outbound contract
+	Dispatch           dispatch.Document            `json:"dispatch"`
+	CIFixInbox         []dispatch.Item              `json:"ci_fix_inbox,omitempty"` //nolint:tagliatelle // outbound contract
+	BotRereview        []policy.Decision            `json:"bot_rereview,omitempty"` //nolint:tagliatelle // outbound contract
+	RereviewPreview    []policy.Decision            `json:"-"`
+	BlockedLeaseHolder *dispatch.BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // outbound contract
+	NeedsJudgment      []JudgmentItem               `json:"needs_judgment"`                 //nolint:tagliatelle // outbound contract
+	NeedsJudgmentCount int                          `json:"needs_judgment_count"`           //nolint:tagliatelle // outbound contract
+	Err                string                       `json:"error,omitempty"`
+	FatalErr           error                        `json:"-"`
 }
 
 // RoundRunner executes a single scan+dispatch round. Implementations may wrap
@@ -201,6 +202,7 @@ func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb
 		h.State = "idle"
 		h.LastRoundEnd = roundEnd
 		h.UpdatedAt = roundEnd
+		h.BlockedLeaseHolder = res.BlockedLeaseHolder
 		switch {
 		case res.Gated:
 			h.LastGateResult = GateResultGated
@@ -216,7 +218,11 @@ func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb
 	if err := emitRoundResult(opts, &res); err != nil {
 		return false, err
 	}
-	log.Info("loop_round_end", "round", round, "scanned", res.Scanned, "results", len(res.Dispatch.Results), "needs_judgment", res.NeedsJudgmentCount, "gated", res.Gated, "gate_reason", res.GateReason, "error", res.Err)
+	logArgs := []any{"round", round, "scanned", res.Scanned, "results", len(res.Dispatch.Results), "needs_judgment", res.NeedsJudgmentCount, "gated", res.Gated, "gate_reason", res.GateReason, "error", res.Err}
+	if res.BlockedLeaseHolder != nil {
+		logArgs = append(logArgs, "blocked_lease_holder", res.BlockedLeaseHolder.Handle, "blocked_for", res.BlockedLeaseHolder.BlockedFor)
+	}
+	log.Info("loop_round_end", logArgs...)
 
 	if res.FatalErr != nil {
 		return false, res.FatalErr

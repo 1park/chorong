@@ -358,6 +358,29 @@ func TestEvaluateNeedsJudgment_LeaseHolderBlocked(t *testing.T) {
 	if _, ok := hasReason(got, "acme/widgets", 5, ReasonLeaseHolderBlocked); !ok {
 		t.Fatalf("PR #5 ci_fix_inbox lease timeout missing lease_holder_blocked: %+v", got)
 	}
+
+	// When BlockedLeaseHolder is provided and matches an open PR tab (even without gate timeout),
+	// PopulateNeedsJudgment records ReasonLeaseHolderBlocked with minutes.
+	res := RoundResult{
+		Scan: scan.Document{PRs: []scan.PR{
+			{Repo: "acme/widgets", Number: 7, State: "open", HeadSHA: "h7", Tab: &scan.Tab{TabID: "w7:t7", PaneID: strPtr("w7:p7"), AgentStatus: "blocked"}},
+		}},
+		BlockedLeaseHolder: &dispatch.BlockedLeaseHolder{
+			Checkout:     "local:/repo",
+			Handle:       "herdr:local/default/w7:p7",
+			Name:         "worker-7",
+			PaneID:       "w7:p7",
+			TabID:        "w7:t7",
+			BlockedSince: time.Date(2026, 11, 27, 11, 45, 0, 0, time.UTC),
+			BlockedFor:   "15m0s",
+			Minutes:      15,
+		},
+	}
+	PopulateNeedsJudgment(context.Background(), &res, JudgmentInput{Config: testCfg(t, "blocked-holder.config")})
+	it, ok := hasReason(res.NeedsJudgment, "acme/widgets", 7, ReasonLeaseHolderBlocked)
+	if !ok || it.Minutes == nil || *it.Minutes != 15 {
+		t.Fatalf("PR #7 blocked holder judgment = %+v (ok=%v), want minutes=15", it, ok)
+	}
 }
 
 func TestEvaluateNeedsJudgment_MergeReady(t *testing.T) {

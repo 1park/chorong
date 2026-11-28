@@ -39,17 +39,18 @@ type JudgmentItem struct {
 
 // JudgmentInput supplies the round context used to derive NeedsJudgment.
 type JudgmentInput struct {
-	Config          config.Config
-	Now             time.Time
-	Scan            scan.Document
-	Dispatch        dispatch.Document
-	CIFixInbox      []dispatch.Item
-	BotRereview     []policy.Decision
-	RereviewPreview []policy.Decision
-	InboxRequests   []dispatch.InboxRequest
-	InboxDir        string
-	Ledger          *ledger.Store
-	BlockedSince    map[string]time.Time
+	Config             config.Config
+	Now                time.Time
+	Scan               scan.Document
+	Dispatch           dispatch.Document
+	CIFixInbox         []dispatch.Item
+	BotRereview        []policy.Decision
+	RereviewPreview    []policy.Decision
+	InboxRequests      []dispatch.InboxRequest
+	InboxDir           string
+	Ledger             *ledger.Store
+	BlockedSince       map[string]time.Time
+	BlockedLeaseHolder *dispatch.BlockedLeaseHolder
 }
 
 // PopulateNeedsJudgment computes NeedsJudgment from res and in, writes the
@@ -72,6 +73,9 @@ func PopulateNeedsJudgment(ctx context.Context, res *RoundResult, in JudgmentInp
 	}
 	if len(in.RereviewPreview) == 0 && len(res.RereviewPreview) > 0 {
 		in.RereviewPreview = res.RereviewPreview
+	}
+	if in.BlockedLeaseHolder == nil && res.BlockedLeaseHolder != nil {
+		in.BlockedLeaseHolder = res.BlockedLeaseHolder
 	}
 	if in.Now.IsZero() {
 		if !res.EndedAt.IsZero() {
@@ -112,6 +116,7 @@ func EvaluateNeedsJudgment(ctx context.Context, in JudgmentInput) []JudgmentItem
 
 	evaluateLeaseHolderBlocked(in.Dispatch.Results, byPR, &c)
 	evaluateLeaseHolderBlocked(in.CIFixInbox, byPR, &c)
+	evaluateBlockedLeaseHolderJudgment(in.BlockedLeaseHolder, in.Scan.PRs, &c)
 	evaluateRereviewDue(in, byPR, &c)
 
 	sort.Slice(c.out, func(i, j int) bool {
@@ -203,6 +208,43 @@ func evaluateLeaseHolderBlocked(items []dispatch.Item, byPR map[string]scan.PR, 
 			HeadSHA: headSHA,
 			Reason:  ReasonLeaseHolderBlocked,
 			Detail:  it.Detail,
+		})
+	}
+}
+
+func evaluateBlockedLeaseHolderJudgment(b *dispatch.BlockedLeaseHolder, prs []scan.PR, c *judgmentCollector) {
+	if b == nil {
+		return
+	}
+	mins := b.Minutes
+	for i := range c.out {
+		if c.out[i].Reason == ReasonLeaseHolderBlocked && c.out[i].Minutes == nil {
+			m := mins
+			c.out[i].Minutes = &m
+		}
+	}
+	who := b.Name
+	if who == "" {
+		who = b.Handle
+	}
+	detail := fmt.Sprintf("lease holder %s on %s blocked for %s (not taking over)", who, b.Checkout, b.BlockedFor)
+	for _, pr := range prs {
+		if !isOpenInScopePR(pr) || pr.Tab == nil || pr.Tab.Machine != b.Machine {
+			continue
+		}
+		matchPane := b.PaneID != "" && pr.Tab.PaneID != nil && *pr.Tab.PaneID == b.PaneID
+		matchTab := b.TabID != "" && pr.Tab.TabID == b.TabID
+		if !matchPane && !matchTab {
+			continue
+		}
+		m := mins
+		c.add(JudgmentItem{
+			Repo:    pr.Repo,
+			PR:      pr.Number,
+			HeadSHA: pr.HeadSHA,
+			Reason:  ReasonLeaseHolderBlocked,
+			Minutes: &m,
+			Detail:  detail,
 		})
 	}
 }

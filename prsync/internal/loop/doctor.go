@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"time"
+
+	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
 )
 
 // Loop health states reported by Inspect.
@@ -15,19 +17,20 @@ const (
 
 // StatusReport summarizes the loop state for `prsync doctor`.
 type StatusReport struct {
-	State          string    `json:"state"`
-	PID            int       `json:"pid,omitempty"`
-	Round          int       `json:"round,omitempty"`
-	HeartbeatPath  string    `json:"heartbeat_path,omitempty"`   //nolint:tagliatelle // state schema
-	ConfigPath     string    `json:"config_path,omitempty"`      //nolint:tagliatelle // state schema
-	UpdatedAt      time.Time `json:"updated_at,omitempty"`       //nolint:tagliatelle // state schema
-	LastRoundEnd   time.Time `json:"last_round_end,omitempty"`   //nolint:tagliatelle // state schema
-	LastGateResult string    `json:"last_gate_result,omitempty"` //nolint:tagliatelle // state schema
-	LastGateReason string    `json:"last_gate_reason,omitempty"` //nolint:tagliatelle // state schema
-	PauseKind      string    `json:"pause_kind,omitempty"`       //nolint:tagliatelle // state schema
-	PauseReason    string    `json:"pause_reason,omitempty"`     //nolint:tagliatelle // state schema
-	PausedUntil    time.Time `json:"paused_until,omitempty"`     //nolint:tagliatelle // state schema
-	Detail         string    `json:"detail"`
+	State              string                       `json:"state"`
+	PID                int                          `json:"pid,omitempty"`
+	Round              int                          `json:"round,omitempty"`
+	HeartbeatPath      string                       `json:"heartbeat_path,omitempty"`       //nolint:tagliatelle // state schema
+	ConfigPath         string                       `json:"config_path,omitempty"`          //nolint:tagliatelle // state schema
+	UpdatedAt          time.Time                    `json:"updated_at,omitempty"`           //nolint:tagliatelle // state schema
+	LastRoundEnd       time.Time                    `json:"last_round_end,omitempty"`       //nolint:tagliatelle // state schema
+	LastGateResult     string                       `json:"last_gate_result,omitempty"`     //nolint:tagliatelle // state schema
+	LastGateReason     string                       `json:"last_gate_reason,omitempty"`     //nolint:tagliatelle // state schema
+	PauseKind          string                       `json:"pause_kind,omitempty"`           //nolint:tagliatelle // state schema
+	PauseReason        string                       `json:"pause_reason,omitempty"`         //nolint:tagliatelle // state schema
+	PausedUntil        time.Time                    `json:"paused_until,omitempty"`         //nolint:tagliatelle // state schema
+	BlockedLeaseHolder *dispatch.BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // state schema
+	Detail             string                       `json:"detail"`
 }
 
 // Inspect reads heartbeat state in stateDir for configPath and reports whether
@@ -107,19 +110,20 @@ func inspectFile(path string, now time.Time, staleAfter time.Duration, isAlive f
 		}
 		detailParts = append(detailParts, gateStatusParts(hb)...)
 		return StatusReport{
-			State:          prefix,
-			PID:            hb.PID,
-			Round:          hb.Round,
-			HeartbeatPath:  path,
-			ConfigPath:     hb.ConfigPath,
-			UpdatedAt:      hb.UpdatedAt,
-			LastRoundEnd:   hb.LastRoundEnd,
-			LastGateResult: hb.LastGateResult,
-			LastGateReason: hb.LastGateReason,
-			PauseKind:      hb.PauseKind,
-			PauseReason:    hb.PauseReason,
-			PausedUntil:    hb.PausedUntil,
-			Detail:         fmt.Sprintf("%s (%s)", prefix, joinDetailParts(detailParts)),
+			State:              prefix,
+			PID:                hb.PID,
+			Round:              hb.Round,
+			HeartbeatPath:      path,
+			ConfigPath:         hb.ConfigPath,
+			UpdatedAt:          hb.UpdatedAt,
+			LastRoundEnd:       hb.LastRoundEnd,
+			LastGateResult:     hb.LastGateResult,
+			LastGateReason:     hb.LastGateReason,
+			PauseKind:          hb.PauseKind,
+			PauseReason:        hb.PauseReason,
+			PausedUntil:        hb.PausedUntil,
+			BlockedLeaseHolder: hb.BlockedLeaseHolder,
+			Detail:             fmt.Sprintf("%s (%s)", prefix, joinDetailParts(detailParts)),
 		}, true
 	}
 	reason := fmt.Sprintf("updated %s ago", age)
@@ -133,19 +137,20 @@ func inspectFile(path string, now time.Time, staleAfter time.Duration, isAlive f
 	}
 	staleParts = append(staleParts, gateStatusParts(hb)...)
 	return StatusReport{
-		State:          StateStale,
-		PID:            hb.PID,
-		Round:          hb.Round,
-		HeartbeatPath:  path,
-		ConfigPath:     hb.ConfigPath,
-		UpdatedAt:      hb.UpdatedAt,
-		LastRoundEnd:   hb.LastRoundEnd,
-		LastGateResult: hb.LastGateResult,
-		LastGateReason: hb.LastGateReason,
-		PauseKind:      hb.PauseKind,
-		PauseReason:    hb.PauseReason,
-		PausedUntil:    hb.PausedUntil,
-		Detail:         fmt.Sprintf("%s (%s)", StateStale, joinDetailParts(staleParts)),
+		State:              StateStale,
+		PID:                hb.PID,
+		Round:              hb.Round,
+		HeartbeatPath:      path,
+		ConfigPath:         hb.ConfigPath,
+		UpdatedAt:          hb.UpdatedAt,
+		LastRoundEnd:       hb.LastRoundEnd,
+		LastGateResult:     hb.LastGateResult,
+		LastGateReason:     hb.LastGateReason,
+		PauseKind:          hb.PauseKind,
+		PauseReason:        hb.PauseReason,
+		PausedUntil:        hb.PausedUntil,
+		BlockedLeaseHolder: hb.BlockedLeaseHolder,
+		Detail:             fmt.Sprintf("%s (%s)", StateStale, joinDetailParts(staleParts)),
 	}, true
 }
 
@@ -164,6 +169,13 @@ func gateStatusParts(hb Heartbeat) []string {
 	}
 	if !hb.PausedUntil.IsZero() {
 		parts = append(parts, "paused_until="+hb.PausedUntil.UTC().Format(time.RFC3339))
+	}
+	if b := hb.BlockedLeaseHolder; b != nil {
+		who := b.Name
+		if who == "" {
+			who = b.Handle
+		}
+		parts = append(parts, fmt.Sprintf("blocked_lease_holder=%q (%s)", who, b.BlockedFor))
 	}
 	return parts
 }

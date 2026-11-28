@@ -312,6 +312,37 @@ func TestParallelDispatchRequiresLease(t *testing.T) {
 			}
 		})
 	}
+	t.Run("prsync lease hook refuses parallel dispatch", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			mutate func(*config.Config)
+		}{
+			{name: "lease_provider=file", mutate: func(c *config.Config) { c.Policy.LeaseProvider = config.LeaseFile }},
+			{name: "lease_provider=agentbus", mutate: func(c *config.Config) { c.Policy.LeaseProvider = config.LeaseAgentbus }},
+			{name: "lease_provider=command", mutate: func(c *config.Config) {
+				c.Policy.LeaseProvider = config.LeaseCommand
+				c.Policy.LeaseClaimCmd = "take"
+			}},
+			{name: "lease_claim_cmd", mutate: func(c *config.Config) { c.Policy.LeaseClaimCmd = "take" }},
+			{name: "lease_release_cmd", mutate: func(c *config.Config) { c.Policy.LeaseReleaseCmd = "drop" }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				cfg, store := parallelCfg(t, 2, checkout)
+				tc.mutate(&cfg)
+				h := newConcurrentHerdr()
+				ctx := WithProbes(context.Background(), Probes{Lease: &fakeLease{guarded: true, status: LeaseStatus{State: "free"}}})
+				_, err := Run(ctx, h, store, cfg, Request{Doc: scan.Document{PRs: prs}}, fixtureNow)
+				if err == nil {
+					t.Fatalf("%s: expected error refusing parallel dispatch with prsync lease hook", tc.name)
+				}
+				if h.promptCalls["w2:p1"] != 0 {
+					t.Fatalf("%s: dispatched despite lease hook conflict", tc.name)
+				}
+			})
+		}
+	})
 }
 
 func TestParallelGateAllowsDirtyWhenDispatchedHoldsLeaseAndBlocksOtherwise(t *testing.T) {

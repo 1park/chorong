@@ -234,3 +234,64 @@ func TestLoopRateLimitPauseHeartbeatAndDoctor(t *testing.T) {
 		}
 	})
 }
+
+func TestLoopBlockedLeaseHolderHeartbeatAndDoctor(t *testing.T) {
+	t.Parallel()
+
+	cfg := testCfg(t, "blocked-holder.config")
+	cfg.LoopQuietPause = time.Minute
+	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	clk := &fakeClock{now: start}
+	slp := &fakeSleeper{clock: clk}
+	stateDir := filepath.Dir(cfg.StateFile)
+	hbPath := HeartbeatPath(stateDir, cfg.SourcePath)
+
+	var round1Report, round2Report StatusReport
+	sleepCount := 0
+	slp.after = func(time.Duration) {
+		sleepCount++
+		hb, ok, err := ReadHeartbeat(hbPath)
+		if err != nil || !ok {
+			t.Fatalf("ReadHeartbeat = %+v, %v, %v", hb, ok, err)
+		}
+		rep := Inspect(stateDir, cfg.SourcePath, true, hb.UpdatedAt, DefaultStaleAfter, func(pid int) bool { return pid == hb.PID })
+		switch sleepCount {
+		case 1:
+			round1Report = rep
+		case 2:
+			round2Report = rep
+		}
+	}
+
+	runner := RoundFunc(func(_ context.Context, _ config.Config, round int) RoundResult {
+		if round == 1 {
+			return RoundResult{
+				BlockedLeaseHolder: &dispatch.BlockedLeaseHolder{
+					Checkout:     "local:/src/repo",
+					Handle:       "herdr:local/default/w9:p9",
+					Name:         "pm/other",
+					PaneID:       "w9:p9",
+					BlockedSince: start.Add(-12 * time.Minute),
+					BlockedFor:   "12m0s",
+					Minutes:      12,
+				},
+			}
+		}
+		return RoundResult{}
+	})
+
+	if err := Run(context.Background(), cfg, runner, Options{
+		MaxRounds:         3,
+		HeartbeatInterval: time.Hour,
+		Clock:             clk,
+		Sleeper:           slp,
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if round1Report.BlockedLeaseHolder == nil || !strings.Contains(round1Report.Detail, `blocked_lease_holder="pm/other" (12m0s)`) {
+		t.Fatalf("round 1 doctor report = %+v", round1Report)
+	}
+	if round2Report.BlockedLeaseHolder != nil {
+		t.Fatalf("round 2 doctor report still has cleared BlockedLeaseHolder = %+v", round2Report.BlockedLeaseHolder)
+	}
+}

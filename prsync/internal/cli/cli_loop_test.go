@@ -499,6 +499,106 @@ func TestCLILoopNeedsJudgmentAllReasons(t *testing.T) {
 		}
 	})
 
+	// 4b. Blocked lease holder reported in gate, round result, and doctor after threshold and not before.
+	t.Run("blocked_lease_holder_threshold_gate_loop_doctor", func(t *testing.T) {
+		t.Setenv("HERDR_FAKE_AGENT_STATUS", "blocked")
+		checkout := setupGitRepo(t, false)
+		leaseStatus := filepath.Join(t.TempDir(), "lease.json")
+		writeFile(t, leaseStatus, fmt.Sprintf(`{"checkout":"local:%s","state":"held","holder":{"handle":"herdr:local/s/w2:pC","name":"pm/blocked"}}`+"\n", checkout))
+		installFakeAgentbus(t, true, leaseStatus)
+
+		setLoopTestPRFixtures(t, "MERGEABLE", "REVIEW_REQUIRED", "SUCCESS", false)
+		stateDir := t.TempDir()
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(stateDir, "state.json"),
+			"gate_lease=required",
+			"lease_blocked_holder_after=10m",
+			"gate_timeout_ms=5",
+			"gate_poll_ms=1",
+		)
+
+		// Before threshold (first observation at t=0): gate, loop, and doctor do NOT report blocked holder.
+		var gateOut, gateErr bytes.Buffer
+		gateCode := Execute(context.Background(), []string{"gate", "--config", cfgPath}, &gateOut, &gateErr, executor.NewBasicExecutor())
+		if gateCode != ExitUnsafe {
+			t.Fatalf("gate before threshold exit = %d, want %d, stderr=%q", gateCode, ExitUnsafe, gateErr.String())
+		}
+		gateRes := decodeGate(t, gateOut.Bytes())
+		if gateRes.BlockedLeaseHolder != nil {
+			t.Fatalf("gate before threshold BlockedLeaseHolder = %+v, want nil", gateRes.BlockedLeaseHolder)
+		}
+
+		resBefore := runSingleLoopRound(t, cfgPath, "--dry-run")
+		if resBefore.BlockedLeaseHolder != nil {
+			t.Fatalf("loop before threshold BlockedLeaseHolder = %+v, want nil", resBefore.BlockedLeaseHolder)
+		}
+		docBefore := runDoctorJSON(t, cfgPath)
+		for _, chk := range docBefore.Checks {
+			if chk.Name == "lease-holder" {
+				t.Fatalf("doctor before threshold unexpectedly reported lease-holder: %+v", chk)
+			}
+		}
+
+		// Backdate persisted lease-blocked timestamp beyond the 10m threshold.
+		blockedLeasePath := dispatch.LeaseBlockedStatePath(stateDir, cfgPath)
+		writeFile(t, blockedLeasePath, fmt.Sprintf(`{"%s\u0000%s":%q}`+"\n",
+			"local:"+checkout,
+			"herdr:local/s/w2:pC",
+			time.Now().UTC().Add(-15*time.Minute).Format(time.RFC3339),
+		))
+
+		// After threshold: gate, loop round result, and doctor all report it, and never take over the lease.
+		gateOut.Reset()
+		gateErr.Reset()
+		gateCode = Execute(context.Background(), []string{"gate", "--config", cfgPath}, &gateOut, &gateErr, executor.NewBasicExecutor())
+		if gateCode != ExitUnsafe {
+			t.Fatalf("gate after threshold exit = %d, want %d, stderr=%q", gateCode, ExitUnsafe, gateErr.String())
+		}
+		gateRes = decodeGate(t, gateOut.Bytes())
+		if gateRes.BlockedLeaseHolder == nil || gateRes.BlockedLeaseHolder.Name != "pm/blocked" || gateRes.BlockedLeaseHolder.Minutes < 15 {
+			t.Fatalf("gate after threshold BlockedLeaseHolder = %+v, want pm/blocked >= 15m", gateRes.BlockedLeaseHolder)
+		}
+
+		resAfter := runSingleLoopRound(t, cfgPath, "--dry-run")
+		if resAfter.BlockedLeaseHolder == nil || resAfter.BlockedLeaseHolder.Name != "pm/blocked" || resAfter.BlockedLeaseHolder.Minutes < 15 {
+			t.Fatalf("loop after threshold BlockedLeaseHolder = %+v, want pm/blocked >= 15m", resAfter.BlockedLeaseHolder)
+		}
+
+		docAfter := runDoctorJSON(t, cfgPath)
+		leaseChk := findDoctorCheck(t, docAfter, "lease-holder")
+		if leaseChk.Status != toolcli.StatusWarn || !strings.Contains(leaseChk.Detail, "pm/blocked") || !strings.Contains(leaseChk.Detail, "not taking over") {
+			t.Fatalf("doctor after threshold lease-holder = %+v, want warn naming pm/blocked and not taking over", leaseChk)
+		}
+
+		// Also confirm doctor reports BlockedLeaseHolder from a live loop heartbeat even outside a repo checkout.
+		outsideDir := t.TempDir()
+		t.Chdir(outsideDir)
+		hbPath := loop.HeartbeatPath(stateDir, cfgPath)
+		if err := loop.WriteHeartbeat(hbPath, loop.Heartbeat{
+			PID:        1,
+			ConfigPath: cfgPath,
+			Round:      2,
+			State:      "idle",
+			StartedAt:  time.Now().UTC().Add(-15 * time.Minute),
+			UpdatedAt:  time.Now().UTC(),
+			BlockedLeaseHolder: &dispatch.BlockedLeaseHolder{
+				Checkout:     "local:" + checkout,
+				Handle:       "herdr:local/s/w2:pC",
+				Name:         "pm/hb-blocked",
+				PaneID:       "w2:pC",
+				BlockedSince: time.Now().UTC().Add(-15 * time.Minute),
+				BlockedFor:   "15m0s",
+				Minutes:      15,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		docHB := runDoctorJSON(t, cfgPath)
+		leaseHBChk := findDoctorCheck(t, docHB, "lease-holder")
+		if leaseHBChk.Status != toolcli.StatusWarn || !strings.Contains(leaseHBChk.Detail, "pm/hb-blocked") {
+			t.Fatalf("doctor heartbeat fallback lease-holder = %+v, want warn naming pm/hb-blocked", leaseHBChk)
+		}
+	})
+
 	// 5. merge_ready.
 	t.Run("merge_ready", func(t *testing.T) {
 		t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyReviewThreadsFile(t))

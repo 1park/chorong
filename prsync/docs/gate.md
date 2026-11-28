@@ -71,7 +71,9 @@ without waiting for each agent to finish before starting the next:
   dispatches never target the same PR (`repo#N`), tab, or pane at the
   same time; a second candidate targeting an in-flight tab waits until
   the active worker finishes.
-- **Lease requirement** — parallel mode requires `gate_lease=required`.
+- **Lease requirement** — parallel mode requires `gate_lease=required`
+  and refuses when a prsync-held lease hook (`lease_provider != off`,
+  `lease_claim_cmd`, or `lease_release_cmd`) is configured.
   Before starting any worker, `dispatch` verifies `gate_lease=required`
   (otherwise exit 2) and verifies `agentbus` is installed and guards the
   dispatch checkout (otherwise exit 3).
@@ -79,8 +81,13 @@ without waiting for each agent to finish before starting the next:
   checkout and serializes writes through the agentbus workdir lease. In
   parallel mode (`dispatch_max_parallel > 1`), every rendered prompt
   prepends `dispatch_lease_instruction` (substituted with the PR's
-  placeholders, defaulting to `agentbus lease claim --for 40m --why "PR #{number}"`
-  and `agentbus lease release`). With `--parallel 1` (the default),
+  placeholders): before holding the lease, do not read or change the
+  working tree (read only via `git show origin/{head}:<path>`,
+  `git diff origin/{base}...origin/{head}`, or `gh`); run
+  `agentbus lease claim --for 40m --why "PR #{number}"` before checkout,
+  edit, build, or test; run `agentbus lease release` when done; and never
+  wait for an answer while holding the lease (push or discard, leave the
+  tree clean, release, then ask). With `--parallel 1` (the default),
   prompts, behavior, and JSON output are unchanged.
 - **Parallel gate** — the gate does not wait for the whole checkout's
   herdr tabs to be idle; tab signals are skipped and a single safe
@@ -247,7 +254,10 @@ signal `lease` unless the state is `free`, and the tab signals
 }
 ```
 
-The dirty-tree check still applies. When `agentbus` is not installed,
+The dirty-tree check still applies. When a lease holder's herdr agent stays
+in status `blocked` longer than `lease_blocked_holder_after` (default `10m`;
+`0` disables), `gate`, `loop` (`RoundResult.blocked_lease_holder`), and
+`doctor` report it without taking the lease over. When `agentbus` is not installed,
 or `lease status` fails (the hub is unreachable, say), `gate_lease=auto`
 falls back to the tab signals and lists `lease` under
 `signal_unavailable` with the `checkout` and the error, logged once as

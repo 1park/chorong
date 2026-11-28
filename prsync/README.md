@@ -189,8 +189,9 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `ci_fix_inbox`             | `<state_dir>/ci_fix_inbox` | Directory for CI-fix hint JSON requests (gated by `policy_ci_fix`). |
 | `ci_ignore_checks`          | empty           | Check names left out of `ci_state`.                         |
 | `ci_only_checks`            | empty           | When set, only these checks feed `ci_state`.                |
-| `dispatch_max_parallel`     | `1`             | Concurrent PR tabs during `dispatch --go` (`>1` needs `gate_lease=required`). |
-| `dispatch_lease_instruction` | agentbus lease  | Prepended to prompts when `dispatch_max_parallel > 1`.      |
+| `dispatch_max_parallel`     | `1`             | Concurrent PR tabs during `dispatch --go` (`>1` needs `gate_lease=required`, refuses `lease_provider!=off`). |
+| `dispatch_lease_instruction` | agentbus lease  | Prepended to prompts when `dispatch_max_parallel > 1` (safe reads before claim; release before waiting). |
+| `lease_blocked_holder_after` | `10m`           | Warn in `gate`, `loop`, and `doctor` when a lease holder stays `blocked` longer (`0` disables). |
 | `dedupe_ttl`                | `24h`           | How long the same comments stay deduped.                    |
 | `dedupe_scans`             | `0`             | Later scans that also expire dedupe. `0` ignores the count.        |
 | `waive_comment_prefix`     | empty           | Exact first line marking a CI waive comment. Empty turns it off.   |

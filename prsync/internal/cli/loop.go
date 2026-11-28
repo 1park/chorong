@@ -16,6 +16,7 @@ import (
 	"github.com/chorong-sh/chorong/prsync/internal/config"
 	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
 	"github.com/chorong-sh/chorong/prsync/internal/gh"
+	"github.com/chorong-sh/chorong/prsync/internal/herdr"
 	"github.com/chorong-sh/chorong/prsync/internal/ledger"
 	"github.com/chorong-sh/chorong/prsync/internal/loop"
 	"github.com/chorong-sh/chorong/prsync/internal/policy"
@@ -301,6 +302,16 @@ func checkLoopPreRoundGate(ctx context.Context, exec executor.Executor, cfg conf
 
 func finalizeLoopRound(ctx context.Context, exec executor.Executor, cfg config.Config, res *loop.RoundResult) {
 	res.EndedAt = time.Now().UTC()
+	if cfg.GateLease != "off" && cfg.LeaseBlockedHolderAfter > 0 {
+		h := herdr.NewClient(exec, cfg.HerdrBin)
+		p := gateProbes(exec, h)
+		p.Remote = func(machine string) dispatch.RemoteHerdr { return machineHerdr(exec, cfg, machine) }
+		if holder, checked, err := dispatch.CheckBlockedLeaseHolder(ctx, h, cfg, p, res.EndedAt); err == nil && checked {
+			res.BlockedLeaseHolder = holder
+		} else if res.Dispatch.BlockedLeaseHolder != nil {
+			res.BlockedLeaseHolder = res.Dispatch.BlockedLeaseHolder
+		}
+	}
 	if res.FatalErr == nil &&
 		cfg.Policy.BotRereview == config.PolicyOff &&
 		strings.TrimSpace(cfg.Policy.BotRereviewLogin) != "" &&
