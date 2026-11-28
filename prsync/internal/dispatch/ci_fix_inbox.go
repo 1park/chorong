@@ -59,18 +59,19 @@ type InboxEntry struct {
 
 // InboxOptions configures ProcessCIFixInbox.
 type InboxOptions struct {
-	InboxDir   string
-	Doc        scan.Document
-	PRs        []string
-	SkipPRs    map[string]bool
-	RunnerPane string
-	Force      bool
-	Remote     func(machine string) Herdr
-	Waker      Waker
-	Opener     func(machine string) TabOpener
-	Ledger     *ledger.Store
-	Clock      Clock
-	Sleeper    Sleeper
+	InboxDir    string
+	Doc         scan.Document
+	PRs         []string
+	SkipPRs     map[string]bool
+	RunnerPane  string
+	Force       bool
+	Remote      func(machine string) Herdr
+	Waker       Waker
+	Opener      func(machine string) TabOpener
+	Ledger      *ledger.Store
+	RoundDedupe RoundDeduper
+	Clock       Clock
+	Sleeper     Sleeper
 }
 
 // ReadCIFixInbox reads all non-dotfile .json files in inboxDir in sorted order.
@@ -463,17 +464,18 @@ func dispatchInboxEntry(
 			Repos:       opts.Doc.Repos,
 			PRs:         []scan.PR{pr},
 		},
-		PRs:        []string{prKey(pr.Repo, pr.Number)},
-		RunnerPane: opts.RunnerPane,
-		CIFix:      true,
-		Hint:       entry.Request.Hint,
-		Force:      opts.Force,
-		Remote:     opts.Remote,
-		Waker:      opts.Waker,
-		Opener:     opts.Opener,
-		Ledger:     opts.Ledger,
-		Clock:      opts.Clock,
-		Sleeper:    opts.Sleeper,
+		PRs:         []string{prKey(pr.Repo, pr.Number)},
+		RunnerPane:  opts.RunnerPane,
+		CIFix:       true,
+		Hint:        entry.Request.Hint,
+		Force:       opts.Force,
+		Remote:      opts.Remote,
+		Waker:       opts.Waker,
+		Opener:      opts.Opener,
+		Ledger:      opts.Ledger,
+		RoundDedupe: opts.RoundDedupe,
+		Clock:       opts.Clock,
+		Sleeper:     opts.Sleeper,
 	}
 	subDoc, runErr := Run(ctx, h, store, subCfg, subReq, now)
 	if errors.Is(runErr, ErrLeaseRequired) {

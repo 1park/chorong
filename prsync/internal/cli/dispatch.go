@@ -254,17 +254,22 @@ func inboxScanTargets(prs []string, entries []dispatch.InboxEntry) ([]string, er
 }
 
 func processCIFixInboxWithDoc(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, force bool, skipPRs map[string]bool) (*dispatch.Document, error) {
+	return processCIFixInboxWithDocDedupe(ctx, exec, cfg, doc, prs, force, skipPRs, nil)
+}
+
+func processCIFixInboxWithDocDedupe(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, force bool, skipPRs map[string]bool, roundDedupe dispatch.RoundDeduper) (*dispatch.Document, error) {
 	h := herdr.NewClient(exec, cfg.HerdrBin)
 	ctx = withGateProbes(ctx, exec, cfg, h)
 	opts := dispatch.InboxOptions{
-		InboxDir:   cfg.CIFixInboxDir(),
-		Doc:        doc,
-		PRs:        prs,
-		SkipPRs:    skipPRs,
-		RunnerPane: h.RunnerPane(ctx),
-		Force:      force,
-		Ledger:     &ledger.Store{Path: cfg.ResolvedLedgerFile()},
-		Remote:     func(machine string) dispatch.Herdr { return machineHerdr(exec, cfg, machine) },
+		InboxDir:    cfg.CIFixInboxDir(),
+		Doc:         doc,
+		PRs:         prs,
+		SkipPRs:     skipPRs,
+		RunnerPane:  h.RunnerPane(ctx),
+		Force:       force,
+		Ledger:      &ledger.Store{Path: cfg.ResolvedLedgerFile()},
+		RoundDedupe: roundDedupe,
+		Remote:      func(machine string) dispatch.Herdr { return machineHerdr(exec, cfg, machine) },
 		Opener: func(machine string) dispatch.TabOpener {
 			if machine == "" {
 				return h
@@ -294,19 +299,24 @@ func dispatchPRs(ctx context.Context, exec executor.Executor, cfg config.Config,
 }
 
 func dispatchWithDoc(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, modes dispatchModes, hint string, force bool) (*dispatch.Document, error) {
+	return dispatchWithDocDedupe(ctx, exec, cfg, doc, prs, modes, hint, force, nil)
+}
+
+func dispatchWithDocDedupe(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, modes dispatchModes, hint string, force bool, roundDedupe dispatch.RoundDeduper) (*dispatch.Document, error) {
 	h := herdr.NewClient(exec, cfg.HerdrBin)
 	ctx = withGateProbes(ctx, exec, cfg, h)
 	req := dispatch.Request{
-		Doc:        doc,
-		PRs:        prs,
-		RunnerPane: h.RunnerPane(ctx),
-		Rebase:     modes.rebase,
-		Merge:      modes.merge,
-		CIFix:      modes.ciFix,
-		Hint:       hint,
-		Force:      force,
-		Job:        modes.job,
-		Remote:     func(machine string) dispatch.Herdr { return machineHerdr(exec, cfg, machine) },
+		Doc:         doc,
+		PRs:         prs,
+		RunnerPane:  h.RunnerPane(ctx),
+		Rebase:      modes.rebase,
+		Merge:       modes.merge,
+		CIFix:       modes.ciFix,
+		Hint:        hint,
+		Force:       force,
+		Job:         modes.job,
+		RoundDedupe: roundDedupe,
+		Remote:      func(machine string) dispatch.Herdr { return machineHerdr(exec, cfg, machine) },
 		Opener: func(machine string) dispatch.TabOpener {
 			if machine == "" {
 				return h
@@ -370,10 +380,14 @@ func loadDispatchDoc(ctx context.Context, cfg config.Config, exec executor.Execu
 }
 
 func loadFullScan(ctx context.Context, cfg config.Config, exec executor.Executor) (scan.Document, error) {
+	doc, err := loadFullScanRaw(ctx, cfg, exec)
+	return finishScanLoad(doc, err, cfg)
+}
+
+func loadFullScanRaw(ctx context.Context, cfg config.Config, exec executor.Executor) (scan.Document, error) {
 	deps, saveCache := scanDeps(ctx, exec, cfg, herdr.NewClient(exec, cfg.HerdrBin))
 	defer saveCache()
-	doc, err := scan.Run(ctx, deps, cfg, nil, time.Now())
-	return finishScanLoad(doc, err, cfg)
+	return scan.Run(ctx, deps, cfg, nil, time.Now())
 }
 
 func loadTargetedDoc(ctx context.Context, cfg config.Config, exec executor.Executor, prs []string) (scan.Document, error) {

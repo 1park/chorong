@@ -24,6 +24,12 @@ func TestLoopDefaults(t *testing.T) {
 	if cfg.LoopGatePauseMax != time.Hour {
 		t.Fatalf("LoopGatePauseMax = %s, want 1h", cfg.LoopGatePauseMax)
 	}
+	if cfg.LoopQuietPause != 5*time.Minute {
+		t.Fatalf("LoopQuietPause = %s, want 5m", cfg.LoopQuietPause)
+	}
+	if cfg.LoopRateLimitPause != 5*time.Minute {
+		t.Fatalf("LoopRateLimitPause = %s, want 5m", cfg.LoopRateLimitPause)
+	}
 	if cfg.LoopWakeAgentbusName != "" {
 		t.Fatalf("LoopWakeAgentbusName = %q, want empty", cfg.LoopWakeAgentbusName)
 	}
@@ -42,6 +48,8 @@ func TestLoadLoopGateKeys(t *testing.T) {
 			"loop_pre_round_timeout=45s\n"+
 			"loop_gate_pause=2m\n"+
 			"loop_gate_pause_max=20m\n"+
+			"loop_quiet_pause=3m\n"+
+			"loop_ratelimit_pause=8m\n"+
 			"loop_wake_agentbus_name=prsync-wake\n"+
 			"agentbus_bin=~/bin/agentbus\n",
 	)
@@ -68,11 +76,28 @@ func TestLoadLoopGateKeys(t *testing.T) {
 	if got.LoopGatePauseMax != 20*time.Minute {
 		t.Fatalf("LoopGatePauseMax = %s, want 20m", got.LoopGatePauseMax)
 	}
+	if got.LoopQuietPause != 3*time.Minute {
+		t.Fatalf("LoopQuietPause = %s, want 3m", got.LoopQuietPause)
+	}
+	if got.LoopRateLimitPause != 8*time.Minute {
+		t.Fatalf("LoopRateLimitPause = %s, want 8m", got.LoopRateLimitPause)
+	}
 	if got.LoopWakeAgentbusName != "prsync-wake" {
 		t.Fatalf("LoopWakeAgentbusName = %q, want prsync-wake", got.LoopWakeAgentbusName)
 	}
 	if wantBin := filepath.Join(home, "bin/agentbus"); got.AgentbusBin != wantBin {
 		t.Fatalf("AgentbusBin = %q, want %q", got.AgentbusBin, wantBin)
+	}
+
+	// Zero durations disable quiet pause and rate-limit floor cleanly.
+	zeroPath := filepath.Join(t.TempDir(), "zero.config")
+	mustWrite(t, zeroPath, "loop_quiet_pause=0s\nloop_ratelimit_pause=0s\n")
+	gotZero, err := Load(zeroPath)
+	if err != nil {
+		t.Fatalf("Load(zero): %v", err)
+	}
+	if gotZero.LoopQuietPause != 0 || gotZero.LoopRateLimitPause != 0 {
+		t.Fatalf("zero pauses = quiet:%s ratelimit:%s, want 0/0", gotZero.LoopQuietPause, gotZero.LoopRateLimitPause)
 	}
 }
 
@@ -91,6 +116,10 @@ func TestLoadLoopGateRejectsBadValues(t *testing.T) {
 		{"loop_gate_pause_max=soon\n", "loop_gate_pause_max"},
 		{"loop_gate_pause_max=0s\n", "loop_gate_pause_max"},
 		{"loop_gate_pause_max=-1m\n", "loop_gate_pause_max"},
+		{"loop_quiet_pause=soon\n", "loop_quiet_pause"},
+		{"loop_quiet_pause=-1m\n", "loop_quiet_pause"},
+		{"loop_ratelimit_pause=soon\n", "loop_ratelimit_pause"},
+		{"loop_ratelimit_pause=-1m\n", "loop_ratelimit_pause"},
 		{"agentbus_bin=\n", "agentbus_bin"},
 	} {
 		path := filepath.Join(t.TempDir(), "prsync.config")

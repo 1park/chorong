@@ -219,7 +219,7 @@ func TestLoopCIFixInboxBusyTabWaitsForNextRound(t *testing.T) {
 
 	stateDir := t.TempDir()
 	statePath := filepath.Join(stateDir, "state.json")
-	cfgPath := writeLiveConfig(t, ghBin, wrapper, statePath, "policy_ci_fix=auto")
+	cfgPath := writeLiveConfig(t, ghBin, wrapper, statePath, "policy_ci_fix=auto", "loop_quiet_pause=0s")
 	inboxDir := filepath.Join(stateDir, "ci_fix_inbox")
 	reqPath := writeInboxFile(t, inboxDir, "fix-123.json", `{"repo":"acme/widgets","pr":123,"head_sha":"abc123def456","hint":"fix TestLoopCI"}`+"\n")
 

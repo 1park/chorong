@@ -45,7 +45,8 @@ func isRateLimitText(text string) bool {
 		strings.Contains(lower, "rate-limit") ||
 		strings.Contains(lower, "abuse detection") ||
 		strings.Contains(lower, "too many requests") ||
-		strings.Contains(text, ghlimit.RateLimitMarker)
+		strings.Contains(text, ghlimit.RateLimitMarker) ||
+		http429RE.MatchString(text)
 }
 
 // ProcError is a non-zero process exit from gh.

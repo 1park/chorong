@@ -382,6 +382,11 @@ type Config struct {
 	LoopGatePause time.Duration
 	// LoopGatePauseMax caps retry_after= pause durations.
 	LoopGatePauseMax time.Duration
+	// LoopQuietPause is the pause after a loop round that dispatched nothing.
+	// Zero disables the quiet pause.
+	LoopQuietPause time.Duration
+	// LoopRateLimitPause is the floor pause after a GitHub rate limit in loop mode.
+	LoopRateLimitPause time.Duration
 	// LoopWakeAgentbusName subscribes to incoming agentbus messages on this
 	// name to wake a paused loop early.
 	LoopWakeAgentbusName string
@@ -475,6 +480,8 @@ func Defaults() Config {
 		LoopPreRoundTimeout:       defaultLoopPreRoundTimeout,
 		LoopGatePause:             defaultLoopGatePause,
 		LoopGatePauseMax:          defaultLoopGatePauseMax,
+		LoopQuietPause:            defaultLoopQuietPause,
+		LoopRateLimitPause:        defaultLoopRateLimitPause,
 		AgentbusBin:               "agentbus",
 	}
 }

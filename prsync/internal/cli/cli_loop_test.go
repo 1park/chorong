@@ -846,3 +846,231 @@ func TestCLIDoctorReportsEffectiveDispatchThreads(t *testing.T) {
 		}
 	})
 }
+
+func TestCLILoopDedupeAcrossRoundsNewCommentAndNewHead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, herdrBin := fixtureBins(t)
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "state.json")
+	counterFile := filepath.Join(t.TempDir(), "round-counter")
+	promptLog := filepath.Join(t.TempDir(), "prompts.log")
+	t.Setenv("HERDR_FAKE_PROMPT_LOG", promptLog)
+
+	// Fake gh emits:
+	// - round 1: PR #123 at head sha1 with thread T1 / comment C1
+	// - round 2: identical state (T1 / C1 / sha1) -> deduped across rounds
+	// - round 3: new comment (T1 / C2 / sha1) -> re-sends
+	// - round 4: new head (T1 / C2 / sha2) -> re-sends
+	fakeGH := filepath.Join(t.TempDir(), "gh-rounds.sh")
+	writeExec(t, fakeGH, fmt.Sprintf(`#!/bin/sh
+set -eu
+COUNTER=%q
+cmd=${1-}
+sub=${2-}
+case "${cmd} ${sub}" in
+  "auth status")
+    exit 0
+    ;;
+  "api user")
+    printf 'alice\n'
+    exit 0
+    ;;
+  "pr view")
+    printf '{"statusCheckRollup":[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}\n'
+    exit 0
+    ;;
+  "api graphql")
+    case "$*" in
+      *requestedReviewer*)
+        n=0
+        if [ -f "$COUNTER" ]; then n=$(cat "$COUNTER"); fi
+        n=$((n + 1))
+        printf '%%s\n' "$n" > "$COUNTER"
+        head="sha1"
+        updated="2026-01-01T10:00:00Z"
+        if [ "$n" -eq 3 ]; then updated="2026-01-01T10:01:00Z"; fi
+        if [ "$n" -ge 4 ]; then head="sha2"; updated="2026-01-01T10:02:00Z"; fi
+        printf '{"data":{"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"number":123,"title":"[PROJ-123] Fix widget","url":"https://github.com/acme/widgets/pull/123","state":"OPEN","baseRefName":"main","headRefName":"fix-widget","headRefOid":"%%s","createdAt":"2026-01-01T09:00:00Z","updatedAt":"%%s","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","reviewRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}]}}}\n' "$head" "$updated"
+        exit 0
+        ;;
+      *)
+        n=1
+        if [ -f "$COUNTER" ]; then n=$(cat "$COUNTER"); fi
+        cid="PRRC_1"
+        if [ "$n" -ge 3 ]; then cid="PRRC_2"; fi
+        printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_1","isResolved":false,"comments":{"nodes":[{"id":"%%s","author":{"login":"reviewer"},"path":"a.go","line":1,"url":"https://github.com/acme/widgets/pull/123#r1","body":"please fix"}]}}]}}}}}\n' "$cid"
+        exit 0
+        ;;
+    esac
+    ;;
+  *)
+    printf 'unexpected gh: %%s\n' "$*" >&2
+    exit 1
+    ;;
+esac
+`, counterFile))
+
+	cfgPath := writeLiveConfig(t, fakeGH, herdrBin, statePath,
+		"dedupe_ttl=0s",
+		"review_threads_ttl=0s",
+		"status_checks_ttl=0s",
+		"loop_quiet_pause=0s",
+	)
+
+	var stdout, stderr bytes.Buffer
+	code := Execute(context.Background(), []string{
+		"loop", "--config", cfgPath, "--max-rounds", "4",
+	}, &stdout, &stderr, executor.NewBasicExecutor())
+	if code != ExitOK {
+		t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("round lines = %d, want 4:\n%s", len(lines), stdout.String())
+	}
+	wantActions := []string{
+		dispatch.ActionDispatched,
+		dispatch.ActionSkippedDeduped,
+		dispatch.ActionDispatched,
+		dispatch.ActionDispatched,
+	}
+	for i, want := range wantActions {
+		var r loop.RoundResult
+		if err := json.Unmarshal([]byte(lines[i]), &r); err != nil {
+			t.Fatalf("decode round %d: %v", i+1, err)
+		}
+		if len(r.Dispatch.Results) != 1 || r.Dispatch.Results[0].Action != want {
+			t.Fatalf("round %d results = %+v, want action %q", i+1, r.Dispatch.Results, want)
+		}
+	}
+}
+
+func TestCLILoopQuietPauseAndDoctorReportsReason(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ghBin, herdrBin := fixtureBins(t)
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "state.json")
+	t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyReviewThreadsFile(t))
+
+	cfgPath := writeLiveConfig(t, ghBin, herdrBin, statePath,
+		"loop_quiet_pause=30s",
+	)
+	hbPath := loop.HeartbeatPath(stateDir, cfgPath)
+
+	var doctorDetail string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 400; i++ {
+			if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
+				docOut := runDoctorJSON(t, cfgPath)
+				chk := findDoctorCheck(t, docOut, "loop")
+				if chk.Status == toolcli.StatusOK {
+					doctorDetail = chk.Detail
+				}
+				_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
+	}()
+
+	start := time.Now()
+	var stdout, stderr bytes.Buffer
+	code := Execute(context.Background(), []string{
+		"loop", "--config", cfgPath, "--max-rounds", "2",
+	}, &stdout, &stderr, executor.NewBasicExecutor())
+	<-done
+	if code != ExitOK {
+		t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("quiet pause SIGUSR1 wake took %s, want early wake", elapsed)
+	}
+	for _, want := range []string{"paused", "pause=quiet", `pause_reason="quiet (no dispatches)"`, "paused_until="} {
+		if !strings.Contains(doctorDetail, want) {
+			t.Fatalf("doctor detail = %q, missing %q", doctorDetail, want)
+		}
+	}
+}
+
+func TestCLILoopRateLimitPauseAndDoctorReportsReason(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, herdrBin := fixtureBins(t)
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "state.json")
+	flagFile := filepath.Join(t.TempDir(), "hit-once")
+
+	resetEpoch := time.Now().UTC().Add(20 * time.Minute).Unix()
+	fakeGH := filepath.Join(t.TempDir(), "gh-ratelimit.sh")
+	writeExec(t, fakeGH, fmt.Sprintf(`#!/bin/sh
+set -eu
+FLAG=%q
+if [ ! -f "$FLAG" ]; then
+  touch "$FLAG"
+  printf 'HTTP 403 API rate limit exceeded\nX-RateLimit-Reset: %d\n' >&2
+  exit 1
+fi
+case "${1-} ${2-}" in
+  "auth status") exit 0 ;;
+  "api user") printf 'alice\n'; exit 0 ;;
+  "api graphql")
+    printf '{"data":{"search":{"issueCount":0,"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}\n'
+    exit 0
+    ;;
+  *) exit 0 ;;
+esac
+`, flagFile, resetEpoch))
+
+	cfgPath := writeLiveConfig(t, fakeGH, herdrBin, statePath,
+		"loop_ratelimit_pause=5m",
+		"loop_quiet_pause=0s",
+	)
+	hbPath := loop.HeartbeatPath(stateDir, cfgPath)
+
+	var (
+		pauseHB      loop.Heartbeat
+		doctorDetail string
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 400; i++ {
+			if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
+				pauseHB = hb
+				docOut := runDoctorJSON(t, cfgPath)
+				chk := findDoctorCheck(t, docOut, "loop")
+				if chk.Status == toolcli.StatusOK {
+					doctorDetail = chk.Detail
+				}
+				_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
+	}()
+
+	start := time.Now()
+	var stdout, stderr bytes.Buffer
+	code := Execute(context.Background(), []string{
+		"loop", "--config", cfgPath, "--max-rounds", "2",
+	}, &stdout, &stderr, executor.NewBasicExecutor())
+	<-done
+	if code != ExitOK {
+		t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("rate-limit pause SIGUSR1 wake took %s, want early wake", elapsed)
+	}
+	wantReset := time.Unix(resetEpoch, 0).UTC()
+	if pauseHB.PauseKind != loop.PauseKindRateLimit || !pauseHB.PausedUntil.Equal(wantReset) {
+		t.Fatalf("rate-limit heartbeat = %+v, want kind=%q paused_until=%s", pauseHB, loop.PauseKindRateLimit, wantReset.Format(time.RFC3339))
+	}
+	for _, want := range []string{"paused", "pause=ratelimit", "github rate limit", "paused_until=" + wantReset.Format(time.RFC3339)} {
+		if !strings.Contains(doctorDetail, want) {
+			t.Fatalf("doctor detail = %q, missing %q", doctorDetail, want)
+		}
+	}
+}

@@ -66,6 +66,7 @@ func TestLoopRunsRoundsBackToBackAndCleansUpHeartbeat(t *testing.T) {
 	t.Parallel()
 
 	cfg := testCfg(t, "a.config")
+	cfg.LoopQuietPause = 0
 	clk := &fakeClock{now: time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)}
 	slp := &fakeSleeper{clock: clk}
 	hbPath := HeartbeatPath(filepath.Dir(cfg.StateFile), cfg.SourcePath)

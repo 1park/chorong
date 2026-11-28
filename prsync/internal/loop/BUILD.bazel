@@ -4,6 +4,7 @@ go_library(
     name = "go_default_library",
     srcs = [
         "blocked.go",
+        "dedupe.go",
         "doctor.go",
         "ensure.go",
         "gate.go",
@@ -30,14 +31,17 @@ go_library(
 go_test(
     name = "go_default_test",
     srcs = [
+        "dedupe_test.go",
         "gate_test.go",
         "judgment_test.go",
         "loop_test.go",
+        "pause_test.go",
     ],
     embed = [":go_default_library"],
     deps = [
         "//prsync/internal/config:go_default_library",
         "//prsync/internal/dispatch:go_default_library",
+        "//prsync/internal/herdr:go_default_library",
         "//prsync/internal/ledger:go_default_library",
         "//prsync/internal/policy:go_default_library",
         "//prsync/internal/runlog:go_default_library",

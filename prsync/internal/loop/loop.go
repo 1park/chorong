@@ -64,6 +64,8 @@ type RoundResult struct {
 	GateReason         string            `json:"gate_reason,omitempty"` //nolint:tagliatelle // outbound contract
 	GateChecked        bool              `json:"-"`
 	GatePause          time.Duration     `json:"-"`
+	RateLimited        bool              `json:"rate_limited,omitempty"`     //nolint:tagliatelle // outbound contract
+	RateLimitReset     time.Time         `json:"rate_limit_reset,omitempty"` //nolint:tagliatelle // outbound contract
 	Dispatch           dispatch.Document `json:"dispatch"`
 	CIFixInbox         []dispatch.Item   `json:"ci_fix_inbox,omitempty"` //nolint:tagliatelle // outbound contract
 	BotRereview        []policy.Decision `json:"bot_rereview,omitempty"` //nolint:tagliatelle // outbound contract
@@ -176,6 +178,7 @@ func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb
 		h.Round = round
 		h.State = "running"
 		h.LastRoundStart = roundStart
+		h.PauseKind = ""
 		h.PauseReason = ""
 		h.PausedUntil = time.Time{}
 		h.UpdatedAt = roundStart
@@ -230,6 +233,15 @@ func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb
 }
 
 func pauseAfterRound(ctx context.Context, cfg config.Config, hb *heartbeatState, round int, res RoundResult, opts Options) (bool, error) {
+	if res.RateLimited {
+		sleepAt := opts.Clock.Now().UTC()
+		d := rateLimitPauseDuration(res.RateLimitReset, sleepAt, cfg.LoopRateLimitPause, opts.Pause)
+		if d <= 0 {
+			return false, nil
+		}
+		reason := rateLimitPauseReason(res.RateLimitReset)
+		return runNamedPause(ctx, hb, round, PauseKindRateLimit, reason, d, sleepAt, opts)
+	}
 	if res.Gated {
 		d := res.GatePause
 		if d == 0 && !res.GateChecked {
@@ -239,36 +251,12 @@ func pauseAfterRound(ctx context.Context, cfg config.Config, hb *heartbeatState,
 			return false, nil
 		}
 		sleepAt := opts.Clock.Now().UTC()
-		until := sleepAt.Add(d).UTC()
-		if err := hb.update(func(h *Heartbeat) {
-			h.State = StatePaused
-			h.PauseReason = res.GateReason
-			h.PausedUntil = until
-			h.UpdatedAt = sleepAt
-		}); err != nil {
-			return false, err
-		}
-		log := runlog.FromContext(ctx)
-		log.Info("loop_gate_pause", "round", round, "duration", d.String(), "until", until.Format(time.RFC3339), "reason", res.GateReason)
-		via, canceled := waitForPause(ctx, opts.Sleeper, d, opts.WakeCh, opts.WakeWaiter, sleepAt)
-		if canceled {
-			log.Info("loop_stop", "reason", "signal_during_pause", "round", round)
-			return true, nil
-		}
-		if via != "" {
-			log.Info("loop_gate_wake", "round", round, "via", via, "reason", res.GateReason)
-		} else {
-			log.Info("loop_gate_resume", "round", round, "reason", "timer")
-		}
-		if err := hb.update(func(h *Heartbeat) {
-			h.State = "idle"
-			h.PauseReason = ""
-			h.PausedUntil = time.Time{}
-			h.UpdatedAt = opts.Clock.Now().UTC()
-		}); err != nil {
-			return false, err
-		}
-		return false, nil
+		return runNamedPause(ctx, hb, round, PauseKindGate, res.GateReason, d, sleepAt, opts)
+	}
+	if !roundDispatched(res) && cfg.LoopQuietPause > 0 {
+		d := max(cfg.LoopQuietPause, opts.Pause)
+		sleepAt := opts.Clock.Now().UTC()
+		return runNamedPause(ctx, hb, round, PauseKindQuiet, "quiet (no dispatches)", d, sleepAt, opts)
 	}
 	if opts.Pause <= 0 {
 		return false, nil
@@ -276,6 +264,7 @@ func pauseAfterRound(ctx context.Context, cfg config.Config, hb *heartbeatState,
 	sleepAt := opts.Clock.Now().UTC()
 	if err := hb.update(func(h *Heartbeat) {
 		h.State = "sleeping"
+		h.PauseKind = ""
 		h.PauseReason = ""
 		h.PausedUntil = time.Time{}
 		h.UpdatedAt = sleepAt
@@ -287,6 +276,117 @@ func pauseAfterRound(ctx context.Context, cfg config.Config, hb *heartbeatState,
 		return true, nil
 	}
 	return false, nil
+}
+
+func runNamedPause(ctx context.Context, hb *heartbeatState, round int, kind, reason string, d time.Duration, sleepAt time.Time, opts Options) (bool, error) {
+	until := sleepAt.Add(d).UTC()
+	if err := hb.update(func(h *Heartbeat) {
+		h.State = StatePaused
+		h.PauseKind = kind
+		h.PauseReason = reason
+		h.PausedUntil = until
+		h.UpdatedAt = sleepAt
+	}); err != nil {
+		return false, err
+	}
+	log := runlog.FromContext(ctx)
+	log.Info(pauseLogEvent(kind), "round", round, "kind", kind, "duration", d.String(), "until", until.Format(time.RFC3339), "reason", reason)
+	via, canceled := waitForPause(ctx, opts.Sleeper, d, opts.WakeCh, opts.WakeWaiter, sleepAt)
+	if canceled {
+		log.Info("loop_stop", "reason", "signal_during_pause", "round", round)
+		return true, nil
+	}
+	if via != "" {
+		if kind == PauseKindGate {
+			log.Info("loop_gate_wake", "round", round, "via", via, "reason", reason)
+		} else {
+			log.Info("loop_pause_wake", "round", round, "kind", kind, "via", via, "reason", reason)
+		}
+	} else {
+		if kind == PauseKindGate {
+			log.Info("loop_gate_resume", "round", round, "reason", "timer")
+		} else {
+			log.Info("loop_pause_resume", "round", round, "kind", kind, "reason", "timer")
+		}
+	}
+	if err := hb.update(func(h *Heartbeat) {
+		h.State = "idle"
+		h.PauseKind = ""
+		h.PauseReason = ""
+		h.PausedUntil = time.Time{}
+		h.UpdatedAt = opts.Clock.Now().UTC()
+	}); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func pauseLogEvent(kind string) string {
+	switch kind {
+	case PauseKindGate:
+		return "loop_gate_pause"
+	case PauseKindRateLimit:
+		return "loop_ratelimit_pause"
+	case PauseKindQuiet:
+		return "loop_quiet_pause"
+	default:
+		return "loop_pause"
+	}
+}
+
+func rateLimitPauseDuration(resetAt, now time.Time, floor, minPause time.Duration) time.Duration {
+	d := floor
+	if !resetAt.IsZero() {
+		if untilReset := resetAt.Sub(now); untilReset > d {
+			d = untilReset
+		}
+	}
+	if minPause > d {
+		d = minPause
+	}
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func rateLimitPauseReason(resetAt time.Time) string {
+	if !resetAt.IsZero() {
+		return fmt.Sprintf("github rate limit (reset %s)", resetAt.UTC().Format(time.RFC3339))
+	}
+	return "github rate limit"
+}
+
+func roundDispatched(res RoundResult) bool {
+	dryRun := res.Dispatch.DryRun
+	for _, it := range res.Dispatch.Results {
+		if isDispatchedAction(it.Action, dryRun) {
+			return true
+		}
+	}
+	for _, it := range res.CIFixInbox {
+		if isDispatchedAction(it.Action, dryRun) {
+			return true
+		}
+	}
+	for _, d := range res.BotRereview {
+		if d.Decision == policy.DecisionDispatch || (dryRun && d.Decision == policy.DecisionDryRun) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDispatchedAction(action string, dryRun bool) bool {
+	switch action {
+	case dispatch.ActionDispatched, dispatch.ActionDispatchedTimeout,
+		dispatch.ActionDispatchedBlocked, dispatch.ActionOpenedTabAndDispatched:
+		return true
+	case dispatch.ActionWouldDispatch, dispatch.ActionWouldOpenTab:
+		return dryRun
+	default:
+		return false
+	}
 }
 
 func waitForPause(ctx context.Context, sleeper Sleeper, d time.Duration, wakeCh <-chan struct{}, waiter WakeWaiter, pauseStart time.Time) (string, bool) {

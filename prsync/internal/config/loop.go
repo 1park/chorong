@@ -12,6 +12,8 @@ const (
 	defaultLoopPreRoundTimeout = 30 * time.Second
 	defaultLoopGatePause       = 5 * time.Minute
 	defaultLoopGatePauseMax    = time.Hour
+	defaultLoopQuietPause      = 5 * time.Minute
+	defaultLoopRateLimitPause  = 5 * time.Minute
 )
 
 func applyLoopKey(cfg *Config, key, val string) error {
@@ -29,6 +31,10 @@ func applyLoopKey(cfg *Config, key, val string) error {
 		return applyPositiveDuration(&cfg.LoopGatePause, key, val)
 	case "loop_gate_pause_max":
 		return applyPositiveDuration(&cfg.LoopGatePauseMax, key, val)
+	case "loop_quiet_pause":
+		return applyNonNegativeDuration(&cfg.LoopQuietPause, key, val)
+	case "loop_ratelimit_pause":
+		return applyNonNegativeDuration(&cfg.LoopRateLimitPause, key, val)
 	case "loop_wake_agentbus_name":
 		cfg.LoopWakeAgentbusName = strings.TrimSpace(val)
 		return nil
@@ -49,6 +55,12 @@ func validateLoopConfig(c Config) error {
 	}
 	if c.LoopGatePauseMax <= 0 {
 		return &KeyError{Key: "loop_gate_pause_max", Reason: "must be > 0"}
+	}
+	if c.LoopQuietPause < 0 {
+		return &KeyError{Key: "loop_quiet_pause", Reason: "must be >= 0"}
+	}
+	if c.LoopRateLimitPause < 0 {
+		return &KeyError{Key: "loop_ratelimit_pause", Reason: "must be >= 0"}
 	}
 	return nil
 }

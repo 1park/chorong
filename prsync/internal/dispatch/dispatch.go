@@ -24,6 +24,12 @@ type StateStore interface {
 	Save(State) error
 }
 
+// RoundDeduper prevents identical re-sends across back-to-back loop rounds.
+type RoundDeduper interface {
+	Deduped(pr scan.PR, kind string) (bool, string)
+	Record(pr scan.PR, kind string)
+}
+
 // locker is implemented by FileStore for exclusive live-path writes.
 type locker interface {
 	WithLock(func() error) error
@@ -63,6 +69,9 @@ type Request struct {
 	Job *Job
 	// Ledger records per-PR dispatch outcomes when non-nil.
 	Ledger *ledger.Store
+	// RoundDedupe prevents identical re-sends across back-to-back loop rounds
+	// on top of the existing dedupe_ttl / dedupe_scans state checks.
+	RoundDedupe RoundDeduper
 	// Clock and Sleeper override wall-clock time and sleeping when non-nil.
 	Clock   Clock
 	Sleeper Sleeper
@@ -203,7 +212,7 @@ func skipReason(c Candidate, cfg config.Config, st State, req Request, now time.
 	case !readyStatus(pr.Tab.AgentStatus):
 		return Item{Action: ActionSkippedBusy}
 	default:
-		if action, detail := dedupeAction(st, key, pr, kind, req.Force, now, cfg); action != "" {
+		if action, detail := dedupeAction(st, key, pr, kind, req.Force, now, cfg, req.RoundDedupe); action != "" {
 			return Item{Action: action, Detail: detail}
 		}
 		return Item{}
@@ -278,7 +287,7 @@ func mergeQueueAction(pr scan.PR) (scan.Action, bool) {
 	return scan.Action{}, false
 }
 
-func dedupeAction(st State, key string, pr scan.PR, kind string, force bool, now time.Time, cfg config.Config) (string, string) {
+func dedupeAction(st State, key string, pr scan.PR, kind string, force bool, now time.Time, cfg config.Config, roundDedupe RoundDeduper) (string, string) {
 	if force {
 		return "", ""
 	}
@@ -293,10 +302,17 @@ func dedupeAction(st State, key string, pr scan.PR, kind string, force bool, now
 	case KindMergeQueueFix:
 		deduped = st.DedupedMergeQueueFix(key, pr.HeadSHA)
 	default:
-		return commentDedupe(st, key, pr, now, cfg)
+		if action, detail := commentDedupe(st, key, pr, now, cfg); action != "" {
+			return action, detail
+		}
 	}
 	if deduped {
 		return ActionSkippedDeduped, dedupeDetail(st, key, pr, kind)
+	}
+	if roundDedupe != nil {
+		if dup, detail := roundDedupe.Deduped(pr, kind); dup {
+			return ActionSkippedDeduped, detail
+		}
 	}
 	return "", ""
 }
@@ -571,7 +587,8 @@ func recordsDispatch(action string) bool {
 
 func recordDispatch(st State, c Candidate, req Request, now time.Time) {
 	key := prKey(c.Repo, c.Number)
-	switch promptKind(*c.PR, req) {
+	kind := promptKind(*c.PR, req)
+	switch kind {
 	case KindCIFix:
 		st.RecordCIFix(key, c.PR.HeadSHA, now)
 	case KindRebase:
@@ -582,6 +599,9 @@ func recordDispatch(st State, c Candidate, req Request, now time.Time) {
 		st.RecordMergeQueueFix(key, c.PR.HeadSHA, now)
 	default:
 		st.Record(key, commentIDs(*c.PR), now)
+	}
+	if req.RoundDedupe != nil && c.PR != nil {
+		req.RoundDedupe.Record(*c.PR, kind)
 	}
 }
 

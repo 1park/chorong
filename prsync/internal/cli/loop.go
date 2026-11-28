@@ -180,25 +180,31 @@ func startUSR1Forwarder() (<-chan struct{}, func()) {
 }
 
 func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
+	deduper := loop.NewRoundDeduper()
 	return loop.RoundFunc(func(ctx context.Context, cfg config.Config, round int) loop.RoundResult {
 		started := time.Now().UTC()
 		res := loop.RoundResult{Round: round, StartedAt: started}
 
-		scanDoc, err := loadFullScan(ctx, cfg, exec)
+		scanDoc, err := loadFullScanRaw(ctx, cfg, exec)
 		if err != nil {
 			res.EndedAt = time.Now().UTC()
-			res.Err = err.Error()
+			if gh.IsRateLimited(err) {
+				res.RateLimited = true
+				res.RateLimitReset = resolveRateLimitReset(ctx, exec, cfg, err, res.EndedAt)
+			}
+			res.Err = scanExit(err, cfg).Error()
 			return res
 		}
 		res.Scan = scanDoc
 		res.Scanned = len(scanDoc.PRs)
+		pruneRoundDeduper(deduper, scanDoc)
 
 		if checkLoopPreRoundGate(ctx, exec, cfg, &res) {
 			finalizeLoopRound(ctx, exec, cfg, &res)
 			return res
 		}
 
-		out, err := dispatchWithDoc(ctx, exec, cfg, scanDoc, nil, dispatchModes{}, "", false)
+		out, err := dispatchWithDocDedupe(ctx, exec, cfg, scanDoc, nil, dispatchModes{}, "", false, deduper)
 		if out != nil {
 			res.Dispatch = *out
 		}
@@ -206,18 +212,26 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 			if errors.Is(err, dispatch.ErrLeaseRequired) {
 				res.FatalErr = dispatchExit(err, cfg)
 			}
+			if gh.IsRateLimited(err) {
+				res.RateLimited = true
+				res.RateLimitReset = resolveRateLimitReset(ctx, exec, cfg, err, time.Now().UTC())
+			}
 			res.Err = err.Error()
 			finalizeLoopRound(ctx, exec, cfg, &res)
 			return res
 		}
 		if cfg.Policy.CIFix != config.PolicyOff {
-			inboxDoc, inboxErr := processCIFixInboxWithDoc(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out))
+			inboxDoc, inboxErr := processCIFixInboxWithDocDedupe(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out), deduper)
 			if inboxDoc != nil && len(inboxDoc.Results) > 0 {
 				res.CIFixInbox = inboxDoc.Results
 			}
 			if inboxErr != nil {
 				if errors.Is(inboxErr, dispatch.ErrLeaseRequired) {
 					res.FatalErr = dispatchExit(inboxErr, cfg)
+				}
+				if gh.IsRateLimited(inboxErr) {
+					res.RateLimited = true
+					res.RateLimitReset = resolveRateLimitReset(ctx, exec, cfg, inboxErr, time.Now().UTC())
 				}
 				res.Err = inboxErr.Error()
 			}
@@ -228,6 +242,10 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 				res.BotRereview = botDecisions
 			}
 			if botErr != nil {
+				if gh.IsRateLimited(botErr) {
+					res.RateLimited = true
+					res.RateLimitReset = resolveRateLimitReset(ctx, exec, cfg, botErr, time.Now().UTC())
+				}
 				if res.Err != "" {
 					res.Err += "; " + botErr.Error()
 				} else {
@@ -238,6 +256,27 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 		finalizeLoopRound(ctx, exec, cfg, &res)
 		return res
 	})
+}
+
+func resolveRateLimitReset(ctx context.Context, exec executor.Executor, cfg config.Config, err error, now time.Time) time.Time {
+	if resetAt, ok := gh.RateLimitResetFromError(err, now); ok {
+		return resetAt
+	}
+	if resetAt, ok := gh.NewClient(exec, cfg.GHBin).RateLimitReset(ctx); ok {
+		return resetAt
+	}
+	return time.Time{}
+}
+
+func pruneRoundDeduper(d *loop.RoundDeduper, doc scan.Document) {
+	if d == nil || !scan.Started(doc) {
+		return
+	}
+	open := make(map[string]struct{}, len(doc.PRs))
+	for _, pr := range doc.PRs {
+		open[fmt.Sprintf("%s#%d", pr.Repo, pr.Number)] = struct{}{}
+	}
+	d.Prune(open)
 }
 
 func checkLoopPreRoundGate(ctx context.Context, exec executor.Executor, cfg config.Config, res *loop.RoundResult) bool {

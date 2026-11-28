@@ -24,6 +24,7 @@ type StatusReport struct {
 	LastRoundEnd   time.Time `json:"last_round_end,omitempty"`   //nolint:tagliatelle // state schema
 	LastGateResult string    `json:"last_gate_result,omitempty"` //nolint:tagliatelle // state schema
 	LastGateReason string    `json:"last_gate_reason,omitempty"` //nolint:tagliatelle // state schema
+	PauseKind      string    `json:"pause_kind,omitempty"`       //nolint:tagliatelle // state schema
 	PauseReason    string    `json:"pause_reason,omitempty"`     //nolint:tagliatelle // state schema
 	PausedUntil    time.Time `json:"paused_until,omitempty"`     //nolint:tagliatelle // state schema
 	Detail         string    `json:"detail"`
@@ -115,6 +116,7 @@ func inspectFile(path string, now time.Time, staleAfter time.Duration, isAlive f
 			LastRoundEnd:   hb.LastRoundEnd,
 			LastGateResult: hb.LastGateResult,
 			LastGateReason: hb.LastGateReason,
+			PauseKind:      hb.PauseKind,
 			PauseReason:    hb.PauseReason,
 			PausedUntil:    hb.PausedUntil,
 			Detail:         fmt.Sprintf("%s (%s)", prefix, joinDetailParts(detailParts)),
@@ -140,6 +142,7 @@ func inspectFile(path string, now time.Time, staleAfter time.Duration, isAlive f
 		LastRoundEnd:   hb.LastRoundEnd,
 		LastGateResult: hb.LastGateResult,
 		LastGateReason: hb.LastGateReason,
+		PauseKind:      hb.PauseKind,
 		PauseReason:    hb.PauseReason,
 		PausedUntil:    hb.PausedUntil,
 		Detail:         fmt.Sprintf("%s (%s)", StateStale, joinDetailParts(staleParts)),
@@ -150,6 +153,9 @@ func gateStatusParts(hb Heartbeat) []string {
 	var parts []string
 	if hb.LastGateResult != "" {
 		parts = append(parts, "last_gate="+hb.LastGateResult)
+	}
+	if hb.PauseKind != "" {
+		parts = append(parts, "pause="+hb.PauseKind)
 	}
 	if hb.PauseReason != "" {
 		parts = append(parts, fmt.Sprintf("pause_reason=%q", hb.PauseReason))

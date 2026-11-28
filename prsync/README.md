@@ -206,6 +206,8 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `loop_pre_round_timeout`   | `30s`           | Timeout for `loop_pre_round_cmd` (timeouts and exec errors count as gated). |
 | `loop_gate_pause`          | `5m`            | Default `loop` pause when gated without `retry_after=`; `SIGUSR1` or `loop_wake_agentbus_name` wakes early. |
 | `loop_gate_pause_max`      | `1h`            | Cap on `retry_after=<RFC3339 or duration>` from `loop_pre_round_cmd`. |
+| `loop_quiet_pause`         | `5m`            | Pause after a `loop` round that dispatched nothing (`0` disables). |
+| `loop_ratelimit_pause`     | `5m`            | Minimum pause floor after a GitHub rate limit (pauses until reset when known). |
 | `loop_wake_agentbus_name`  | empty           | Optional agentbus name monitored while paused to wake `loop` early. |
 
 Every other key is in the [reference](docs/reference.md).

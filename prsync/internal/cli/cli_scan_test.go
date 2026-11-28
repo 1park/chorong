@@ -483,7 +483,7 @@ if [ "${1-}" = "auth" ] && [ "${2-}" = "status" ]; then
   printf 'auth status\n' >> %q
   if [ ! -f %q ]; then
     touch %q
-    printf 'gh-throttle: rate limit cooldown active (5s remaining; not an auth failure) [%s]\n' >&2
+    printf 'gh-throttle: rate limit cooldown active (10ms remaining; not an auth failure) [%s]\n' >&2
     exit %d
   fi
   exit 0
@@ -493,7 +493,7 @@ exec %q "$@"
 		if err := os.WriteFile(ghScript, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		cfgPath := writeScanConfig(t, "gh_bin="+ghScript+"\nherdr_bin="+herdrBin+"\nauthor=alice\nrepos=acme/widgets\n")
+		cfgPath := writeScanConfig(t, "gh_bin="+ghScript+"\nherdr_bin="+herdrBin+"\nauthor=alice\nrepos=acme/widgets\nloop_ratelimit_pause=0s\n")
 		var stdout, stderr bytes.Buffer
 		code := Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "2", "--dry-run"}, &stdout, &stderr, executor.NewBasicExecutor())
 		if code != ExitOK {

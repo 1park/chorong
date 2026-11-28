@@ -12,6 +12,13 @@ import (
 	"github.com/google/renameio/v2"
 )
 
+// Pause kind values recorded on Heartbeat and StatusReport while State == StatePaused.
+const (
+	PauseKindGate      = "gate"
+	PauseKindQuiet     = "quiet"
+	PauseKindRateLimit = "ratelimit"
+)
+
 // Heartbeat records the running loop's PID, round number, and timestamps.
 type Heartbeat struct {
 	PID            int       `json:"pid"`
@@ -24,6 +31,7 @@ type Heartbeat struct {
 	LastRoundEnd   time.Time `json:"last_round_end,omitempty"`   //nolint:tagliatelle // state file schema
 	LastGateResult string    `json:"last_gate_result,omitempty"` //nolint:tagliatelle // state file schema
 	LastGateReason string    `json:"last_gate_reason,omitempty"` //nolint:tagliatelle // state file schema
+	PauseKind      string    `json:"pause_kind,omitempty"`       //nolint:tagliatelle // state file schema
 	PauseReason    string    `json:"pause_reason,omitempty"`     //nolint:tagliatelle // state file schema
 	PausedUntil    time.Time `json:"paused_until,omitempty"`     //nolint:tagliatelle // state file schema
 }
