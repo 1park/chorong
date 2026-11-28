@@ -205,7 +205,7 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 			return res
 		}
 
-		out, err := dispatchWithDocDedupe(ctx, exec, cfg, scanDoc, nil, dispatchModes{}, "", false, deduper)
+		out, err := dispatchWithDocDedupe(ctx, exec, cfg, scanDoc, nil, dispatchModes{}, "", false, deduper, "prsync loop")
 		if out != nil {
 			res.Dispatch = *out
 		}
@@ -222,7 +222,7 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 			return res
 		}
 		if cfg.Policy.CIFix != config.PolicyOff {
-			inboxDoc, inboxErr := processCIFixInboxWithDocDedupe(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out), deduper)
+			inboxDoc, inboxErr := processCIFixInboxWithDocDedupe(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out), deduper, "prsync loop")
 			if inboxDoc != nil && len(inboxDoc.Results) > 0 {
 				res.CIFixInbox = inboxDoc.Results
 			}

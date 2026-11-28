@@ -503,22 +503,80 @@ func matchTabs(ctx context.Context, deps Deps, cfg config.Config, doc *Document)
 		return nil
 	}
 	tabs, agents, down := addMachineTabs(ctx, deps.Remote, cfg.Machines, tabs, agents, doc)
+	type matchResult struct {
+		hits    []herdr.Tab
+		warning string
+	}
+	results := make([]matchResult, len(doc.PRs))
+	labelPRs := make(map[string][]int)
 	for i := range doc.PRs {
 		pr := &doc.PRs[i]
 		tab, hits, warning := match(pr.Identifier, pr.Repo, pr.Number, cfg.TabLabelTemplate, tabs, agents)
 		pr.Tab = tab
 		pr.TabAmbiguous = len(hits) > 1
+		if pr.TabAmbiguous && warning != "" {
+			pr.TabAmbiguousReason = warning
+		}
 		if tab != nil && tab.Machine == "" && tab.PaneID != nil {
 			pr.agentCWDs = localAgentCWDs(agents, *tab.PaneID)
 		}
+		results[i] = matchResult{hits: hits, warning: warning}
 		if pr.Identifier != nil && len(hits) == 0 && len(down) > 0 {
 			pr.TabUnknown = TabUnknownMachineUnreachable
 			pr.OutOfScope = outOfScope(cfg, down, true)
 			continue
 		}
 		pr.OutOfScope = outOfScope(cfg, tabMachines(hits), false)
-		if warning != "" && pr.OutOfScope == "" {
-			warn(doc, warning)
+		if pr.Identifier != nil && (pr.State == "" || pr.State == "open") && len(hits) > 0 {
+			label := TabLabel(cfg.TabLabelTemplate, *pr.Identifier)
+			labelPRs[label] = append(labelPRs[label], i)
+		}
+	}
+
+	ambiguousLabels := make([]string, 0)
+	for label, indices := range labelPRs {
+		if len(indices) > 1 {
+			ambiguousLabels = append(ambiguousLabels, label)
+		}
+	}
+	slices.Sort(ambiguousLabels)
+	for _, label := range ambiguousLabels {
+		indices := labelPRs[label]
+		seenPR := make(map[string]struct{}, len(indices))
+		prKeys := make([]string, 0, len(indices))
+		inScope := false
+		for _, idx := range indices {
+			pr := &doc.PRs[idx]
+			if pr.OutOfScope == "" {
+				inScope = true
+			}
+			key := fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
+			if _, ok := seenPR[key]; !ok {
+				seenPR[key] = struct{}{}
+				prKeys = append(prKeys, key)
+			}
+		}
+		if len(prKeys) <= 1 {
+			continue
+		}
+		slices.Sort(prKeys)
+		reason := fmt.Sprintf("tab label '%s' matches multiple open PRs: %s", label, strings.Join(prKeys, ", "))
+		for _, idx := range indices {
+			pr := &doc.PRs[idx]
+			pr.Tab = nil
+			pr.TabAmbiguous = true
+			pr.TabAmbiguousReason = reason
+			pr.agentCWDs = nil
+		}
+		if inScope {
+			warn(doc, fmt.Sprintf("ambiguous herdr tab label '%s' matches multiple open PRs: %s", label, strings.Join(prKeys, ", ")))
+		}
+	}
+
+	for i := range doc.PRs {
+		pr := &doc.PRs[i]
+		if results[i].warning != "" && pr.OutOfScope == "" && pr.TabUnknown == "" {
+			warn(doc, results[i].warning)
 		}
 	}
 	return nil

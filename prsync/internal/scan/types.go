@@ -59,8 +59,12 @@ type PR struct {
 	BlockingComments []Comment `json:"blocking_comments"` //nolint:tagliatelle // brief outbound contract
 	Tab              *Tab      `json:"tab"`
 	// TabAmbiguous is true when multiple herdr tabs matched the PR's
-	// label so Tab was left nil. Not serialized in scan JSON.
-	TabAmbiguous bool `json:"-"`
+	// label or multiple open PRs matched the same tab label so Tab was
+	// left nil.
+	TabAmbiguous bool `json:"tab_ambiguous,omitempty"` //nolint:tagliatelle // brief outbound contract
+	// TabAmbiguousReason explains why TabAmbiguous is set, such as
+	// conflicting tab IDs or the open PRs that share the tab label.
+	TabAmbiguousReason string `json:"tab_ambiguous_reason,omitempty"` //nolint:tagliatelle // brief outbound contract
 	// TabUnknown is set when Tab is nil only because a configured herdr
 	// machine could not be searched. Dispatch skips the PR this run
 	// instead of treating it as having no tab. Omitted otherwise.

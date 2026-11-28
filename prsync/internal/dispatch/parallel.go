@@ -178,6 +178,7 @@ type parallelCoordinator struct {
 	matched       map[string]struct{}
 	clock         Clock
 	sleeper       Sleeper
+	reg           InFlightRegistry
 	budget        *tabBudget
 	openMu        sync.Mutex
 	gateMu        sync.Mutex
@@ -208,6 +209,10 @@ func dispatchLiveParallel(ctx context.Context, h Herdr, store StateStore, cfg co
 	}
 	clock, sleeper := reqClockSleeper(req)
 	ctx = WithRoundStart(ctx, now)
+	reg := resolveInFlightRegistry(store, cfg, req, clock)
+	if reg != nil {
+		defer func() { _ = reg.ReleaseAll(ctx) }()
+	}
 	runlog.FromContext(ctx).Info("dispatch_parallel_start", "max_parallel", cfg.DispatchMaxParallel, "candidates", len(cands))
 
 	pc := &parallelCoordinator{
@@ -222,6 +227,7 @@ func dispatchLiveParallel(ctx context.Context, h Herdr, store StateStore, cfg co
 		matched:     MatchedTabs(req.Doc),
 		clock:       clock,
 		sleeper:     sleeper,
+		reg:         reg,
 		budget:      newTabBudget(cfg),
 		dispatched:  newDispatchedSet(),
 		results:     make([]Item, len(cands)),
@@ -296,13 +302,54 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 		return true
 	}
 	needsOpen, item := pc.planCandidate(c)
-	if item.Action != "" {
+	if item.Action != "" && nonCompetingSkip(item.Action) {
 		pc.recordStaticItem(idx, key, item)
 		return false
 	}
 	tabKey, paneKey, busy := pc.targetKeys(c, needsOpen)
 	if busy {
 		return true
+	}
+	if pc.reg != nil {
+		acquired, holder, err := pc.reg.TryAcquire(pc.ctx, key, tabKey, paneKey)
+		if err != nil {
+			fail := failItem(c, err)
+			logResult(pc.ctx, fail)
+			pc.results[idx] = fail
+			if pc.fatalErr == nil {
+				pc.fatalErr = err
+			}
+			pc.stopping = true
+			return false
+		}
+		if !acquired {
+			pc.recordStaticItem(idx, key, inFlightItem(c, key, tabKey, holder))
+			return false
+		}
+		if pc.store != nil {
+			fresh, err := loadState(pc.store)
+			if err != nil {
+				_ = pc.reg.Release(pc.ctx, key)
+				fail := failItem(c, err)
+				logResult(pc.ctx, fail)
+				pc.results[idx] = fail
+				if pc.fatalErr == nil {
+					pc.fatalErr = err
+				}
+				pc.stopping = true
+				return false
+			}
+			pc.st = fresh
+			needsOpen, item = pc.planCandidate(c)
+		}
+		if item.Action != "" {
+			_ = pc.reg.Release(pc.ctx, key)
+			pc.recordStaticItem(idx, key, item)
+			return false
+		}
+	} else if item.Action != "" {
+		pc.recordStaticItem(idx, key, item)
+		return false
 	}
 	pc.launchWorker(idx, c, key, tabKey, paneKey, needsOpen, wg)
 	return false
@@ -408,6 +455,9 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 				tabKey:  j.tabKey,
 				paneKey: j.paneKey,
 			}
+		}
+		if openedTab != "" && pc.reg != nil && c.PR != nil && c.PR.Tab != nil {
+			_ = pc.reg.UpdateTab(pc.ctx, j.prKey, scan.TabKey(c.PR.Tab.Machine, c.PR.Tab.TabID), tabPaneKey(c.PR.Tab))
 		}
 	}
 	if err := pc.ctx.Err(); err != nil {
@@ -522,6 +572,9 @@ func (pc *parallelCoordinator) handleDone(done workerDone) {
 		pc.blockedHolder = done.blockedHolder
 	}
 	pc.persistWorkerOutcome(done)
+	if pc.reg != nil {
+		_ = pc.reg.Release(pc.ctx, done.prKey)
+	}
 	pc.applyWorkerStop(done)
 }
 

@@ -70,9 +70,18 @@ func planOpen(c Candidate, cfg config.Config, st State, req Request, now time.Ti
 		item.Detail = "no identifier for a tab label; not opening a tab"
 		return openPlan{}, item, false
 	}
+	label := scan.TabLabel(cfg.TabLabelTemplate, *c.PR.Identifier)
+	if prKeys := openPRsWithTabLabel(req.Doc.PRs, cfg.TabLabelTemplate, label); len(prKeys) > 1 {
+		return openPlan{}, Item{
+			Repo:   c.Repo,
+			Number: c.Number,
+			Action: ActionSkippedAmbiguousTab,
+			Detail: fmt.Sprintf("tab label '%s' matches multiple open PRs: %s", label, strings.Join(prKeys, ", ")),
+		}, false
+	}
 	plan := openPlan{
 		machine:   cfg.GateMachine(),
-		label:     scan.TabLabel(cfg.TabLabelTemplate, *c.PR.Identifier),
+		label:     label,
 		workspace: cfg.OpenTabWorkspace(cfg.GateMachine()),
 		cwd:       cfg.OpenTabCwd(cfg.GateMachine()),
 	}
@@ -164,6 +173,26 @@ func openTab(ctx context.Context, cfg config.Config, req Request, c Candidate, p
 		AgentStatus: "idle",
 		Machine:     plan.machine,
 	}, Item{}
+}
+
+func openPRsWithTabLabel(prs []scan.PR, template, label string) []string {
+	seen := make(map[string]struct{})
+	var keys []string
+	for _, pr := range prs {
+		if pr.Identifier == nil || (pr.State != "" && pr.State != "open") {
+			continue
+		}
+		if scan.TabLabel(template, *pr.Identifier) != label {
+			continue
+		}
+		k := prKey(pr.Repo, pr.Number)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // startAgent starts open_tabs_agent in pane and waits for it to be idle,

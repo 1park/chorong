@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -901,6 +902,250 @@ func TestDispatchCorruptState(t *testing.T) {
 	code := Execute(context.Background(), []string{"dispatch", "--stdin", "--config", cfgPath}, &stdout, &stderr, executor.NewBasicExecutor())
 	if code != ExitUsage {
 		t.Fatalf("exit = %d, want %d, stderr=%q stdout=%q", code, ExitUsage, stderr.String(), stdout.String())
+	}
+}
+
+func TestDispatchTwoPRsOneLabelSkipsBothAndListsPRs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	realGH, herdrBin := fixtureBins(t)
+	ghWrapper := filepath.Join(t.TempDir(), "gh-wrapper.sh")
+	writeExec(t, ghWrapper, fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1-} ${2-}" = "api graphql" ]; then
+  case "$*" in
+    *requestedReviewer*)
+      case "$*" in
+        *'search(query:'*) ;;
+        *)
+          cat <<'EOF'
+{"data":{"repository":{"pullRequest":{"number":10,"title":"[PROJ-123] PR","url":"https://github.com/acme/widgets/pull/10","state":"OPEN","baseRefName":"main","headRefName":"fix-10","headRefOid":"sha10","updatedAt":"2026-01-01T10:00:00Z","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","isDraft":false,"reviewDecision":"APPROVED","reviewRequests":{"nodes":[]},"statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}}}}
+EOF
+          exit 0
+          ;;
+      esac
+      ;;
+  esac
+fi
+exec %q "$@"
+`, realGH))
+	searchFile := filepath.Join(t.TempDir(), "open-pr-search.json")
+	writeFile(t, searchFile, `{
+  "data": {
+    "search": {
+      "nodes": [
+        {
+          "number": 10,
+          "title": "[PROJ-123] First PR",
+          "url": "https://github.com/acme/widgets/pull/10",
+          "state": "OPEN",
+          "baseRefName": "main",
+          "headRefName": "fix-10",
+          "headRefOid": "sha10",
+          "updatedAt": "2026-01-01T10:00:00Z",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "isDraft": false,
+          "reviewDecision": "APPROVED",
+          "reviewRequests": {"nodes": []}
+        },
+        {
+          "number": 11,
+          "title": "[PROJ-123] Second PR",
+          "url": "https://github.com/acme/widgets/pull/11",
+          "state": "OPEN",
+          "baseRefName": "main",
+          "headRefName": "fix-11",
+          "headRefOid": "sha11",
+          "updatedAt": "2026-01-01T10:00:00Z",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "isDraft": false,
+          "reviewDecision": "APPROVED",
+          "reviewRequests": {"nodes": []}
+        }
+      ]
+    }
+  }
+}`)
+	t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchFile)
+	sentinel := filepath.Join(t.TempDir(), "prompt")
+	t.Setenv("HERDR_FAKE_PROMPT_SENTINEL", sentinel)
+
+	cfgPath := writeScanConfig(t, strings.Join([]string{
+		"gh_bin=" + ghWrapper,
+		"herdr_bin=" + herdrBin,
+		"author=alice",
+		"repos=acme/widgets",
+		"gate_poll_ms=1",
+		"state_file=" + filepath.Join(t.TempDir(), "state.json"),
+	}, "\n")+"\n")
+
+	var stdout, stderr bytes.Buffer
+	code := Execute(context.Background(), []string{"dispatch", "--go", "--config", cfgPath}, &stdout, &stderr, executor.NewBasicExecutor())
+	if code != ExitOK {
+		t.Fatalf("exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if _, err := os.Stat(sentinel); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("agent prompt was invoked despite ambiguous tab label")
+	}
+	got := decodeDispatch(t, stdout.Bytes())
+	if len(got.Results) != 2 {
+		t.Fatalf("results = %+v, want 2 skipped_ambiguous_tab results", got.Results)
+	}
+	for _, r := range got.Results {
+		if r.Action != "skipped_ambiguous_tab" {
+			t.Fatalf("result %+v: action = %q, want skipped_ambiguous_tab", r, r.Action)
+		}
+		if !strings.Contains(r.Detail, "acme/widgets#10") || !strings.Contains(r.Detail, "acme/widgets#11") {
+			t.Fatalf("result %+v: detail = %q, want both PRs listed", r, r.Detail)
+		}
+	}
+}
+
+func TestHelperPrsyncProcess(t *testing.T) {
+	if os.Getenv("PRSYNC_TEST_HELPER") != "1" {
+		return
+	}
+	rawArgs := os.Getenv("PRSYNC_TEST_HELPER_ARGS")
+	var args []string
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		t.Fatalf("decode helper args: %v", err)
+	}
+	var stdinBytes []byte
+	if path := os.Getenv("PRSYNC_TEST_HELPER_STDIN_FILE"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read stdin file: %v", err)
+		}
+		stdinBytes = data
+	}
+	if len(stdinBytes) > 0 {
+		restore := swapStdin(t, string(stdinBytes))
+		defer restore()
+	}
+	code := Execute(context.Background(), args, os.Stdout, os.Stderr, executor.NewBasicExecutor())
+	os.Exit(code)
+}
+
+func TestDispatchTwoOSProcessesSamePROneDispatches(t *testing.T) {
+	home := t.TempDir()
+	ghBin, _ := fixtureBins(t)
+	stateDir := t.TempDir()
+	promptStarted := filepath.Join(stateDir, "prompt.started")
+	promptRelease := filepath.Join(stateDir, "prompt.release")
+	promptLog := filepath.Join(stateDir, "prompt.log")
+
+	herdrBin := filepath.Join(t.TempDir(), "herdr-blocking.sh")
+	writeExec(t, herdrBin, fmt.Sprintf(`#!/bin/sh
+set -eu
+case "${1-}" in
+  --version) printf 'herdr 0.8.1\n'; exit 0 ;;
+esac
+case "${1-} ${2-}" in
+  "tab list")
+    printf '{"result":{"tabs":[{"tab_id":"w2:tC","workspace_id":"w2","label":"PROJ-123","agent_status":"idle","pane_count":1}]}}\n'
+    ;;
+  "agent list")
+    printf '{"result":{"agents":[{"pane_id":"w2:pC","tab_id":"w2:tC","agent":"codex","agent_status":"idle","state_change_seq":1,"revision":1}]}}\n'
+    ;;
+  "agent prompt")
+    printf '%%s %%s %%s\n' "${1-}" "${2-}" "${3-}" >> %q
+    touch %q
+    while [ ! -f %q ]; do
+      sleep 0.01
+    done
+    printf '{"result":{"agent":{"pane_id":"w2:pC","agent_status":"idle"}}}\n'
+    ;;
+  *)
+    printf 'unexpected herdr args: %%s\n' "$*" >&2
+    exit 1
+    ;;
+esac
+`, promptLog, promptStarted, promptRelease))
+
+	cfgPath := writeScanConfig(t, strings.Join([]string{
+		"gh_bin=" + ghBin,
+		"herdr_bin=" + herdrBin,
+		"author=alice",
+		"repos=acme/widgets",
+		"gate_poll_ms=1",
+		"dispatch_timeout_ms=10000",
+		"state_file=" + filepath.Join(stateDir, "state.json"),
+	}, "\n")+"\n")
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSubproc := func(args []string, stdinFile string) *exec.Cmd {
+		argsJSON, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.run=^TestHelperPrsyncProcess$") //nolint:gosec // re-exec test binary
+		cmd.Env = append(os.Environ(),
+			"HOME="+home,
+			"XDG_STATE_HOME="+filepath.Join(stateDir, "xdg"),
+			"PRSYNC_TEST_HELPER=1",
+			"PRSYNC_TEST_HELPER_ARGS="+string(argsJSON),
+			"PRSYNC_TEST_HELPER_STDIN_FILE="+stdinFile,
+		)
+		return cmd
+	}
+
+	// Process 1: prsync loop (1 round) holds the PR in flight inside agent prompt.
+	cmd1 := runSubproc([]string{"loop", "--config", cfgPath, "--max-rounds", "1"}, "")
+	var out1, err1 bytes.Buffer
+	cmd1.Stdout = &out1
+	cmd1.Stderr = &err1
+	if err := cmd1.Start(); err != nil {
+		t.Fatalf("start loop subprocess: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(promptRelease, nil, 0o600)
+		_ = cmd1.Wait()
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(promptStarted); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("loop subprocess never reached prompt; stderr=%q stdout=%q", err1.String(), out1.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Process 2: one-off dispatch --go for the same PR while loop is in flight.
+	stdinFile := filepath.Join(stateDir, "scan.json")
+	writeFile(t, stdinFile, string(mustScanJSON(t, stdinEligibleDoc())))
+	cmd2 := runSubproc([]string{"dispatch", "--go", "--stdin", "--config", cfgPath}, stdinFile)
+	var out2, err2 bytes.Buffer
+	cmd2.Stdout = &out2
+	cmd2.Stderr = &err2
+	if err := cmd2.Run(); err != nil {
+		t.Fatalf("second dispatch subprocess failed: %v, stderr=%q stdout=%q", err, err2.String(), out2.String())
+	}
+	got2 := decodeDispatch(t, out2.Bytes())
+	if len(got2.Results) != 1 || got2.Results[0].Action != "skipped_in_flight" {
+		t.Fatalf("second dispatch results = %+v, want skipped_in_flight", got2.Results)
+	}
+	if !strings.Contains(got2.Results[0].Detail, "loop") || !strings.Contains(got2.Results[0].Detail, "since ") {
+		t.Fatalf("second detail = %q, want loop holder and since timestamp", got2.Results[0].Detail)
+	}
+
+	// Release Process 1 and verify only 1 prompt was sent total.
+	writeFile(t, promptRelease, "go\n")
+	if err := cmd1.Wait(); err != nil {
+		t.Fatalf("loop subprocess exited with %v, stderr=%q stdout=%q", err, err1.String(), out1.String())
+	}
+	logBytes, err := os.ReadFile(promptLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(strings.TrimSpace(string(logBytes)), "\n") + 1; lines != 1 {
+		t.Fatalf("prompt count = %d, want 1; log=%q", lines, string(logBytes))
 	}
 }
 

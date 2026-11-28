@@ -94,14 +94,16 @@ truncated~) in the run log.
 
 ## Lock files
 
-Both watchers can share one `state_file`. A scoped live dispatch holds
-`<state_file>.<machine>.lock` for the run instead of
-`<state_file>.lock`, and writes each entry by re-reading the file under
-`<state_file>.lock`, so neither run drops the other's entries. An
-unscoped dispatch, `comment`, and a scoped run's write all take
-`<state_file>.lock`, so do not mix an unscoped watcher with scoped ones
-on one state file: a scoped write waits about 5 s for the lock and then
-fails.
+Every live dispatch (`dispatch --go` and `loop`) shares `<state_dir>/in-flight.json`
+(protected by an advisory `flock` on `<state_dir>/in-flight.lock`) so concurrent
+processes never dispatch to the same PR or tab at the same time; any PR or tab
+already in flight is skipped with `skipped_in_flight` (naming the holder process
+and start time), and stale entries (dead PID or older than `dispatch_timeout`)
+are cleared and logged. Writes to `state_file` merge each entry individually
+under `<state_file>.lock`, so concurrent `dispatch --go`, `loop`, and scoped
+watchers share one `state_file` without dropping entries. `comment` and
+`FileStore.WithLock` callers still take `<state_file>.lock` (or
+`<state_file>.<machine>.lock` when scoped).
 ## Manual smoke test
 
 Against a real herdr ≥ 0.8 and an authenticated `gh`, run the typical

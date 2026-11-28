@@ -406,6 +406,9 @@ func isMergeReady(pr scan.PR) bool {
 }
 
 func ambiguousTabMatch(pr scan.PR, warnings []string) (string, bool) {
+	if pr.TabAmbiguousReason != "" {
+		return pr.TabAmbiguousReason, true
+	}
 	if pr.Identifier != nil && *pr.Identifier != "" {
 		prefix := *pr.Identifier + ": ambiguous herdr tab label "
 		for _, w := range warnings {

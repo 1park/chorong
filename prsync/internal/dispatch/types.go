@@ -13,6 +13,12 @@ const (
 	// ActionSkippedTabUnknown means the PR's tab may be on a herdr machine
 	// the scan could not reach. It is not sent this run.
 	ActionSkippedTabUnknown = "skipped_tab_unknown"
+	// ActionSkippedAmbiguousTab means multiple herdr tabs matched the PR's
+	// label or multiple open PRs matched the same tab label.
+	ActionSkippedAmbiguousTab = "skipped_ambiguous_tab"
+	// ActionSkippedInFlight means another process already holds an active
+	// dispatch for this PR or tab.
+	ActionSkippedInFlight = "skipped_in_flight"
 	// ActionSkippedOutOfScope means the PR belongs to another
 	// tab_machine run. Detail says why, such as "tab on local".
 	ActionSkippedOutOfScope = "skipped_out_of_scope"

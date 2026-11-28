@@ -523,7 +523,16 @@ the JSON document also includes `summary` (`max_in_flight`, `in_flight`,
 `finished`, `timed_out`, `blocked`, plus non-zero `failed`, `queued`,
 `skipped`); with `--parallel 1` (the default), output and behavior are
 unchanged and `summary` is omitted. The prompt always goes to the PR's existing herdr
-tab (no new worktree). A scan `merge-queue-fix` action, with none of
+tab (no new worktree). Live dispatches (`dispatch --go` and `loop`) also
+share `<state_dir>/in-flight.json` (`flock`-guarded via `in-flight.lock`)
+so two processes never send to the same PR or tab simultaneously: an
+already-active PR or tab is skipped with `skipped_in_flight` (naming the
+holder process and start time), and stale entries (dead PID or older than
+`dispatch_timeout`) are cleared and logged. When multiple herdr tabs match
+a PR's label, or two or more open PRs match one tab label, `scan` leaves
+`tab` as `null` (`tab_ambiguous: true`) and `dispatch` skips every
+conflicting PR with `skipped_ambiguous_tab` (listing the conflicting PRs or
+tabs in `detail`). A scan `merge-queue-fix` action, with none of
 `--rebase`, `--merge`, or `--ci-fix`, sends that prompt instead and skips the
 unaddressed-comment gate. The prompt points at the RCA comment URL and
 asks the tab to fix the cause. When the ejection is a merge conflict,
@@ -697,7 +706,7 @@ decide:
 
 - `ci_failing_unclassified` — open PR with `ci_state=failing` at `head_sha` and neither a pending/handled `ci_fix_inbox` file nor a `ci-fix` dispatch ledger entry for that head.
 - `no_tab` — open in-scope PR with no matched herdr tab (unless `tab_unknown` is set or a tab was opened during the round).
-- `ambiguous_tab` — open in-scope PR matching multiple herdr tabs.
+- `ambiguous_tab` — open in-scope PR matching multiple herdr tabs, or sharing one tab label with another open PR.
 - `tab_blocked` — open in-scope PR whose matched herdr tab is `blocked` (includes `minutes` since first observed blocked, persisted in `loop.blocked.json` / `loop-<hash>.blocked.json`).
 - `lease_holder_blocked` — dispatch or gate timed out on an external agentbus workdir lease holder.
 - `merge_ready` — open, non-draft, in-scope PR that is `MERGEABLE` (not `DIRTY`), `APPROVED`, checks `green`, with no unaddressed threads or pending review requests.

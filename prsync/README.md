@@ -66,6 +66,7 @@ label is not that ID.
 - **bucket** — `needs_you` (your reply), `ready` (can merge), `waiting` (reviewers or CI), or `draft`.
 - **gate** — whether another agent is busy in this checkout. A **busy signal** is why: working, a background job, a build tool, a decide question, or a workdir lease.
 - **dedupe** — the same review comments are not sent again until `dedupe_ttl` (24h) or a new comment appears. `--force` sends anyway.
+- **in-flight guard & ambiguous tabs** — live `dispatch --go` and `loop` share an `flock`-guarded in-flight registry (`in-flight.json`) in the state dir so concurrent processes skip already-active PRs or tabs (`skipped_in_flight`); when two or more open PRs match one tab label, none are dispatched (`skipped_ambiguous_tab`, listing the PRs).
 - **dry run and --go** — the default prints the plan. `--go` sends, posts, or closes.
 - **pane id and tab id** — `w2:pC` is the pane. `w2:tC` is the tab. Prompts go to the pane.
 - **orphan tab** — a live agent whose pull request is gone, usually merged. `tabs --orphans` lists them.

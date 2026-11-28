@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -527,6 +528,27 @@ func TestCandidatesBadFlag(t *testing.T) {
 	_, err := Candidates(scan.Document{}, []string{"nope"})
 	if err == nil {
 		t.Fatal("Candidates(bad --pr) error = nil, want error")
+	}
+}
+
+func TestEvaluateAmbiguousTabSkipsWithoutDispatch(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Defaults()
+	cfg.OpenMissingTabs = true
+	pr := fixtureEligiblePR()
+	pr.Tab = nil
+	pr.TabAmbiguous = true
+	got := Evaluate(Candidate{Repo: pr.Repo, Number: pr.Number, PR: &pr}, cfg, State{}, Request{
+		Doc: scan.Document{
+			Warnings: []string{"PROJ-123: ambiguous herdr tab label 'PROJ-123' matches w2:t1, w3:t2"},
+		},
+	}, fixtureNow)
+	if got.Action != "skipped_ambiguous_tab" {
+		t.Fatalf("Action = %q, want skipped_ambiguous_tab", got.Action)
+	}
+	if !strings.Contains(got.Detail, "PROJ-123") {
+		t.Fatalf("Detail = %q, want ambiguous tab detail", got.Detail)
 	}
 }
 

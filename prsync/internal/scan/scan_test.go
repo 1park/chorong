@@ -196,11 +196,13 @@ func TestRunRollupUnavailableWarnsAndContinues(t *testing.T) {
 	base := fixturePRs()[0]
 	failed := base
 	failed.Number = 7
+	failed.Title = "[PROJ-7] Fix the widget"
 	failed.ReviewRequests = nil
 	failed.StatusCheckRollup = nil
 	failed.StatusCheckError = "transient upstream error: HTTP 502"
 	ok := base
 	ok.Number = 9
+	ok.Title = "[PROJ-9] Fix the widget"
 	ok.ReviewRequests = nil
 	ok.StatusCheckRollup = []gh.StatusCheck{{Name: "ci", Status: "COMPLETED", Conclusion: "SUCCESS"}}
 	ok.StatusCheckError = ""
@@ -208,7 +210,13 @@ func TestRunRollupUnavailableWarnsAndContinues(t *testing.T) {
 		list:    map[string]listResult{"acme/widgets": {prs: []gh.PRListItem{failed, ok}}},
 		threads: map[int][]gh.Thread{},
 	}
-	doc, err := Run(context.Background(), Deps{GH: g, Herdr: fixtureHerdr{}}, cfg, nil, fixtureNow)
+	h := stubHerdr{
+		tabs: []herdr.Tab{
+			{TabID: "w2:t7", WorkspaceID: "w2", Label: "PROJ-7"},
+			{TabID: "w2:t9", WorkspaceID: "w2", Label: "PROJ-9"},
+		},
+	}
+	doc, err := Run(context.Background(), Deps{GH: g, Herdr: h}, cfg, nil, fixtureNow)
 	if err != nil {
 		t.Fatalf("Run() unexpected error: %v", err)
 	}
@@ -1113,6 +1121,86 @@ func TestMatchTabsSetsTabAmbiguous(t *testing.T) {
 	}
 	if len(doc.PRs) != 1 || doc.PRs[0].Tab != nil || !doc.PRs[0].TabAmbiguous {
 		t.Fatalf("PR = %+v, want Tab=nil and TabAmbiguous=true", doc.PRs)
+	}
+}
+
+func TestMatchTabsMarksMultipleOpenPRsOnOneLabelAmbiguous(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Defaults()
+	cfg.Author = "alice"
+	cfg.Repos = []string{"acme/widgets"}
+
+	pr1 := fixturePRs()[0]
+	pr1.Number = 10
+	pr1.Title = "[PROJ-123] Part 1"
+	pr1.URL = "https://github.com/acme/widgets/pull/10"
+
+	pr2 := fixturePRs()[0]
+	pr2.Number = 11
+	pr2.Title = "[PROJ-123] Part 2"
+	pr2.URL = "https://github.com/acme/widgets/pull/11"
+
+	ghClient := &scriptGH{
+		list: map[string]listResult{
+			"acme/widgets": {prs: []gh.PRListItem{pr1, pr2}},
+		},
+		threads: map[int][]gh.Thread{
+			10: fixtureThreads(),
+			11: fixtureThreads(),
+		},
+	}
+	doc, err := Run(context.Background(), Deps{
+		GH:    ghClient,
+		Herdr: fixtureHerdr{},
+	}, cfg, nil, fixtureNow)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(doc.PRs) != 2 {
+		t.Fatalf("len(PRs) = %d, want 2", len(doc.PRs))
+	}
+	for i, pr := range doc.PRs {
+		if pr.Tab != nil {
+			t.Errorf("PR[%d] (#%d) Tab = %+v, want nil", i, pr.Number, pr.Tab)
+		}
+		if !pr.TabAmbiguous {
+			t.Errorf("PR[%d] (#%d) TabAmbiguous = false, want true", i, pr.Number)
+		}
+	}
+	foundWarn := false
+	for _, w := range doc.Warnings {
+		if strings.Contains(w, "PROJ-123") && strings.Contains(w, "acme/widgets#10") && strings.Contains(w, "acme/widgets#11") {
+			foundWarn = true
+			break
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("Warnings = %v, want warning listing acme/widgets#10 and acme/widgets#11 for PROJ-123", doc.Warnings)
+	}
+
+	// A closed PR with the same label must not make the single open PR ambiguous.
+	closedPR := pr2
+	closedPR.State = "CLOSED"
+	ghTargets := &scriptGH{
+		view: map[string]viewResult{
+			"acme/widgets#10": {item: pr1},
+			"acme/widgets#11": {item: closedPR},
+		},
+		threads: map[int][]gh.Thread{
+			10: fixtureThreads(),
+			11: fixtureThreads(),
+		},
+	}
+	tDoc, err := RunTargets(context.Background(), Deps{
+		GH:    ghTargets,
+		Herdr: fixtureHerdr{},
+	}, cfg, []Target{{Repo: "acme/widgets", Number: 10}, {Repo: "acme/widgets", Number: 11}}, fixtureNow)
+	if err != nil {
+		t.Fatalf("RunTargets() error = %v", err)
+	}
+	if tDoc.PRs[0].Tab == nil || tDoc.PRs[0].TabAmbiguous {
+		t.Fatalf("open PR #10 = %+v, want matched tab and TabAmbiguous=false when #11 is closed", tDoc.PRs[0])
 	}
 }
 

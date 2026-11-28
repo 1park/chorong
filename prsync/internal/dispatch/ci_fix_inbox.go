@@ -70,6 +70,7 @@ type InboxOptions struct {
 	Opener      func(machine string) TabOpener
 	Ledger      *ledger.Store
 	RoundDedupe RoundDeduper
+	ProcessName string
 	Clock       Clock
 	Sleeper     Sleeper
 }
@@ -474,6 +475,7 @@ func dispatchInboxEntry(
 		Opener:      opts.Opener,
 		Ledger:      opts.Ledger,
 		RoundDedupe: opts.RoundDedupe,
+		ProcessName: opts.ProcessName,
 		Clock:       opts.Clock,
 		Sleeper:     opts.Sleeper,
 	}

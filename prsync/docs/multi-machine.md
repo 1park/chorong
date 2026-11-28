@@ -12,7 +12,7 @@ and matches each PR over the combined list. A PR whose tab is only on
 unchanged when `machines` is unset. A tab is keyed as `<tab_id>@<machine>`
 in warnings and in the `managed` gate set, so the same tab id on two
 machines is two tabs. The same label on two machines is ambiguous: a
-warning, `tab` is `null`, and dispatch skips it with `skipped_no_tab`.
+warning, `tab` is `null`, and dispatch skips it with `skipped_ambiguous_tab`.
 
 `dispatch` sends to a remote tab with ~herdr --machine <m> agent
 prompt~, and runs the settle polls and `agent wait` there too. Its
@@ -65,7 +65,7 @@ matching:
 | Matched tab on `M` | the `M` run |
 | No tab on any machine | the `local` run, unless `--untabbed` says otherwise. Set it so exactly one watcher includes these |
 | `tab_unknown` because `M` is unreachable | the `M` run, reported as today |
-| Same label on two machines | both runs: each reports the ambiguous-tab warning, and neither dispatches it |
+| Same label on two machines | both runs: each reports the ambiguous-tab warning, and neither dispatches it (`skipped_ambiguous_tab`) |
 
 `scan` lists every PR on every machine. A PR owned by another run stays
 in its output with `out_of_scope` (`tab on local`, `no tab`, or ~tab may

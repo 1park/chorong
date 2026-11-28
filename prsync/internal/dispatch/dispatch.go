@@ -30,11 +30,6 @@ type RoundDeduper interface {
 	Record(pr scan.PR, kind string)
 }
 
-// locker is implemented by FileStore for exclusive live-path writes.
-type locker interface {
-	WithLock(func() error) error
-}
-
 // ErrFailed is returned when a live prompt is PromptError (exit 3).
 var ErrFailed = errors.New("dispatch failed")
 
@@ -75,6 +70,13 @@ type Request struct {
 	// Clock and Sleeper override wall-clock time and sleeping when non-nil.
 	Clock   Clock
 	Sleeper Sleeper
+	// ProcessName identifies the calling command (e.g. "prsync loop" or
+	// "prsync dispatch") in cross-process in-flight registry entries.
+	ProcessName string
+	// InFlight overrides the default FileInFlightRegistry when non-nil.
+	InFlight InFlightRegistry
+	// ProcessAlive overrides PID liveness checks for stale in-flight reaping.
+	ProcessAlive func(int) bool
 }
 
 // Candidate is one PR considered for dispatch.
@@ -199,6 +201,8 @@ func skipReason(c Candidate, cfg config.Config, st State, req Request, now time.
 	key := prKey(c.Repo, c.Number)
 	kind := promptKind(pr, req)
 	switch {
+	case pr.TabAmbiguous:
+		return Item{Action: ActionSkippedAmbiguousTab, Detail: ambiguousTabDetail(pr, req.Doc.Warnings)}
 	case kind == KindComment && !pr.Unaddressed:
 		return Item{Action: ActionSkippedAddressed}
 	case pr.IsDraft && !cfg.IncludeDrafts:
@@ -217,6 +221,21 @@ func skipReason(c Candidate, cfg config.Config, st State, req Request, now time.
 		}
 		return Item{}
 	}
+}
+
+func ambiguousTabDetail(pr scan.PR, warnings []string) string {
+	if pr.TabAmbiguousReason != "" {
+		return pr.TabAmbiguousReason
+	}
+	if pr.Identifier != nil && *pr.Identifier != "" {
+		prefix := *pr.Identifier + ": ambiguous herdr tab label "
+		for _, w := range warnings {
+			if len(w) >= len(prefix) && w[:len(prefix)] == prefix {
+				return w
+			}
+		}
+	}
+	return "ambiguous herdr tab"
 }
 
 // commentWindowOpen reports whether these unaddressed ids are still inside
@@ -411,9 +430,19 @@ func runDry(ctx context.Context, h Herdr, store StateStore, cfg config.Config, r
 	if err != nil {
 		return doc, err
 	}
+	clock, _ := reqClockSleeper(req)
+	reg := resolveInFlightRegistry(store, cfg, req, clock)
 	budget := newTabBudget(cfg)
 	for _, c := range cands {
-		doc.Results = append(doc.Results, evaluateDry(c, cfg, st, req, now, budget))
+		item := evaluateDry(c, cfg, st, req, now, budget)
+		if reg != nil && !nonCompetingSkip(item.Action) && item.Action != ActionSkippedNoTab {
+			tabKey, paneKey := candidateTargetKeys(c)
+			key := prKey(c.Repo, c.Number)
+			if busy, holder, chkErr := reg.Check(ctx, key, tabKey, paneKey); chkErr == nil && busy {
+				item = inFlightItem(c, key, tabKey, holder)
+			}
+		}
+		doc.Results = append(doc.Results, item)
 	}
 	if err := annotateGate(ctx, h, cfg, req, &doc); err != nil {
 		return doc, err
@@ -429,17 +458,6 @@ func runLive(ctx context.Context, h Herdr, store StateStore, cfg config.Config, 
 	if cfg.DispatchMaxParallel > 1 {
 		runFn = dispatchLiveParallel
 	}
-	if l, ok := store.(locker); ok {
-		var liveErr error
-		lockErr := l.WithLock(func() error {
-			doc, liveErr = runFn(ctx, h, store, cfg, req, now, cands, doc)
-			return nil
-		})
-		if lockErr != nil {
-			return doc, fmt.Errorf("lock state: %w", lockErr)
-		}
-		return doc, liveErr
-	}
 	return runFn(ctx, h, store, cfg, req, now, cands, doc)
 }
 
@@ -451,11 +469,15 @@ func dispatchLive(ctx context.Context, h Herdr, store StateStore, cfg config.Con
 	matched := MatchedTabs(req.Doc)
 	ctx = WithRoundStart(ctx, now)
 	clock, sleeper := reqClockSleeper(req)
+	reg := resolveInFlightRegistry(store, cfg, req, clock)
+	if reg != nil {
+		defer func() { _ = reg.ReleaseAll(ctx) }()
+	}
 	timedOut := false
 	budget := newTabBudget(cfg)
 	for i, c := range cands {
 		var step liveStep
-		doc, step = dispatchCandidate(ctx, h, store, cfg, req, now, st, matched, clock, sleeper, budget, cands, i, c, doc)
+		doc, step = dispatchCandidate(ctx, h, store, cfg, req, now, st, matched, clock, sleeper, reg, budget, cands, i, c, doc)
 		timedOut = timedOut || step.timedOut
 		if step.done {
 			return doc, step.err
@@ -474,19 +496,62 @@ type liveStep struct {
 	timedOut bool
 }
 
-func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, now time.Time, st State, matched map[string]struct{}, clock Clock, sleeper Sleeper, budget *tabBudget, cands []Candidate, i int, c Candidate, doc Document) (Document, liveStep) {
+func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, now time.Time, st State, matched map[string]struct{}, clock Clock, sleeper Sleeper, reg InFlightRegistry, budget *tabBudget, cands []Candidate, i int, c Candidate, doc Document) (Document, liveStep) {
 	if err := ctx.Err(); err != nil {
 		doc.Results = append(doc.Results, failItem(c, err))
 		return doc, liveStep{done: true, err: fmt.Errorf("dispatch: %w", err)}
 	}
+	key := prKey(c.Repo, c.Number)
 	item := Evaluate(c, cfg, st, req, now)
+	if nonCompetingSkip(item.Action) {
+		logResult(ctx, item)
+		doc.Results = append(doc.Results, item)
+		if item.Action == ActionDispatchedUnresolved {
+			st.NoteUnresolvedScan(key)
+			if err := saveEntry(store, st, key); err != nil {
+				return doc, liveStep{done: true, err: err}
+			}
+		}
+		return doc, liveStep{}
+	}
+	if reg != nil {
+		tabKey, paneKey := candidateTargetKeys(c)
+		acquired, holder, err := reg.TryAcquire(ctx, key, tabKey, paneKey)
+		if err != nil {
+			failed := failItem(c, err)
+			logResult(ctx, failed)
+			doc.Results = append(doc.Results, failed)
+			return doc, liveStep{done: true, err: err}
+		}
+		if !acquired {
+			skipped := inFlightItem(c, key, tabKey, holder)
+			logResult(ctx, skipped)
+			doc.Results = append(doc.Results, skipped)
+			return doc, liveStep{}
+		}
+		defer func() { _ = reg.Release(ctx, key) }()
+		if store != nil {
+			fresh, err := loadState(store)
+			if err != nil {
+				failed := failItem(c, err)
+				logResult(ctx, failed)
+				doc.Results = append(doc.Results, failed)
+				return doc, liveStep{done: true, err: err}
+			}
+			st = fresh
+			item = Evaluate(c, cfg, st, req, now)
+		}
+	}
 	c, item, openedTab := openIfUntabbed(ctx, cfg, st, req, now, c, item, budget)
+	if openedTab != "" && reg != nil && c.PR != nil && c.PR.Tab != nil {
+		_ = reg.UpdateTab(ctx, key, scan.TabKey(c.PR.Tab.Machine, c.PR.Tab.TabID), tabPaneKey(c.PR.Tab))
+	}
 	if item.Action != "" {
 		logResult(ctx, item)
 		doc.Results = append(doc.Results, item)
 		if item.Action == ActionDispatchedUnresolved {
-			st.NoteUnresolvedScan(prKey(c.Repo, c.Number))
-			if err := saveEntry(store, st, prKey(c.Repo, c.Number)); err != nil {
+			st.NoteUnresolvedScan(key)
+			if err := saveEntry(store, st, key); err != nil {
 				return doc, liveStep{done: true, err: err}
 			}
 		}

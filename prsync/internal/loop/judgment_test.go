@@ -246,6 +246,39 @@ func TestEvaluateNeedsJudgment_NoTabAndAmbiguousTab(t *testing.T) {
 	}
 }
 
+func TestEvaluateNeedsJudgment_AmbiguousTabReasonFromMultiplePRs(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	cfg := testCfg(t, "tabs-multi-pr.config")
+	reason := "tab label 'PROJ-123' matches multiple open PRs: acme/widgets#10, acme/widgets#11"
+
+	got := EvaluateNeedsJudgment(context.Background(), JudgmentInput{
+		Config: cfg,
+		Now:    now,
+		Scan: scan.Document{
+			Warnings: []string{"ambiguous herdr tab label 'PROJ-123' matches multiple open PRs: acme/widgets#10, acme/widgets#11"},
+			PRs: []scan.PR{
+				{Repo: "acme/widgets", Number: 10, State: "open", HeadSHA: "h10", Identifier: strPtr("PROJ-123"), Tab: nil, TabAmbiguous: true, TabAmbiguousReason: reason},
+				{Repo: "acme/widgets", Number: 11, State: "open", HeadSHA: "h11", Identifier: strPtr("PROJ-123"), Tab: nil, TabAmbiguous: true, TabAmbiguousReason: reason},
+			},
+		},
+	})
+
+	for _, num := range []int{10, 11} {
+		amb, ok := hasReason(got, "acme/widgets", num, ReasonAmbiguousTab)
+		if !ok {
+			t.Fatalf("PR #%d missing ambiguous_tab: %+v", num, got)
+		}
+		if amb.Detail != reason {
+			t.Fatalf("PR #%d detail = %q, want %q", num, amb.Detail, reason)
+		}
+		if _, ok := hasReason(got, "acme/widgets", num, ReasonNoTab); ok {
+			t.Fatalf("PR #%d must not emit no_tab", num)
+		}
+	}
+}
+
 func TestEvaluateNeedsJudgment_TabBlockedWithMinutes(t *testing.T) {
 	t.Parallel()
 

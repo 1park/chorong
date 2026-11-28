@@ -83,21 +83,10 @@ func (s FileStore) Save(st State) error {
 	return SaveFile(s.Path, st)
 }
 
-// MergeEntry writes entry under key into the file's current state. An
-// unscoped run already holds state_file.lock; a scoped run takes it for
-// the merge.
+// MergeEntry writes entry under key into the file's current state under
+// state_file.lock so concurrent dispatch processes never drop each other's
+// entries.
 func (s FileStore) MergeEntry(key string, entry Entry) error {
-	merge := func() error {
-		st, err := LoadFile(s.Path)
-		if err != nil {
-			return err
-		}
-		st[key] = entry
-		return SaveFile(s.Path, st)
-	}
-	if s.Scope == "" {
-		return merge()
-	}
 	mergeMu.Lock()
 	defer mergeMu.Unlock()
 	unlock, err := acquireLockRetry(s.Path+".lock", defaultLockRetry())
@@ -105,7 +94,12 @@ func (s FileStore) MergeEntry(key string, entry Entry) error {
 		return err
 	}
 	defer unlock()
-	return merge()
+	st, err := LoadFile(s.Path)
+	if err != nil {
+		return err
+	}
+	st[key] = entry
+	return SaveFile(s.Path, st)
 }
 
 // AcquireLock creates the run lock (state_file.lock, or
