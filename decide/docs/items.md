@@ -81,6 +81,7 @@ resolve to the same item).
 | `I`    | `inbound`  | Someone else wants the user, relayed              | Defaults to `handle`/~delegate~/~ignore~                                                                  |
 | `T`    | `task`     | Work only the user can do                         | Tracked to `done`, with optional `--deadline`                                                             |
 | `N`    | `note`     | FYI, report, or alert                             | No options or answer; closed only with archive                                                            |
+| `M`    | `record`   | Manager decision made on human's behalf           | Created via `decide record` with human UI cite(s); stays out of inbox unless flagged `wrong-call`         |
 
 Omitting `--class` on `decide ask` files a `decision` and prints a
 deprecation warning on stderr. Setting `"requireClass": true` in
@@ -142,6 +143,22 @@ shows only the newest item of a chain, with a "supersedes" note.
 
 Agents search the log before filing a decision or fact question, and
 cite the id of any precedent they act on.
+
+## Manager decision records and daily digest
+
+When a managing agent answers a routine question itself based on an earlier human UI answer, it records the call with `decide record`:
+
+```sh
+decide record --asker worker-a --question "Which DB?" --decision "Use Postgres" --cite D-001@2026-11-27T10:00:00Z
+```
+
+- The manager defaults to the caller (or `--manager <name>`).
+- Each `--cite` must resolve to a real human answer or message given in the UI, never to another record.
+- Records get the `record` class (`M-` prefix), stay out of the inbox, send no notification, and are searchable with `decide log search`.
+- One-time import from tab-separated logs (`<UTC time>\t<asker>\t<question>\t<decision>\t<cite>`) runs via `decide record import --manager <name> <file>`. Bare item IDs resolve to that item's human UI answer; lines whose cite has no human UI answer are reported and skipped.
+- Once a day after `digest.time` (default `09:00` local), decide creates one inbox note titled `"Decided for you yesterday: N"` listing each record and its cite (skipped when `N` is 0).
+- In the digest note, each record line can be thumbs-upped (`+`) or flagged (`!`). Flagging with `wrong-call` reopens that record as an open item for the human (with the manager's decision as the recommended default choice) and notifies the manager.
+- A human reply in the digest note's thread is delivered to every manager named in the digest. All answers, flags, and thumbs-ups on records and digest lines are written to `events.jsonl`.
 
 ## Choice event log, flags, and asks
 

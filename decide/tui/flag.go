@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -289,11 +290,28 @@ func (m *Model) submitFlag() {
 			return
 		}
 	}
-	if _, err := fb.Flag(m.flagItemID, m.flagMsgIdx, canon, note, earlier); err != nil {
+	ev, err := fb.Flag(m.flagItemID, m.flagMsgIdx, canon, note, earlier)
+	var notifyErr *NotifyError
+	switch {
+	case errors.As(err, &notifyErr):
+		m.flagging = false
+		if ev.ReopenedItemID != "" {
+			_ = m.Reload()
+			m.status = fmt.Sprintf("reopened %s, notify failed: %s", ev.ReopenedItemID, notifyErr.Error())
+		} else {
+			m.status = notifyErr.Error()
+		}
+		return
+	case err != nil:
 		m.flagErr = err.Error()
 		return
 	}
 	m.flagging = false
+	if ev.ReopenedItemID != "" {
+		_ = m.Reload()
+		m.status = fmt.Sprintf("flagged %s (%s) — reopened %s", m.flagItemID, strings.Join(canon, ", "), ev.ReopenedItemID)
+		return
+	}
 	m.status = fmt.Sprintf("flagged %s (%s)", m.flagItemID, strings.Join(canon, ", "))
 }
 

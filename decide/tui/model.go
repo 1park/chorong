@@ -3484,6 +3484,15 @@ func headerLines(it *decide.Item, now time.Time, loc *time.Location, owner strin
 	if it.Worker != "" {
 		rows = append(rows, struct{ label, value string }{"Working on it", it.Worker})
 	}
+	if it.DigestDate != "" && it.Question != "" {
+		rows = append(rows, struct{ label, value string }{"Digest", it.Question})
+	}
+	if it.Asker != "" {
+		rows = append(rows, struct{ label, value string }{"Asker", it.Asker})
+	}
+	if len(it.Cites) > 0 {
+		rows = append(rows, struct{ label, value string }{"Cites", strings.Join(it.Cites, ", ")})
+	}
 	rows = append(rows,
 		struct{ label, value string }{"Kind", it.Kind},
 		struct{ label, value string }{"State", it.State},

@@ -214,7 +214,7 @@ func (d *pushDispatcher) fire(id string, wake bool) {
 
 // subscriptionWants reports whether sub should be pushed for class now.
 func subscriptionWants(sub Subscription, class string, now time.Time) bool {
-	return sub.Enabled && class != decide.ClassNote && slices.Contains(sub.Classes, class) && !inQuietHours(sub, now)
+	return sub.Enabled && class != decide.ClassNote && class != decide.ClassRecord && slices.Contains(sub.Classes, class) && !inQuietHours(sub, now)
 }
 
 // inQuietHours reports whether now, in sub's time zone, falls in

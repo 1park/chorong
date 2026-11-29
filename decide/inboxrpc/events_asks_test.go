@@ -139,3 +139,72 @@ func TestHandoffAndReturnThroughHub(t *testing.T) {
 		t.Fatalf("return busTargets = %v, want [ada]", busTargets)
 	}
 }
+
+func TestWrongCallFlagAndDigestReplyThroughHub(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	h := newHub(t)
+	led, err := decide.Open(h.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day1 := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	led.SetClock(func() time.Time { day1 = day1.Add(time.Minute); return day1 })
+	base, err := led.Create(&decide.Item{
+		Class:    decide.ClassDecision,
+		Kind:     decide.KindRelay,
+		Owner:    "ada",
+		Question: "Use SQLite?",
+		Options:  []decide.Option{{Key: "y", Label: "Yes", Recommended: true}, {Key: "n", Label: "No"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans, err := led.Answer(base.ID, "y", decide.ViaUI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cite := decide.FormatCite(ans.ID, ans.AnsweredAt)
+	rec, err := led.CreateRecord(decide.RecordInput{
+		Asker:    "w1",
+		Manager:  "mgr-hub",
+		Question: "Local cache DB?",
+		Decision: "Use SQLite",
+		Cites:    []string{cite},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, created, err := led.EnsureDailyDigest(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	if err != nil || !created {
+		t.Fatalf("EnsureDailyDigest: created=%v err=%v", created, err)
+	}
+
+	var busTargets []string
+	h.server.Backend.BusRun = func(_ context.Context, args []string) ([]byte, error) {
+		if len(args) >= 2 && args[0] == "send" {
+			busTargets = append(busTargets, args[1])
+		}
+		return []byte("m-1 delivered\n"), nil
+	}
+	c := connect(t, h)
+
+	idx := 0
+	ev, err := c.Flag(digest.ID, &idx, []string{decide.ReasonWrongCall}, "use Postgres instead", "")
+	if err != nil {
+		t.Fatalf("hub Flag wrong-call: %v", err)
+	}
+	if ev.ReopenedItemID != rec.ID {
+		t.Fatalf("ev.ReopenedItemID = %q, want %q", ev.ReopenedItemID, rec.ID)
+	}
+	if len(busTargets) != 1 || busTargets[0] != "mgr-hub" {
+		t.Fatalf("wrong-call busTargets = %v, want [mgr-hub]", busTargets)
+	}
+
+	busTargets = nil
+	if _, err := c.Reply(digest.ID, "Overruling in digest thread", ""); err != nil {
+		t.Fatalf("hub Reply digest: %v", err)
+	}
+	if len(busTargets) != 1 || busTargets[0] != "mgr-hub" {
+		t.Fatalf("digest reply busTargets = %v, want [mgr-hub]", busTargets)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,6 +84,8 @@ type Event struct {
 	FromAgent       string            `json:"fromAgent,omitempty"`
 	ToAgent         string            `json:"toAgent,omitempty"`
 	Manager         string            `json:"manager,omitempty"`
+	RecordID        string            `json:"recordId,omitempty"`
+	ReopenedItemID  string            `json:"reopenedItemId,omitempty"`
 	Causes          []CauseAnnotation `json:"causes,omitempty"`
 }
 
@@ -427,7 +430,8 @@ func (l *Ledger) FlagItemWith(itemID string, msgIdx *int, reasons []string, note
 		return Event{}, err
 	}
 	var created Event
-	err = l.lockedWithEvents(false, func(st *store) (bool, []Event, error) {
+	wrongCall := slices.Contains(canonReasons, ReasonWrongCall)
+	err = l.lockedWithEvents(wrongCall, func(st *store) (bool, []Event, error) {
 		it, err := findItem(st, itemID)
 		if err != nil {
 			return false, nil, err
@@ -438,6 +442,17 @@ func (l *Ledger) FlagItemWith(itemID string, msgIdx *int, reasons []string, note
 		if err != nil {
 			return false, nil, err
 		}
+		recordID := targetRecordID(&snapshot, idx)
+		now := l.clock().UTC()
+		reopenedID := ""
+		wroteLedger := false
+		if wrongCall && recordID != "" {
+			if rec, rerr := findItem(st, recordID); rerr == nil {
+				reopenRecordItem(rec, now, trimmedNote, via)
+				reopenedID = rec.ID
+				wroteLedger = true
+			}
+		}
 		resolvedEarlier := resolveOptionalItemID(st, trimmedEarlier)
 		existing, err := readEvents(l.dir)
 		if err != nil {
@@ -447,7 +462,7 @@ func (l *Ledger) FlagItemWith(itemID string, msgIdx *int, reasons []string, note
 		created = Event{
 			ID:              formatEventID(nextEv),
 			Kind:            EventFlag,
-			Time:            l.clock().UTC(),
+			Time:            now,
 			ItemID:          snapshot.ID,
 			Who:             Human,
 			Via:             via,
@@ -459,8 +474,10 @@ func (l *Ledger) FlagItemWith(itemID string, msgIdx *int, reasons []string, note
 			Reasons:         canonReasons,
 			Note:            trimmedNote,
 			EarlierItemID:   resolvedEarlier,
+			RecordID:        recordID,
+			ReopenedItemID:  reopenedID,
 		}
-		return false, []Event{created}, nil
+		return wroteLedger, []Event{created}, nil
 	})
 	if err != nil {
 		return Event{}, err
@@ -490,6 +507,7 @@ func (l *Ledger) GoodItem(itemID string, msgIdx *int, note, via string) (Event, 
 		if err != nil {
 			return false, nil, err
 		}
+		recordID := targetRecordID(&snapshot, idx)
 		existing, err := readEvents(l.dir)
 		if err != nil {
 			return false, nil, err
@@ -508,6 +526,7 @@ func (l *Ledger) GoodItem(itemID string, msgIdx *int, note, via string) (Event, 
 			MessageTime:     msgTime,
 			MessageText:     msgText,
 			Note:            trimmedNote,
+			RecordID:        recordID,
 		}
 		return false, []Event{created}, nil
 	})

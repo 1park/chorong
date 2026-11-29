@@ -13,19 +13,23 @@ func TestReasonsLoadFromConfigAndStartingList(t *testing.T) {
 		t.Fatalf("LoadConfig empty: %v", err)
 	}
 	reasons := cfg.EffectiveReasons()
-	if len(reasons) != 14 {
-		t.Fatalf("default reason count = %d, want 14", len(reasons))
+	if len(reasons) != 15 {
+		t.Fatalf("default reason count = %d, want 15", len(reasons))
 	}
 	wantCategories := map[string]bool{}
 	var foundEscalation *Reason
+	var foundWrongCall *Reason
 	for i := range reasons {
 		r := reasons[i]
 		wantCategories[r.Category] = true
 		if r.ID == ReasonAlreadyDecided {
 			foundEscalation = &r
 		}
+		if r.ID == ReasonWrongCall {
+			foundWrongCall = &r
+		}
 	}
-	for _, cat := range []string{"format", "main-text", "choices", "escalation", "other"} {
+	for _, cat := range []string{"format", "main-text", "choices", "escalation", "decision-record", "other"} {
 		if !wantCategories[cat] {
 			t.Errorf("default reasons missing category %q", cat)
 		}
@@ -34,6 +38,10 @@ func TestReasonsLoadFromConfigAndStartingList(t *testing.T) {
 		foundEscalation.Label != "should not have been asked: an earlier human decision covers it" ||
 		!foundEscalation.AllowEarlierItem {
 		t.Fatalf("escalation reason = %+v", foundEscalation)
+	}
+	if foundWrongCall == nil || foundWrongCall.Category != "decision-record" ||
+		!strings.Contains(foundWrongCall.Label, "wrong call") {
+		t.Fatalf("wrong-call reason = %+v", foundWrongCall)
 	}
 
 	writeConfig(t, `{

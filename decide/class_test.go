@@ -29,6 +29,8 @@ func TestParseClassAndPrefix(t *testing.T) {
 		{"T", ClassTask, "T"},
 		{"note", ClassNote, "N"},
 		{"N", ClassNote, "N"},
+		{"record", ClassRecord, "M"},
+		{"M", ClassRecord, "M"},
 	}
 	for _, tc := range cases {
 		got, err := ParseClass(tc.input)
@@ -53,7 +55,7 @@ func TestParseClassAndPrefix(t *testing.T) {
 }
 
 func TestParseIDAcceptsAnyPrefixOrBareNumber(t *testing.T) {
-	for _, raw := range []string{"860", "0860", "D-860", "d-860", "A-860", "R-860", "Q-860", "I-860", "T-860", "N-860"} {
+	for _, raw := range []string{"860", "0860", "D-860", "d-860", "A-860", "R-860", "Q-860", "I-860", "T-860", "N-860", "M-860"} {
 		n, ok := parseID(raw)
 		if !ok || n != 860 {
 			t.Errorf("parseID(%q) = (%d, %v), want (860, true)", raw, n, ok)

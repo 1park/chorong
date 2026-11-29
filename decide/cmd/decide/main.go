@@ -50,6 +50,7 @@ var itemCommands = map[string]func([]string, io.Writer, io.Writer) int{
 	"assign":    cmdAssign,
 	"handoff":   cmdHandoff,
 	"return":    cmdReturn,
+	"record":    cmdRecord,
 	"retag":     cmdRetag,
 	"tag":       cmdTag,
 	"supersede": cmdSupersede,
@@ -158,6 +159,9 @@ func usage(w io.Writer) {
   decide assign <id> --clear [--json]
   decide handoff <id> --to <agent> [--notify-pane <pane>] [--via cli|ui] [--json]
   decide return <id> [--via cli|ui] [--json] <summary>
+  decide record --asker A --question ... --decision ... --cite <item>@<time> [--cite ...] [--manager M] [--topic t] [--json]
+  decide record import --manager <name> [--json] <file>
+  decide record digest [--date YYYY-MM-DD] [--now RFC3339] [--json]
   decide skill
   decide skill install --agent <claude|codex|antigravity|grok|all> [--scope user|project] [--dir D] [--dry-run] [--force]
   decide skill uninstall --agent <claude|codex|antigravity|grok|all> [--scope user|project] [--dir D] [--dry-run]
@@ -1080,6 +1084,9 @@ func cmdAsk(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err, 2)
 	}
+	if class == decide.ClassRecord {
+		return fail(stderr, fmt.Errorf("decide ask cannot create a record; use `decide record`"), 2)
+	}
 	question, err := bodyFrom(fs.Args(), file, "question")
 	if err != nil {
 		return fail(stderr, err, 2)
@@ -1839,7 +1846,11 @@ func writeShow(w io.Writer, it *decide.Item) {
 	fmt.Fprintf(w, "question: %s\n", it.Question)
 	writeField(w, "verbatim", it.Verbatim)
 	fmt.Fprintf(w, "owner: %s\n", it.OwnerDisplay())
+	writeField(w, "asker", it.Asker)
 	writeField(w, "manager", it.Manager)
+	writeField(w, "decision", it.Decision)
+	writeList(w, "cite", it.Cites)
+	writeField(w, "digestDate", it.DigestDate)
 	writeField(w, "working on it", it.Worker)
 	if it.ForwardedFrom != "" {
 		fmt.Fprintf(w, "forwarded from %s\n", it.ForwardedFrom)

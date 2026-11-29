@@ -125,6 +125,7 @@ go_test(
         "panels_test.go",
         "recipient_match_test.go",
         "recipients_test.go",
+        "record_test.go",
         "refresh_test.go",
         "reply_button_test.go",
         "search_test.go",

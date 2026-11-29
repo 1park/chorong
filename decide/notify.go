@@ -111,6 +111,8 @@ type Config struct {
 	Reasons []Reason `json:"reasons,omitempty"`
 	// Asks configures optional asks tracking.
 	Asks AsksConfig `json:"asks,omitempty"`
+	// Digest configures the daily manager decision record digest note.
+	Digest DigestConfig `json:"digest,omitempty"`
 	// UI is this machine's inbox display. A hub does not send it.
 	UI InboxUI `json:"ui,omitempty"`
 	// Web configures `decide web` on this machine. It is machine-local:
@@ -637,6 +639,7 @@ func validateConfig(cfg Config) error {
 		func() error { return checkAvatarRules(cfg.Avatars) },
 		func() error { return checkOwnersConfig(cfg.Owners) },
 		func() error { return checkReasonsConfig(cfg.Reasons) },
+		func() error { return checkDigestConfig(cfg.Digest) },
 		func() error { _, err := parseRecipientsTimeout(cfg.RecipientsTimeout); return err },
 		func() error { return checkWebConfig(cfg.Web) },
 		func() error { return CheckClipboard(cfg.UI.Clipboard) },

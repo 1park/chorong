@@ -153,6 +153,8 @@ test('filterEntries searches nested approvals and filters by agent', () => {
 test('snippet, undelivered, draft marks', () => {
   assert.equal(snippet(item('D-001', { question: '  a\n  b ' })), 'a b');
   assert.equal(snippet(item('D-001', { question: 'q', messages: [{ author: 'a', time: T(1), text: 'latest one' }] })), 'latest one');
+  assert.equal(snippet(item('N-005', { class: 'note', digestDate: '2026-11-27', question: 'Decided for you yesterday: 2', messages: [{ author: 'mgr', time: T(1), text: 'M-001 ...' }] })), 'Decided for you yesterday: 2');
+  assert.equal(badgeOf(item('M-001', { class: 'record' })), 'M');
   assert.equal(snippet(item('D-001', { question: '', verbatim: 'vb' })), 'vb');
   assert.equal(snippet(item('D-001', { deliveryNotice: 'late' })), 'late');
   const failed = item('D-001', { state: 'answered', answeredAt: T(5), delivery: [{ at: T(6), outcome: 'failed', error: 'boom' }] });

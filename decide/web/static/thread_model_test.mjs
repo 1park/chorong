@@ -110,6 +110,8 @@ test('worker routing and bus-down conditions', () => {
   assert.equal(replyOnBus({ ...it, notifyClosed: true }, ''), false);
   assert.equal(replyOnBus({ ...it, notifyPane: '%3', worker: 'bob' }, 'worker'), true);
   assert.equal(replyOnBus({ owner: 'a', notifyPane: 'agentbus: ' }, ''), false);
+  assert.equal(replyOnBus({ digestDate: '2026-11-27', digestManagers: [{ name: 'mgr-a' }] }, ''), true);
+  assert.equal(replyOnBus({ digestDate: '2026-11-27', digestManagers: [{ name: 'mgr-a', notifyPane: 'w1:p2' }] }, ''), false);
 });
 
 test('mergeMarkers matches the TUI conflict format', () => {

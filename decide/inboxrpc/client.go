@@ -1002,6 +1002,9 @@ func (c *Client) Flag(itemID string, msgIndex *int, reasons []string, note, earl
 	if resp.Event == nil {
 		return decide.Event{}, fmt.Errorf("hub %s: flag returned no event", c.Label)
 	}
+	if resp.NotifyError != "" {
+		return *resp.Event, &tui.NotifyError{Err: errors.New(resp.NotifyError)}
+	}
 	return *resp.Event, nil
 }
 

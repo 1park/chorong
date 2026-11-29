@@ -268,7 +268,7 @@ func cleanClasses(in []string) ([]string, error) {
 		if err != nil {
 			return nil, badRequest("unknown class %q", c)
 		}
-		if name != decide.ClassNote && !slices.Contains(out, name) {
+		if name != decide.ClassNote && name != decide.ClassRecord && !slices.Contains(out, name) {
 			out = append(out, name)
 		}
 	}

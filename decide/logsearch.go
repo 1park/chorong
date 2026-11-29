@@ -78,7 +78,7 @@ type CitedMessage struct {
 }
 
 // DefaultLogClasses are the classes the decision log searches by default.
-var DefaultLogClasses = []string{ClassDecision, ClassFact}
+var DefaultLogClasses = []string{ClassDecision, ClassFact, ClassRecord}
 
 // LogTime is when an item became a log entry: its answer, else its
 // completion, else its creation.
@@ -92,11 +92,14 @@ func LogTime(it *Item) time.Time {
 	return it.CreatedAt
 }
 
-// isLogEntry reports whether it has a user answer or an owner outcome.
-// Open and withdrawn items are not entries.
+// isLogEntry reports whether it has a user answer, an owner outcome, or is a
+// manager decision record. Open non-records and withdrawn items are not entries.
 func isLogEntry(it *Item) bool {
 	if it.State == StateWithdrawn {
 		return false
+	}
+	if it.EffectiveClass() == ClassRecord {
+		return true
 	}
 	return it.Answer != nil || (it.State == StateDone && it.Outcome != "")
 }
@@ -197,7 +200,9 @@ func SearchLog(items []Item, opts SearchOptions) ([]Item, error) {
 }
 
 func matchesAll(it *Item, words []string) bool {
-	return matchesAllText(it.Question+"\n"+AnswerText(it)+"\n"+it.Outcome, words)
+	parts := []string{it.Question, AnswerText(it), it.Outcome, it.Decision, it.Asker, it.Manager}
+	parts = append(parts, it.Cites...)
+	return matchesAllText(strings.Join(parts, "\n"), words)
 }
 
 func matchesAllText(text string, words []string) bool {
@@ -404,6 +409,9 @@ func SearchHuman(items []Item, opts HumanSearchOptions) ([]HumanSearchHit, error
 	var ranked []rankedHit
 	for i := range items {
 		it := &items[i]
+		if it.EffectiveClass() == ClassRecord {
+			continue
+		}
 		if len(classes) > 0 && !classes[it.EffectiveClass()] {
 			continue
 		}
@@ -493,6 +501,9 @@ func (l *Ledger) GetCite(ref string) (CitedMessage, error) {
 }
 
 func resolveCiteInItem(it *Item, ref string, at time.Time) (CitedMessage, error) {
+	if it.EffectiveClass() == ClassRecord {
+		return CitedMessage{}, fmt.Errorf("decide cite %s cannot cite another decision record", ref)
+	}
 	var matches []humanEntry
 	for _, entry := range humanEntries(it) {
 		if entry.time.Equal(at) {

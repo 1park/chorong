@@ -76,6 +76,7 @@ go_test(
         "handoff_test.go",
         "push_dispatch_test.go",
         "push_test.go",
+        "record_test.go",
         "server_test.go",
         "setup_test.go",
         "sse_test.go",

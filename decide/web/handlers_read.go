@@ -583,7 +583,8 @@ func folderItems(all []decide.Item, name string) ([]decide.Item, error) {
 }
 
 func searchText(it *decide.Item) string {
-	fields := []string{it.ID, it.Owner, it.Manager, it.Question, it.Verbatim, it.DeliveryNotice}
+	fields := []string{it.ID, it.Owner, it.Manager, it.Asker, it.Question, it.Decision, it.Verbatim, it.DeliveryNotice}
+	fields = append(fields, it.Cites...)
 	for _, m := range it.Messages {
 		fields = append(fields, m.Text, m.Verbatim)
 	}

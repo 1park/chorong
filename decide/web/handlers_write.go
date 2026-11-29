@@ -378,6 +378,12 @@ func (s *Server) flagItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev, err := s.Backend.Flag(id, body.MessageIndex, body.Reasons, body.Note, body.EarlierItemID)
+	var notify *tui.NotifyError
+	if errors.As(err, &notify) {
+		s.Watcher().Signal()
+		writeJSON(w, http.StatusOK, map[string]any{"event": ev, "notifyError": notify.Error()})
+		return
+	}
 	if err != nil {
 		fail(w, err, http.StatusBadRequest)
 		return

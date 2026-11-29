@@ -21,7 +21,7 @@ export const CLASS_CHIPS = [
   ['R', 'request'], ['I', 'inbound'], ['N', 'note'],
 ];
 
-const PREFIX = Object.fromEntries(CLASS_CHIPS.map(([p, c]) => [c, p]));
+const PREFIX = { ...Object.fromEntries(CLASS_CHIPS.map(([p, c]) => [c, p])), record: 'M' };
 
 const ms = (t) => {
   const n = typeof t === 'number' ? t : Date.parse(t);
@@ -150,8 +150,10 @@ const oneLine = (s) => String(s ?? '').split(/\s+/).filter(Boolean).join(' ');
 export function snippet(it) {
   if (it.deliveryNotice) return it.deliveryNotice;
   let text = it.question || it.verbatim || '';
-  const last = it.messages?.[it.messages.length - 1];
-  if (last) text = last.text || last.verbatim || '';
+  if (!it.digestDate) {
+    const last = it.messages?.[it.messages.length - 1];
+    if (last) text = last.text || last.verbatim || '';
+  }
   text = oneLine(text);
   const u = undelivered(it);
   if (u) {
@@ -171,7 +173,7 @@ export function draftMark(id, drafts, localIds = new Set()) {
 }
 
 function searchText(it) {
-  const fields = [it.id, it.owner, it.manager, it.question, it.verbatim, it.deliveryNotice];
+  const fields = [it.id, it.owner, it.manager, it.asker, it.question, it.decision, it.verbatim, it.deliveryNotice, ...(it.cites ?? [])];
   for (const m of it.messages ?? []) fields.push(m.text, m.verbatim);
   const u = undelivered(it);
   if (u) fields.push('not delivered', u.error);

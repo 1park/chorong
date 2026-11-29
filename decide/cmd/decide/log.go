@@ -333,6 +333,12 @@ func writeFlagEventEntry(w io.Writer, ev *decide.Event, ts, indent string) {
 		msgHint = fmt.Sprintf("\tmsg#%d", *ev.MessageIndex)
 	}
 	fmt.Fprintf(w, "%s%s\t%s\t%s\treasons:%s%s\n", indent, ev.ID, ts, ev.ItemID, strings.Join(ev.Reasons, ","), msgHint)
+	if ev.RecordID != "" && ev.RecordID != ev.ItemID {
+		fmt.Fprintf(w, "%s  record: %s\n", indent, ev.RecordID)
+	}
+	if ev.ReopenedItemID != "" {
+		fmt.Fprintf(w, "%s  reopened: %s\n", indent, ev.ReopenedItemID)
+	}
 	if ev.EarlierItemID != "" {
 		fmt.Fprintf(w, "%s  earlier: %s\n", indent, ev.EarlierItemID)
 	}
@@ -351,6 +357,9 @@ func writeGoodEventEntry(w io.Writer, ev *decide.Event, ts, indent string) {
 		msgHint = fmt.Sprintf("\tmsg#%d", *ev.MessageIndex)
 	}
 	fmt.Fprintf(w, "%s%s\t%s\t%s\t%s\tgood%s\n", indent, ev.ID, ts, ev.ItemID, ev.AgentName(), msgHint)
+	if ev.RecordID != "" && ev.RecordID != ev.ItemID {
+		fmt.Fprintf(w, "%s  record: %s\n", indent, ev.RecordID)
+	}
 	if ev.MessageText != "" {
 		firstLine, _, _ := strings.Cut(ev.MessageText, "\n")
 		fmt.Fprintf(w, "%s  message: %s\n", indent, firstLine)
@@ -392,7 +401,19 @@ func writeLogEntry(w io.Writer, it *decide.Item) {
 	if a := decide.AnswerText(it); a != "" {
 		fmt.Fprintf(w, "\tanswer: %s\n", a)
 	}
-	if it.Outcome != "" {
+	if it.Decision != "" {
+		fmt.Fprintf(w, "\tdecision: %s\n", it.Decision)
+	}
+	if it.Asker != "" {
+		fmt.Fprintf(w, "\tasker: %s\n", it.Asker)
+	}
+	if it.EffectiveClass() == decide.ClassRecord && it.Manager != "" {
+		fmt.Fprintf(w, "\tmanager: %s\n", it.Manager)
+	}
+	for _, c := range it.Cites {
+		fmt.Fprintf(w, "\tcite: %s\n", c)
+	}
+	if it.Outcome != "" && it.Outcome != it.Decision {
 		fmt.Fprintf(w, "\toutcome: %s\n", it.Outcome)
 	}
 	if it.Supersedes != "" {

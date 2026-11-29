@@ -244,12 +244,16 @@ func (b *LocalBackend) FollowDue() error {
 	if err != nil {
 		return err
 	}
+	_, _, derr := led.EnsureDailyDigest(b.now())
 	rerr := led.RetryDue(b.now(), io.Discard)
 	if err := led.FollowStale(b.now(), io.Discard, b.Herdr); err != nil {
 		return fmt.Errorf("follow stale answers: %w", err)
 	}
 	if rerr != nil {
 		return fmt.Errorf("retry deliveries: %w", rerr)
+	}
+	if derr != nil {
+		return fmt.Errorf("daily digest: %w", derr)
 	}
 	return nil
 }
@@ -306,6 +310,7 @@ func (b *LocalBackend) List() ([]decide.Item, error) {
 	if _, err := led.MarkLateDeliveries(threshold); err != nil {
 		return nil, fmt.Errorf("mark late deliveries: %w", err)
 	}
+	_, _, _ = led.EnsureDailyDigest(b.now())
 	_ = led.RetryDue(b.now(), io.Discard)
 	_ = led.FollowStale(b.now(), io.Discard, b.Herdr)
 	all, err := led.List()
@@ -698,13 +703,30 @@ func (b *LocalBackend) Reasons() ([]decide.Reason, error) {
 	return cfg.EffectiveReasons(), nil
 }
 
-// Flag implements FlagBackend.
+// Flag implements FlagBackend. When a "wrong-call" flag reopens a decision
+// record, the manager is notified; a failed notification returns *NotifyError
+// while keeping the flag and reopen persisted.
 func (b *LocalBackend) Flag(itemID string, msgIndex *int, reasons []string, note, earlierItemID string) (decide.Event, error) {
 	led, err := b.ledger()
 	if err != nil {
 		return decide.Event{}, err
 	}
-	return led.FlagItemWith(itemID, msgIndex, reasons, note, earlierItemID, decide.ViaUI) //nolint:wrapcheck // FlagItemWith already wraps errors
+	ev, err := led.FlagItemWith(itemID, msgIndex, reasons, note, earlierItemID, decide.ViaUI)
+	if err != nil {
+		return decide.Event{}, err //nolint:wrapcheck // FlagItemWith already wraps errors
+	}
+	if ev.ReopenedItemID != "" {
+		cfg, cerr := decide.LoadConfig()
+		if cerr != nil {
+			return ev, &NotifyError{Err: fmt.Errorf("load decide config: %w", cerr)}
+		}
+		if rec, gerr := led.Get(ev.ReopenedItemID); gerr == nil {
+			if _, derr := decide.DeliverRecordReopen(led, cfg, &rec, note, b.busRunner(), b.runSend); derr != nil {
+				return ev, &NotifyError{Err: derr}
+			}
+		}
+	}
+	return ev, nil
 }
 
 // Good implements GoodBackend.

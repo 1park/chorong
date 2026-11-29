@@ -54,6 +54,7 @@ missing file is an empty config. Keys you do not set keep the default.
 | `ui.dashboard.panels`   | all enabled                 | List of `{id, enabled, order}` entries controlling Status panel order and visibility. |
 | `reasons`               | built-in 5-category list    | Custom `[{id, category, label, requireNote, allowEarlierItem}]` catalog for flags and misfit causes. |
 | `asks.enabled`          | false                       | Enable tracked `ask` records (`--ask`, `decide ask ls`) and the inbox Asks view. |
+| `digest.time`           | `09:00`                     | Local 24-hour `HH:MM` time when yesterday's decision-record digest note is created. |
 | `web.addr`              | `127.0.0.1:8787`            | `decide web` listen address.                                                   |
 | `web.publicUrl`         | empty                       | HTTPS address people open. Used for the same-origin check.                     |
 | `web.auth.mode`         | `none`                      | `none` or `token`. `none` is refused off loopback.                             |

@@ -10,7 +10,7 @@ import (
 // HandedOff reports whether it is currently handed off to a working agent
 // under a manager.
 func (it *Item) HandedOff() bool {
-	return it != nil && it.Manager != "" && it.Owner != "" && it.Manager != it.Owner
+	return it != nil && it.EffectiveClass() != ClassRecord && it.Manager != "" && it.Owner != "" && it.Manager != it.Owner
 }
 
 // OwnerDisplay returns "with <owner> (manager <manager>)" while handed off,

@@ -138,6 +138,9 @@ const busName = (pane) => {
 
 // replyOnBus: does a reply with this route reach an agentbus recipient?
 export function replyOnBus(it, route) {
+  if (it?.digestManagers?.length) {
+    return it.digestManagers.some((m) => !m.notifyPane || busName(m.notifyPane));
+  }
   const worker = hasOtherWorker(it) && (route === 'worker' || route === 'both');
   const panes = [];
   if ((!worker || route === 'both') && !it.notifyClosed) panes.push(it.notifyPane);

@@ -172,6 +172,10 @@ func (s *Server) reasons() Response {
 
 func (s *Server) flag(req Request) Response {
 	ev, err := s.Backend.Flag(req.Item, req.MsgIndex, req.Reasons, req.Text, req.EarlierItemID)
+	var notify *tui.NotifyError
+	if errors.As(err, &notify) {
+		return Response{Event: &ev, NotifyError: notify.Error()}
+	}
 	if err != nil {
 		return failed(err)
 	}

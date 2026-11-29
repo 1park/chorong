@@ -12,6 +12,10 @@ const ReasonOther = "other"
 // already covered by an earlier human decision.
 const ReasonAlreadyDecided = "already-decided"
 
+// ReasonWrongCall is the flag reason ID for overruling a manager decision
+// record and reopening it as an open item for the human.
+const ReasonWrongCall = "wrong-call"
+
 // Reason describes one selectable reason for flagging a message/item or
 // explaining why offered choices did not fit.
 type Reason struct {
@@ -46,6 +50,7 @@ func DefaultReasons() []Reason {
 		{ID: "overlapping-choices", Category: "choices", Label: "two choices overlap, or one choice has two actions"},
 
 		{ID: ReasonAlreadyDecided, Category: "escalation", Label: "should not have been asked: an earlier human decision covers it", AllowEarlierItem: true},
+		{ID: ReasonWrongCall, Category: "decision-record", Label: "wrong call: manager decided wrongly; reopen for human"},
 
 		{ID: ReasonOther, Category: "other", Label: "other (note required)", RequireNote: true},
 	}
@@ -128,6 +133,9 @@ func ValidateReasonSelection(catalog []Reason, reasonIDs []string, note string) 
 			continue
 		}
 		r, ok := byID[key]
+		if !ok && key == "wrong call" {
+			r, ok = byID[ReasonWrongCall]
+		}
 		if !ok {
 			return nil, "", fmt.Errorf("decide reason %q is not in configured reasons", raw)
 		}

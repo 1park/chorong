@@ -112,6 +112,8 @@ type Message struct {
 	AskingAgent    string     `json:"askingAgent,omitempty"`
 	RawAskingAgent string     `json:"rawAskingAgent,omitempty"`
 	AskedAt        *time.Time `json:"askedAt,omitempty"`
+	// RecordID links a daily digest line to the decision record item it summarizes.
+	RecordID string `json:"recordId,omitempty"`
 }
 
 // Sender is who to show for this message: By when it is set, else Author.
@@ -235,6 +237,14 @@ type Item struct {
 	SupersededBy string `json:"supersededBy,omitempty"`
 	// Tags are optional labels on the item (such as "off-line").
 	Tags []string `json:"tags,omitempty"`
+	// Asker, Decision, and Cites store manager decision record fields (ClassRecord).
+	Asker    string   `json:"asker,omitempty"`
+	Decision string   `json:"decision,omitempty"`
+	Cites    []string `json:"cites,omitempty"`
+	// DigestDate (YYYY-MM-DD) and DigestManagers mark a daily digest inbox note
+	// so it is generated at most once per day and human replies reach its managers.
+	DigestDate     string          `json:"digestDate,omitempty"`
+	DigestManagers []DigestManager `json:"digestManagers,omitempty"`
 }
 
 // LastMessageAt is when the newest message in the thread was sent, or
@@ -357,7 +367,11 @@ func (l *Ledger) Create(item *Item) (Item, error) {
 		stored.Class = ClassDecision
 	}
 	if stored.State == "" {
-		stored.State = StateOpen
+		if stored.Class == ClassRecord {
+			stored.State = StateDone
+		} else {
+			stored.State = StateOpen
+		}
 	}
 	if stored.CreatedAt.IsZero() {
 		stored.CreatedAt = l.clock()
@@ -2043,6 +2057,22 @@ func validateClass(item *Item) error {
 		if len(item.Options) > 0 || item.FreeText {
 			return fmt.Errorf("decide note cannot have options or free-text")
 		}
+	case ClassRecord:
+		if strings.TrimSpace(item.Asker) == "" {
+			return fmt.Errorf("decide record requires an asker")
+		}
+		if strings.TrimSpace(item.Manager) == "" {
+			return fmt.Errorf("decide record requires a manager")
+		}
+		if strings.TrimSpace(item.Decision) == "" {
+			return fmt.Errorf("decide record requires a decision")
+		}
+		if len(item.Cites) == 0 {
+			return fmt.Errorf("decide record requires at least one cite")
+		}
+		if item.State == StateOpen {
+			return fmt.Errorf("decide record cannot be created open")
+		}
 	}
 	return nil
 }
@@ -2107,6 +2137,12 @@ func cloneItem(src *Item) Item {
 	}
 	if src.Tags != nil {
 		item.Tags = append([]string(nil), src.Tags...)
+	}
+	if src.Cites != nil {
+		item.Cites = append([]string(nil), src.Cites...)
+	}
+	if src.DigestManagers != nil {
+		item.DigestManagers = append([]DigestManager(nil), src.DigestManagers...)
 	}
 	if src.Deadline != nil {
 		t := *src.Deadline

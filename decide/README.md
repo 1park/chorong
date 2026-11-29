@@ -243,7 +243,8 @@ that hub for one invocation.
 | `decide retag`                   | Change an item's class and prefix, recording a thread event.                     |
 | `decide tag`                     | Add a topic tag to an item (`--topic` on `decide ask` tags at filing).           |
 | `decide ask ls/show/add/done/drop` | Manage optional tracked asks (`asks.enabled`).                                   |
-| `decide log`                       | List choice events, misfits (`--misfit`), flags (`--flags`), and thumbs-ups (`--good`). `log cause` adds a cause; `log search` searches answered decisions/facts (add `--human` to search only human UI answers/messages with stable cites). |
+| `decide log`                       | List choice events, misfits (`--misfit`), flags (`--flags`), and thumbs-ups (`--good`). `log cause` adds a cause; `log search` searches answered decisions/facts/records (add `--human` to search only human UI answers/messages with stable cites). |
+| `decide record`                    | Record a manager decision citing human UI answer(s) (`M-` class; hidden from inbox, searchable, summarized in a daily morning digest). `record import --manager <name> <file>` imports tab-separated logs. |
 | `decide supersede`               | Record that a newer item replaces an older one.                                  |
 | `decide skill`                   | Print the agent instructions.                                                    |
 | `decide skill install`           | Install the agent skill for `claude`, `codex`, `antigravity`, `grok`, or `all`.  |

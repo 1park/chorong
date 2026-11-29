@@ -21,6 +21,8 @@ const (
 	ClassTask = "task"
 	// ClassNote is an FYI, report, or alert (no options, archived to close).
 	ClassNote = "note"
+	// ClassRecord is a decision made by a managing agent citing an earlier human answer.
+	ClassRecord = "record"
 )
 
 type classSpec struct {
@@ -36,6 +38,7 @@ var classSpecs = []classSpec{
 	{name: ClassInbound, prefix: "I"},
 	{name: ClassTask, prefix: "T"},
 	{name: ClassNote, prefix: "N"},
+	{name: ClassRecord, prefix: "M"},
 }
 
 // ParseClass parses a class name or single-letter prefix (case-insensitive)

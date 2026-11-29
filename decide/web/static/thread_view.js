@@ -178,8 +178,15 @@ export function createThreadView({ root, toast, hint = () => '' }) {
       messageIndex: msgIndex,
       reasons: list,
       onSubmit: async (body) => {
-        await api.flag(it.id, body);
-        toast(`Flagged ${it.id}`);
+        const res = await api.flag(it.id, body);
+        const reopened = res?.event?.reopenedItemId;
+        if (reopened) {
+          toast(res.notifyError
+            ? `Reopened ${reopened} (notifying manager failed: ${res.notifyError})`
+            : `Flagged ${it.id} — reopened ${reopened}`);
+        } else {
+          toast(`Flagged ${it.id}`);
+        }
       },
     });
   }
@@ -317,6 +324,7 @@ export function createThreadView({ root, toast, hint = () => '' }) {
     if (it.kind === 'type-in' && it.state === 'open' && it.typeText) parts.push(typeInPanel(it));
     const w = routeWarning(it);
     if (w) parts.push(el('p', { class: 'muted', text: w }));
+    if (it.digestDate && it.question) parts.push(el('h2', { class: 'digest-title', text: it.question }));
     parts.push(messages(it));
     cur.refs.head.replaceChildren(...header(it).childNodes);
     cur.refs.body.replaceChildren(...parts);

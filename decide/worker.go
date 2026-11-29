@@ -128,11 +128,15 @@ type ReplyTarget struct {
 }
 
 // ReplyTargets are the agents a human reply on it notifies for route.
-// An empty route is RouteOwner. The owner is resolved by NotifyTarget and
-// is left out when its routing was closed. RouteWorker and RouteBoth
-// reach the worker only when HasOtherWorker; RouteWorker without one
-// falls back to the owner.
+// An empty route is RouteOwner. On a daily digest note, replies go to
+// every manager named in the digest. Otherwise the owner is resolved by
+// NotifyTarget and is left out when its routing was closed. RouteWorker
+// and RouteBoth reach the worker only when HasOtherWorker; RouteWorker
+// without one falls back to the owner.
 func ReplyTargets(it *Item, cfg Config, route string) []ReplyTarget {
+	if it != nil && len(it.DigestManagers) > 0 {
+		return digestReplyTargets(it.DigestManagers, cfg)
+	}
 	worker := it.HasOtherWorker() && (route == RouteWorker || route == RouteBoth)
 	var out []ReplyTarget
 	if (!worker || route == RouteBoth) && !it.NotifyClosed {
