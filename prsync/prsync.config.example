@@ -165,6 +165,11 @@
 # still choose explicitly.
 # dispatch_catchup=rebase
 
+# When `dispatch` and `loop` automatically dispatch a base-branch catch-up
+# (using `dispatch_catchup`: merge or rebase) for `BEHIND` or `DIRTY` PRs:
+# never (default) | approved | approved_or_threads.
+# dispatch_catchup_when=never
+
 # Whether built-in review and park-mode resume prompts instruct the
 # agent to re-request reviewers: on (default) | off. With off, built-in
 # prompts omit reviewer-request steps and state that another tool

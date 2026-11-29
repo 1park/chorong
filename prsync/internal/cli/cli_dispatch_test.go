@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
+	"github.com/chorong-sh/chorong/prsync/internal/ledger"
 	"github.com/chorong-sh/chorong/prsync/internal/scan"
 	executor "github.com/jaeyeom/go-cmdexec"
 	"golang.org/x/sys/unix"
@@ -1146,6 +1147,156 @@ esac
 	}
 	if lines := strings.Count(strings.TrimSpace(string(logBytes)), "\n") + 1; lines != 1 {
 		t.Fatalf("prompt count = %d, want 1; log=%q", lines, string(logBytes))
+	}
+}
+
+func TestDispatchCatchupWhenCLIFixturesAndLedger(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, herdrBin := fixtureBins(t)
+	agentListPath := filepath.Join(t.TempDir(), "agents.json")
+	writeFile(t, agentListPath, `{"result":{"agents":[`+
+		`{"pane_id":"w2:p1","tab_id":"w2:t1","agent":"codex","agent_status":"idle","state_change_seq":1,"revision":1},`+
+		`{"pane_id":"w2:p2","tab_id":"w2:t2","agent":"codex","agent_status":"idle","state_change_seq":1,"revision":1},`+
+		`{"pane_id":"w2:p3","tab_id":"w2:t3","agent":"codex","agent_status":"idle","state_change_seq":1,"revision":1},`+
+		`{"pane_id":"w2:p4","tab_id":"w2:t4","agent":"codex","agent_status":"idle","state_change_seq":1,"revision":1}`+
+		`]}}`)
+	t.Setenv("HERDR_FAKE_AGENT_LIST", agentListPath)
+
+	makePR := func(num int, id, mergeState, reviewDecision string, unaddressed bool) scan.PR {
+		pane := fmt.Sprintf("w2:p%d", num)
+		pr := scan.PR{
+			Repo:             "acme/widgets",
+			Number:           num,
+			Title:            fmt.Sprintf("[%s] PR %d", id, num),
+			URL:              fmt.Sprintf("https://github.com/acme/widgets/pull/%d", num),
+			State:            "open",
+			Base:             "main",
+			Head:             fmt.Sprintf("fix-%d", num),
+			HeadSHA:          fmt.Sprintf("sha-%d", num),
+			MergeStateStatus: mergeState,
+			Mergeable:        "MERGEABLE",
+			ReviewDecision:   reviewDecision,
+			Unaddressed:      unaddressed,
+			Tab: &scan.Tab{
+				TabID: fmt.Sprintf("w2:t%d", num), PaneID: &pane, WorkspaceID: "w2",
+				Label: id, AgentStatus: "idle",
+			},
+		}
+		if mergeState == "DIRTY" {
+			pr.Mergeable = "CONFLICTING"
+		}
+		if unaddressed {
+			pr.BlockingComments = []scan.Comment{{
+				ThreadID:  fmt.Sprintf("PRRT_%d", num),
+				CommentID: fmt.Sprintf("PRRC_%d", num),
+				Author:    "reviewer",
+				Path:      "a.go",
+				URL:       pr.URL + "#r1",
+				Body:      "fix nit",
+			}}
+		}
+		return pr
+	}
+
+	doc := scan.Document{
+		GeneratedAt: "2026-01-01T09:00:00Z",
+		Author:      "alice",
+		Repos:       []string{"acme/widgets"},
+		PRs: []scan.PR{
+			makePR(1, "PROJ-1", "BEHIND", "APPROVED", false),
+			makePR(2, "PROJ-2", "BEHIND", "REVIEW_REQUIRED", true),
+			makePR(3, "PROJ-3", "DIRTY", "APPROVED", false),
+			makePR(4, "PROJ-4", "CLEAN", "APPROVED", false),
+		},
+		InaccessibleRepos: []string{},
+		Warnings:          []string{},
+	}
+
+	for _, tc := range []struct {
+		when        string
+		wantActions map[string]string // "number:kind" -> action
+	}{
+		{
+			when: "never",
+			wantActions: map[string]string{
+				"1:comment": dispatch.ActionSkippedAddressed,
+				"2:comment": dispatch.ActionDispatched,
+				"3:comment": dispatch.ActionSkippedAddressed,
+				"4:comment": dispatch.ActionSkippedAddressed,
+			},
+		},
+		{
+			when: "approved",
+			wantActions: map[string]string{
+				"1:merge":   dispatch.ActionDispatched,
+				"2:comment": dispatch.ActionDispatched,
+				"3:merge":   dispatch.ActionDispatched,
+				"4:comment": dispatch.ActionSkippedAddressed,
+			},
+		},
+		{
+			when: "approved_or_threads",
+			wantActions: map[string]string{
+				"1:merge":   dispatch.ActionDispatched,
+				"2:comment": dispatch.ActionDispatched,
+				"2:merge":   dispatch.ActionDispatched,
+				"3:merge":   dispatch.ActionDispatched,
+				"4:comment": dispatch.ActionSkippedAddressed,
+			},
+		},
+	} {
+		t.Run(tc.when, func(t *testing.T) {
+			stateDir := t.TempDir()
+			statePath := filepath.Join(stateDir, "state.json")
+			cfgPath := writeScanConfig(t, strings.Join([]string{
+				"herdr_bin=" + herdrBin,
+				"author=alice",
+				"gate_poll_ms=1",
+				"dispatch_catchup=merge",
+				"dispatch_catchup_when=" + tc.when,
+				"state_file=" + statePath,
+			}, "\n")+"\n")
+
+			restore := swapStdin(t, string(mustScanJSON(t, doc)))
+			defer restore()
+
+			var stdout, stderr bytes.Buffer
+			code := Execute(context.Background(), []string{"dispatch", "--go", "--stdin", "--config", cfgPath}, &stdout, &stderr, executor.NewBasicExecutor())
+			if code != ExitOK {
+				t.Fatalf("exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+			}
+			got := decodeDispatch(t, stdout.Bytes())
+			if len(got.Results) != len(tc.wantActions) {
+				t.Fatalf("results len = %d, want %d: %+v", len(got.Results), len(tc.wantActions), got.Results)
+			}
+			gotMap := make(map[string]string, len(got.Results))
+			for _, r := range got.Results {
+				gotMap[fmt.Sprintf("%d:%s", r.Number, r.Kind)] = r.Action
+				if r.Number == 3 && r.Kind == dispatch.KindMerge && !strings.Contains(r.RenderedPrompt, "Resolve any conflicts") {
+					t.Fatalf("DIRTY prompt missing conflict resolution: %q", r.RenderedPrompt)
+				}
+			}
+			for k, wantAction := range tc.wantActions {
+				if gotMap[k] != wantAction {
+					t.Fatalf("result %s = %q, want %q (all=%+v)", k, gotMap[k], wantAction, got.Results)
+				}
+			}
+
+			lgr := &ledger.Store{Path: filepath.Join(stateDir, "ledger.jsonl")}
+			entries, err := lgr.Load()
+			if err != nil {
+				t.Fatalf("load ledger: %v", err)
+			}
+			wantLedgerCount := 0
+			for _, a := range tc.wantActions {
+				if a == dispatch.ActionDispatched {
+					wantLedgerCount++
+				}
+			}
+			if len(entries) != wantLedgerCount {
+				t.Fatalf("ledger entries = %d (%+v), want %d", len(entries), entries, wantLedgerCount)
+			}
+		})
 	}
 }
 

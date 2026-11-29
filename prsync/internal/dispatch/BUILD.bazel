@@ -39,6 +39,7 @@ go_library(
 go_test(
     name = "go_default_test",
     srcs = [
+        "catchup_when_test.go",
         "ci_fix_inbox_test.go",
         "dispatch_test.go",
         "eligible_test.go",

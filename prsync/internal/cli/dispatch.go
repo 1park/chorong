@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 	"unicode"
 
@@ -326,8 +325,10 @@ func dispatchWithDocDedupe(ctx context.Context, exec executor.Executor, cfg conf
 			return machineHerdr(exec, cfg, machine)
 		},
 	}
-	if cfg.Policy.LedgerFileConfigured || (cfg.Policy.LedgerFile != "" && filepath.Dir(cfg.Policy.LedgerFile) == filepath.Dir(cfg.StateFile)) {
-		req.Ledger = &ledger.Store{Path: cfg.Policy.LedgerFile}
+	if cfg.Policy.LedgerFileConfigured || cfg.StateFile != "" {
+		if path := cfg.ResolvedLedgerFile(); path != "" {
+			req.Ledger = &ledger.Store{Path: path}
+		}
 	}
 	if cfg.WakeBeforePrompt == "auto" {
 		req.Waker = promptWaker(exec)

@@ -315,6 +315,7 @@ func wouldOpenTab(c Candidate, cfg config.Config, st State, req Request, now tim
 		Repo:           c.Repo,
 		Number:         c.Number,
 		Action:         ActionWouldOpenTab,
+		Kind:           item.Kind,
 		Machine:        plan.machine,
 		RenderedPrompt: renderPrompt(cfg, req, *c.PR),
 		Detail:         plan.String(),

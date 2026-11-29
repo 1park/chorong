@@ -197,6 +197,7 @@ type parallelCoordinator struct {
 	settledTO     bool
 	blockedHolder *BlockedLeaseHolder
 	doneCh        chan workerDone
+	followUps     []Candidate
 }
 
 func dispatchLiveParallel(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, now time.Time, cands []Candidate, doc Document) (Document, error) {
@@ -264,20 +265,54 @@ func (pc *parallelCoordinator) runLoop() {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
-	for len(pc.pending) > 0 || pc.active > 0 {
+	for len(pc.pending) > 0 || len(pc.followUps) > 0 || pc.active > 0 {
+		pc.flushFollowUps()
 		if !pc.stopping && pc.ctx.Err() == nil && pc.active < pc.cfg.DispatchMaxParallel {
 			pc.scheduleReady(&wg)
+			pc.flushFollowUps()
 		}
 		if (pc.stopping || pc.ctx.Err() != nil) && pc.active == 0 && len(pc.pending) > 0 {
 			pc.drainRemaining()
 			break
 		}
 		if pc.active == 0 {
+			if len(pc.pending) > 0 && !pc.stopping && pc.ctx.Err() == nil {
+				continue
+			}
 			break
 		}
 		done := <-pc.doneCh
 		pc.handleDone(done)
 	}
+}
+
+func (pc *parallelCoordinator) flushFollowUps() {
+	if len(pc.followUps) == 0 {
+		return
+	}
+	for _, follow := range pc.followUps {
+		newIdx := len(pc.cands)
+		pc.cands = append(pc.cands, follow)
+		pc.results = append(pc.results, Item{})
+		pc.pending = append(pc.pending, newIdx)
+	}
+	pc.followUps = nil
+}
+
+func (pc *parallelCoordinator) candidateRequest(c Candidate) Request {
+	if c.forceCatchup {
+		return autoCatchupRequest(pc.req, pc.cfg)
+	}
+	return pc.req
+}
+
+func (pc *parallelCoordinator) maybeQueueFollowUp(c Candidate, item Item) {
+	if pc.stopping || !shouldFollowUpCatchup(c, pc.cfg, pc.req, item, false) {
+		return
+	}
+	follow := c
+	follow.forceCatchup = true
+	pc.followUps = append(pc.followUps, follow)
 }
 
 func (pc *parallelCoordinator) scheduleReady(wg *sync.WaitGroup) {
@@ -303,7 +338,7 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 	}
 	needsOpen, item := pc.planCandidate(c)
 	if item.Action != "" && nonCompetingSkip(item.Action) {
-		pc.recordStaticItem(idx, key, item)
+		pc.recordStaticItem(idx, key, c, item)
 		return false
 	}
 	tabKey, paneKey, busy := pc.targetKeys(c, needsOpen)
@@ -314,6 +349,7 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 		acquired, holder, err := pc.reg.TryAcquire(pc.ctx, key, tabKey, paneKey)
 		if err != nil {
 			fail := failItem(c, err)
+			fail.Kind = candidateKind(c, pc.cfg, pc.candidateRequest(c))
 			logResult(pc.ctx, fail)
 			pc.results[idx] = fail
 			if pc.fatalErr == nil {
@@ -323,7 +359,9 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 			return false
 		}
 		if !acquired {
-			pc.recordStaticItem(idx, key, inFlightItem(c, key, tabKey, holder))
+			skipped := inFlightItem(c, key, tabKey, holder)
+			skipped.Kind = candidateKind(c, pc.cfg, pc.candidateRequest(c))
+			pc.recordStaticItem(idx, key, c, skipped)
 			return false
 		}
 		if pc.store != nil {
@@ -331,6 +369,7 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 			if err != nil {
 				_ = pc.reg.Release(pc.ctx, key)
 				fail := failItem(c, err)
+				fail.Kind = candidateKind(c, pc.cfg, pc.candidateRequest(c))
 				logResult(pc.ctx, fail)
 				pc.results[idx] = fail
 				if pc.fatalErr == nil {
@@ -344,11 +383,11 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 		}
 		if item.Action != "" {
 			_ = pc.reg.Release(pc.ctx, key)
-			pc.recordStaticItem(idx, key, item)
+			pc.recordStaticItem(idx, key, c, item)
 			return false
 		}
 	} else if item.Action != "" {
-		pc.recordStaticItem(idx, key, item)
+		pc.recordStaticItem(idx, key, c, item)
 		return false
 	}
 	pc.launchWorker(idx, c, key, tabKey, paneKey, needsOpen, wg)
@@ -356,30 +395,34 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 }
 
 func (pc *parallelCoordinator) planCandidate(c Candidate) (bool, Item) {
-	item := Evaluate(c, pc.cfg, pc.st, pc.req, pc.now)
+	req := pc.candidateRequest(c)
+	item := Evaluate(c, pc.cfg, pc.st, req, pc.now)
 	if item.Action != ActionSkippedNoTab {
 		return false, item
 	}
 	pc.openMu.Lock()
-	_, alt, ok := planOpen(c, pc.cfg, pc.st, pc.req, pc.now, item, pc.budget)
+	_, alt, ok := planOpen(c, pc.cfg, pc.st, req, pc.now, item, pc.budget)
 	pc.openMu.Unlock()
 	if !ok {
+		if alt.Kind == "" {
+			alt.Kind = candidateKind(c, pc.cfg, req)
+		}
 		return false, alt
 	}
 	return true, Item{}
 }
 
-func (pc *parallelCoordinator) recordStaticItem(idx int, key string, item Item) {
+func (pc *parallelCoordinator) recordStaticItem(idx int, key string, c Candidate, item Item) {
 	logResult(pc.ctx, item)
 	pc.results[idx] = item
-	if item.Action != ActionDispatchedUnresolved {
-		return
+	if item.Action == ActionDispatchedUnresolved {
+		pc.st.NoteUnresolvedScan(key)
+		if err := saveEntry(pc.store, pc.st, key); err != nil && pc.fatalErr == nil {
+			pc.fatalErr = err
+			pc.stopping = true
+		}
 	}
-	pc.st.NoteUnresolvedScan(key)
-	if err := saveEntry(pc.store, pc.st, key); err != nil && pc.fatalErr == nil {
-		pc.fatalErr = err
-		pc.stopping = true
-	}
+	pc.maybeQueueFollowUp(c, item)
 }
 
 func (pc *parallelCoordinator) targetKeys(c Candidate, needsOpen bool) (tabKey, paneKey string, busy bool) {
@@ -439,13 +482,18 @@ func (pc *parallelCoordinator) launchWorker(idx int, c Candidate, key, tabKey, p
 
 func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	c := j.cand
+	req := pc.candidateRequest(c)
+	kind := candidateKind(c, pc.cfg, req)
 	openedTab := ""
 	if j.needsOpen {
 		pc.openMu.Lock()
 		var item Item
-		c, item, openedTab = openIfUntabbed(pc.ctx, pc.cfg, j.stSnap, pc.req, pc.now, c, Item{Action: ActionSkippedNoTab}, pc.budget)
+		c, item, openedTab = openIfUntabbed(pc.ctx, pc.cfg, j.stSnap, req, pc.now, c, Item{Action: ActionSkippedNoTab}, pc.budget)
 		pc.openMu.Unlock()
 		if item.Action != "" {
+			if item.Kind == "" {
+				item.Kind = kind
+			}
 			logResult(pc.ctx, item)
 			return workerDone{
 				idx:     j.idx,
@@ -462,6 +510,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	}
 	if err := pc.ctx.Err(); err != nil {
 		item := failItem(c, err)
+		item.Kind = kind
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:      j.idx,
@@ -478,7 +527,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	pc.gateMu.Lock()
 	if pc.stopGate.Load() {
 		pc.gateMu.Unlock()
-		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued}
+		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued, Kind: kind}
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:     j.idx,
@@ -497,6 +546,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 
 	if errors.Is(err, ErrTimeout) {
 		item := gateTimeoutItem(c, res.Busy, pc.req.Doc)
+		item.Kind = kind
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:           j.idx,
@@ -510,7 +560,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 		}
 	}
 	if errors.Is(err, ErrDirtyTree) {
-		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionGateUnsafe, Detail: res.Reason}
+		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionGateUnsafe, Kind: kind, Detail: res.Reason}
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:           j.idx,
@@ -525,6 +575,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	}
 	if err != nil {
 		failed := failItem(c, err)
+		failed.Kind = kind
 		logResult(pc.ctx, failed)
 		return workerDone{
 			idx:           j.idx,
@@ -545,7 +596,8 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	}
 	runlog.FromContext(pc.ctx).Info("dispatch_send", sendArgs...)
 
-	item := markOpenedTab(sendPrompt(pc.ctx, pc.h, pc.cfg, c, pc.req, pc.clock, pc.sleeper), openedTab)
+	item := markOpenedTab(sendPrompt(pc.ctx, pc.h, pc.cfg, c, req, pc.clock, pc.sleeper), openedTab)
+	item.Kind = kind
 	logResult(pc.ctx, item)
 	return workerDone{
 		idx:           j.idx,
@@ -576,17 +628,19 @@ func (pc *parallelCoordinator) handleDone(done workerDone) {
 		_ = pc.reg.Release(pc.ctx, done.prKey)
 	}
 	pc.applyWorkerStop(done)
+	pc.maybeQueueFollowUp(done.cand, done.item)
 }
 
 func (pc *parallelCoordinator) persistWorkerOutcome(done workerDone) {
+	req := pc.candidateRequest(done.cand)
 	if recordsDispatch(done.item.Action) {
-		recordDispatch(pc.st, done.cand, pc.req, pc.now)
+		recordDispatch(pc.st, done.cand, pc.cfg, req, pc.now)
 		if err := saveEntry(pc.store, pc.st, done.prKey); err != nil && pc.fatalErr == nil {
 			pc.fatalErr = err
 			pc.stopping = true
 		}
 	}
-	if err := appendLedgerEntry(pc.req.Ledger, done.cand, pc.req, done.item, pc.now); err != nil && pc.fatalErr == nil {
+	if err := appendLedgerEntry(pc.req.Ledger, done.cand, pc.cfg, req, done.item, pc.now); err != nil && pc.fatalErr == nil {
 		pc.fatalErr = err
 		pc.stopping = true
 	}
@@ -624,12 +678,14 @@ func (pc *parallelCoordinator) applyWorkerStop(done workerDone) {
 func (pc *parallelCoordinator) drainRemaining() {
 	for _, idx := range pc.pending {
 		c := pc.cands[idx]
+		kind := candidateKind(c, pc.cfg, pc.candidateRequest(c))
 		var item Item
 		if pc.gateErr == nil && pc.fatalErr == nil && pc.ctx.Err() != nil {
 			item = failItem(c, pc.ctx.Err())
+			item.Kind = kind
 			pc.fatalErr = fmt.Errorf("dispatch: %w", pc.ctx.Err())
 		} else {
-			item = Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued}
+			item = Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued, Kind: kind}
 		}
 		logResult(pc.ctx, item)
 		pc.results[idx] = item
@@ -675,7 +731,7 @@ func logParallelSummary(ctx context.Context, s RunSummary) {
 	))
 }
 
-func appendLedgerEntry(lgr *ledger.Store, c Candidate, req Request, item Item, now time.Time) error {
+func appendLedgerEntry(lgr *ledger.Store, c Candidate, cfg config.Config, req Request, item Item, now time.Time) error {
 	if lgr == nil {
 		return nil
 	}
@@ -689,7 +745,7 @@ func appendLedgerEntry(lgr *ledger.Store, c Candidate, req Request, item Item, n
 	}
 	kind := item.Kind
 	if kind == "" {
-		kind = candidateKind(c, req)
+		kind = candidateKind(c, cfg, req)
 	}
 	if err := lgr.Append(ledger.Entry{
 		PR:      prKey(c.Repo, c.Number),

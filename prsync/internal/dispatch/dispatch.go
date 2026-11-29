@@ -81,9 +81,10 @@ type Request struct {
 
 // Candidate is one PR considered for dispatch.
 type Candidate struct {
-	Repo   string
-	Number int
-	PR     *scan.PR
+	Repo         string
+	Number       int
+	PR           *scan.PR
+	forceCatchup bool
 }
 
 // ParsePR parses an owner/repo#N flag value.
@@ -139,8 +140,10 @@ func Candidates(doc scan.Document, prs []string) ([]Candidate, error) {
 }
 
 // promptKind is the prompt a candidate gets: --ci-fix, --rebase, and
-// --merge first, then a scan merge-queue-fix action, then comments.
-func promptKind(pr scan.PR, req Request) string {
+// --merge first, then a scan merge-queue-fix action, then automatic
+// catch-up when enabled for approved BEHIND/DIRTY PRs with no unaddressed
+// threads, then comments.
+func promptKind(pr scan.PR, cfg config.Config, req Request) string {
 	switch {
 	case req.CIFix:
 		return KindCIFix
@@ -152,7 +155,61 @@ func promptKind(pr scan.PR, req Request) string {
 	if _, ok := mergeQueueAction(pr); ok {
 		return KindMergeQueueFix
 	}
+	if req.Job == nil && !pr.Unaddressed && autoCatchupEnabled(cfg) && pr.ReviewDecision == "APPROVED" && needsAutoCatchup(pr) {
+		return autoCatchupKind(cfg)
+	}
 	return KindComment
+}
+
+func autoCatchupEnabled(cfg config.Config) bool {
+	return cfg.DispatchCatchupWhen == config.DispatchCatchupWhenApproved ||
+		cfg.DispatchCatchupWhen == config.DispatchCatchupWhenApprovedOrThreads
+}
+
+func needsAutoCatchup(pr scan.PR) bool {
+	return pr.MergeStateStatus == "BEHIND" || pr.MergeStateStatus == "DIRTY" || pr.Mergeable == "CONFLICTING"
+}
+
+func autoCatchupKind(cfg config.Config) string {
+	if cfg.DispatchCatchup == "merge" {
+		return KindMerge
+	}
+	return KindRebase
+}
+
+func autoCatchupRequest(req Request, cfg config.Config) Request {
+	out := req
+	if cfg.DispatchCatchup == "merge" {
+		out.Merge = true
+	} else {
+		out.Rebase = true
+	}
+	return out
+}
+
+func shouldFollowUpCatchup(c Candidate, cfg config.Config, req Request, item Item, dry bool) bool {
+	if req.CIFix || req.Rebase || req.Merge || req.Job != nil || c.forceCatchup {
+		return false
+	}
+	if c.PR == nil || !c.PR.Unaddressed || !needsAutoCatchup(*c.PR) || !autoCatchupEnabled(cfg) {
+		return false
+	}
+	if _, ok := mergeQueueAction(*c.PR); ok {
+		return false
+	}
+	var threadDispatched bool
+	if dry {
+		threadDispatched = item.Action == ActionWouldDispatch || item.Action == ActionWouldOpenTab
+	} else {
+		threadDispatched = recordsDispatch(item.Action)
+	}
+	if cfg.DispatchCatchupWhen == config.DispatchCatchupWhenApprovedOrThreads && threadDispatched {
+		return true
+	}
+	if c.PR.ReviewDecision == "APPROVED" {
+		return threadDispatched || item.Action == ActionDispatchedUnresolved || item.Action == ActionSkippedDeduped
+	}
+	return false
 }
 
 // Evaluate returns the skip action for a candidate, or a zero Action if eligible.
@@ -182,15 +239,15 @@ func Evaluate(c Candidate, cfg config.Config, st State, req Request, now time.Ti
 	}
 	item.Repo = c.Repo
 	item.Number = c.Number
-	item.Kind = candidateKind(c, req)
+	item.Kind = candidateKind(c, cfg, req)
 	return item
 }
 
-func candidateKind(c Candidate, req Request) string {
+func candidateKind(c Candidate, cfg config.Config, req Request) string {
 	if c.PR == nil {
-		return promptKind(scan.PR{}, req)
+		return promptKind(scan.PR{}, cfg, req)
 	}
-	return promptKind(*c.PR, req)
+	return promptKind(*c.PR, cfg, req)
 }
 
 func skipReason(c Candidate, cfg config.Config, st State, req Request, now time.Time) Item {
@@ -199,7 +256,7 @@ func skipReason(c Candidate, cfg config.Config, st State, req Request, now time.
 	}
 	pr := *c.PR
 	key := prKey(c.Repo, c.Number)
-	kind := promptKind(pr, req)
+	kind := promptKind(pr, cfg, req)
 	switch {
 	case pr.TabAmbiguous:
 		return Item{Action: ActionSkippedAmbiguousTab, Detail: ambiguousTabDetail(pr, req.Doc.Warnings)}
@@ -406,16 +463,16 @@ func Run(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req 
 	} else {
 		doc, err = runLive(ctx, h, store, cfg, req, now, cands, doc)
 	}
-	labelKinds(&doc, cands, req)
+	labelKinds(&doc, cands, cfg, req)
 	return doc, err
 }
 
 // labelKinds sets Kind on results built outside Evaluate, such as queued,
 // gate_timeout, and sent results.
-func labelKinds(doc *Document, cands []Candidate, req Request) {
+func labelKinds(doc *Document, cands []Candidate, cfg config.Config, req Request) {
 	kinds := make(map[string]string, len(cands))
 	for _, c := range cands {
-		kinds[prKey(c.Repo, c.Number)] = candidateKind(c, req)
+		kinds[prKey(c.Repo, c.Number)] = candidateKind(c, cfg, req)
 	}
 	for i := range doc.Results {
 		item := &doc.Results[i]
@@ -434,15 +491,18 @@ func runDry(ctx context.Context, h Herdr, store StateStore, cfg config.Config, r
 	reg := resolveInFlightRegistry(store, cfg, req, clock)
 	budget := newTabBudget(cfg)
 	for _, c := range cands {
-		item := evaluateDry(c, cfg, st, req, now, budget)
-		if reg != nil && !nonCompetingSkip(item.Action) && item.Action != ActionSkippedNoTab {
-			tabKey, paneKey := candidateTargetKeys(c)
-			key := prKey(c.Repo, c.Number)
-			if busy, holder, chkErr := reg.Check(ctx, key, tabKey, paneKey); chkErr == nil && busy {
-				item = inFlightItem(c, key, tabKey, holder)
-			}
-		}
+		item := evaluateDryCandidate(ctx, reg, c, cfg, st, req, now, budget)
 		doc.Results = append(doc.Results, item)
+		if shouldFollowUpCatchup(c, cfg, req, item, true) {
+			catchupReq := autoCatchupRequest(req, cfg)
+			var follow Item
+			if item.Action == ActionWouldOpenTab {
+				follow = evaluateDryFollowupOpenedTab(c, cfg, st, catchupReq, now, item.Machine)
+			} else {
+				follow = evaluateDryCandidate(ctx, reg, c, cfg, st, catchupReq, now, budget)
+			}
+			doc.Results = append(doc.Results, follow)
+		}
 	}
 	if err := annotateGate(ctx, h, cfg, req, &doc); err != nil {
 		return doc, err
@@ -451,6 +511,38 @@ func runDry(ctx context.Context, h Herdr, store StateStore, cfg config.Config, r
 		logResult(ctx, item)
 	}
 	return doc, nil
+}
+
+func evaluateDryCandidate(ctx context.Context, reg InFlightRegistry, c Candidate, cfg config.Config, st State, req Request, now time.Time, budget *tabBudget) Item {
+	item := evaluateDry(c, cfg, st, req, now, budget)
+	if item.Kind == "" {
+		item.Kind = candidateKind(c, cfg, req)
+	}
+	if reg != nil && !nonCompetingSkip(item.Action) && item.Action != ActionSkippedNoTab {
+		tabKey, paneKey := candidateTargetKeys(c)
+		key := prKey(c.Repo, c.Number)
+		if busy, holder, chkErr := reg.Check(ctx, key, tabKey, paneKey); chkErr == nil && busy {
+			item = inFlightItem(c, key, tabKey, holder)
+			item.Kind = candidateKind(c, cfg, req)
+		}
+	}
+	return item
+}
+
+func evaluateDryFollowupOpenedTab(c Candidate, cfg config.Config, st State, catchupReq Request, now time.Time, machine string) Item {
+	kind := autoCatchupKind(cfg)
+	key := prKey(c.Repo, c.Number)
+	if action, detail := dedupeAction(st, key, *c.PR, kind, catchupReq.Force, now, cfg, catchupReq.RoundDedupe); action != "" {
+		return Item{Repo: c.Repo, Number: c.Number, Action: action, Kind: kind, Detail: detail}
+	}
+	return Item{
+		Repo:           c.Repo,
+		Number:         c.Number,
+		Action:         ActionWouldDispatch,
+		Kind:           kind,
+		Machine:        machine,
+		RenderedPrompt: renderPrompt(cfg, catchupReq, *c.PR),
+	}
 }
 
 func runLive(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, now time.Time, cands []Candidate, doc Document) (Document, error) {
@@ -482,6 +574,17 @@ func dispatchLive(ctx context.Context, h Herdr, store StateStore, cfg config.Con
 		if step.done {
 			return doc, step.err
 		}
+		if shouldFollowUpCatchup(step.cand, cfg, req, step.item, false) {
+			catchupCand := step.cand
+			catchupCand.forceCatchup = true
+			catchupReq := autoCatchupRequest(req, cfg)
+			var followStep liveStep
+			doc, followStep = dispatchCandidate(ctx, h, store, cfg, catchupReq, now, st, matched, clock, sleeper, reg, budget, cands, i, catchupCand, doc)
+			timedOut = timedOut || followStep.timedOut
+			if followStep.done {
+				return doc, followStep.err
+			}
+		}
 	}
 	if timedOut {
 		return doc, ErrSettleTimeout
@@ -494,11 +597,16 @@ type liveStep struct {
 	done     bool
 	err      error
 	timedOut bool
+	cand     Candidate
+	item     Item
 }
 
 func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, now time.Time, st State, matched map[string]struct{}, clock Clock, sleeper Sleeper, reg InFlightRegistry, budget *tabBudget, cands []Candidate, i int, c Candidate, doc Document) (Document, liveStep) {
+	kind := candidateKind(c, cfg, req)
 	if err := ctx.Err(); err != nil {
-		doc.Results = append(doc.Results, failItem(c, err))
+		failed := failItem(c, err)
+		failed.Kind = kind
+		doc.Results = append(doc.Results, failed)
 		return doc, liveStep{done: true, err: fmt.Errorf("dispatch: %w", err)}
 	}
 	key := prKey(c.Repo, c.Number)
@@ -512,28 +620,31 @@ func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg confi
 				return doc, liveStep{done: true, err: err}
 			}
 		}
-		return doc, liveStep{}
+		return doc, liveStep{cand: c, item: item}
 	}
 	if reg != nil {
 		tabKey, paneKey := candidateTargetKeys(c)
 		acquired, holder, err := reg.TryAcquire(ctx, key, tabKey, paneKey)
 		if err != nil {
 			failed := failItem(c, err)
+			failed.Kind = kind
 			logResult(ctx, failed)
 			doc.Results = append(doc.Results, failed)
 			return doc, liveStep{done: true, err: err}
 		}
 		if !acquired {
 			skipped := inFlightItem(c, key, tabKey, holder)
+			skipped.Kind = kind
 			logResult(ctx, skipped)
 			doc.Results = append(doc.Results, skipped)
-			return doc, liveStep{}
+			return doc, liveStep{cand: c, item: skipped}
 		}
 		defer func() { _ = reg.Release(ctx, key) }()
 		if store != nil {
 			fresh, err := loadState(store)
 			if err != nil {
 				failed := failItem(c, err)
+				failed.Kind = kind
 				logResult(ctx, failed)
 				doc.Results = append(doc.Results, failed)
 				return doc, liveStep{done: true, err: err}
@@ -547,6 +658,9 @@ func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg confi
 		_ = reg.UpdateTab(ctx, key, scan.TabKey(c.PR.Tab.Machine, c.PR.Tab.TabID), tabPaneKey(c.PR.Tab))
 	}
 	if item.Action != "" {
+		if item.Kind == "" {
+			item.Kind = kind
+		}
 		logResult(ctx, item)
 		doc.Results = append(doc.Results, item)
 		if item.Action == ActionDispatchedUnresolved {
@@ -555,7 +669,7 @@ func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg confi
 				return doc, liveStep{done: true, err: err}
 			}
 		}
-		return doc, liveStep{}
+		return doc, liveStep{cand: c, item: item}
 	}
 	res, err := Wait(ctx, h, exemptNewPane(gateConfig(cfg, c.Repo), c.PR.Tab, openedTab), req.RunnerPane, matched, clock, sleeper)
 	if res.BlockedLeaseHolder != nil {
@@ -563,13 +677,14 @@ func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg confi
 	}
 	if errors.Is(err, ErrTimeout) {
 		item = gateTimeoutItem(c, res.Busy, req.Doc)
+		item.Kind = kind
 		logResult(ctx, item)
 		doc.Results = append(doc.Results, item)
 		queueRest(ctx, &doc, cands, i+1)
 		return doc, liveStep{done: true, err: fmt.Errorf("%w: %s", ErrTimeout, item.Detail)}
 	}
 	if errors.Is(err, ErrDirtyTree) {
-		item = Item{Repo: c.Repo, Number: c.Number, Action: ActionGateUnsafe, Detail: res.Reason}
+		item = Item{Repo: c.Repo, Number: c.Number, Action: ActionGateUnsafe, Kind: kind, Detail: res.Reason}
 		logResult(ctx, item)
 		doc.Results = append(doc.Results, item)
 		queueRest(ctx, &doc, cands, i+1)
@@ -577,6 +692,7 @@ func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg confi
 	}
 	if err != nil {
 		failed := failItem(c, err)
+		failed.Kind = kind
 		logResult(ctx, failed)
 		doc.Results = append(doc.Results, failed)
 		return doc, liveStep{done: true, err: err}
@@ -587,18 +703,19 @@ func dispatchCandidate(ctx context.Context, h Herdr, store StateStore, cfg confi
 	}
 	runlog.FromContext(ctx).Info("dispatch_send", sendArgs...)
 	item = markOpenedTab(sendPrompt(ctx, h, cfg, c, req, clock, sleeper), openedTab)
+	item.Kind = kind
 	logResult(ctx, item)
 	doc.Results = append(doc.Results, item)
 	if recordsDispatch(item.Action) {
-		recordDispatch(st, c, req, now)
+		recordDispatch(st, c, cfg, req, now)
 		if err := saveEntry(store, st, prKey(c.Repo, c.Number)); err != nil {
 			return doc, liveStep{done: true, err: err}
 		}
 	}
-	if err := appendLedgerEntry(req.Ledger, c, req, item, now); err != nil {
+	if err := appendLedgerEntry(req.Ledger, c, cfg, req, item, now); err != nil {
 		return doc, liveStep{done: true, err: err}
 	}
-	step := liveStep{timedOut: item.Action == ActionDispatchedTimeout}
+	step := liveStep{timedOut: item.Action == ActionDispatchedTimeout, cand: c, item: item}
 	if item.Action == ActionDispatchedBlocked {
 		queueRest(ctx, &doc, cands, i+1)
 		return doc, liveStep{done: true}
@@ -658,9 +775,9 @@ func recordsDispatch(action string) bool {
 	return false
 }
 
-func recordDispatch(st State, c Candidate, req Request, now time.Time) {
+func recordDispatch(st State, c Candidate, cfg config.Config, req Request, now time.Time) {
 	key := prKey(c.Repo, c.Number)
-	kind := promptKind(*c.PR, req)
+	kind := promptKind(*c.PR, cfg, req)
 	switch kind {
 	case KindCIFix:
 		st.RecordCIFix(key, c.PR.HeadSHA, now)
@@ -1002,7 +1119,7 @@ func renderPrompt(cfg config.Config, req Request, pr scan.PR) string {
 }
 
 func renderPromptBody(cfg config.Config, req Request, pr scan.PR) string {
-	switch promptKind(pr, req) {
+	switch promptKind(pr, cfg, req) {
 	case KindCIFix:
 		return RenderHint(cfg.CIFixPromptTemplate, pr, cfg, req.Hint)
 	case KindRebase:

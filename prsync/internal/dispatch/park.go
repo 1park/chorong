@@ -54,7 +54,7 @@ resolve it unless the reply asks the reviewer a follow-up question.
 // body, or returns body unchanged.
 func renderJobPrompt(body string, cfg config.Config, req Request, pr scan.PR) string {
 	j := req.Job
-	if j == nil || promptKind(pr, req) != KindComment {
+	if j == nil || promptKind(pr, cfg, req) != KindComment {
 		return body
 	}
 	var tmpl string

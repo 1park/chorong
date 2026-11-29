@@ -126,6 +126,13 @@ const (
 	DispatchThreadsUnresolved  = "unresolved"
 )
 
+// DispatchCatchupWhen values controlling automatic base-branch catch-up dispatches.
+const (
+	DispatchCatchupWhenNever             = "never"
+	DispatchCatchupWhenApproved          = "approved"
+	DispatchCatchupWhenApprovedOrThreads = "approved_or_threads" //nolint:gosec // G101: config enum value, not a credential
+)
+
 // Config is the resolved prsync configuration.
 type Config struct {
 	Repos            []string
@@ -208,6 +215,9 @@ type Config struct {
 	// preamble (comment, CI-fix, resume, and merge-queue-fix conflict)
 	// brings a branch up to date. --rebase and --merge choose explicitly.
 	DispatchCatchup string
+	// DispatchCatchupWhen controls automatic base-branch catch-up dispatches
+	// for BEHIND/DIRTY PRs: never (default), approved, or approved_or_threads.
+	DispatchCatchupWhen string
 	// DispatchRerequest is on or off. on (default) includes the reviewer
 	// re-request step in built-in review and resume prompts. off omits it
 	// and states that another tool handles reviewer requests.
@@ -441,6 +451,7 @@ func Defaults() Config {
 		RebasePromptTemplate:      defaultRebasePromptTemplate,
 		MergePromptTemplate:       defaultMergePromptTemplate,
 		DispatchCatchup:           "rebase",
+		DispatchCatchupWhen:       DispatchCatchupWhenNever,
 		DispatchRerequest:         "on",
 		DispatchThreads:           DispatchThreadsUnaddressed,
 		CIFixPromptTemplate:       defaultCIFixPromptTemplate,
@@ -651,6 +662,11 @@ func validateDispatchPromptOptions(c Config) error {
 	if c.DispatchCatchup != "rebase" && c.DispatchCatchup != "merge" {
 		return &KeyError{Key: "dispatch_catchup", Reason: fmt.Sprintf("invalid value %q", c.DispatchCatchup)}
 	}
+	switch c.DispatchCatchupWhen {
+	case DispatchCatchupWhenNever, DispatchCatchupWhenApproved, DispatchCatchupWhenApprovedOrThreads:
+	default:
+		return &KeyError{Key: "dispatch_catchup_when", Reason: fmt.Sprintf("invalid value %q", c.DispatchCatchupWhen)}
+	}
 	if c.DispatchRerequest != "on" && c.DispatchRerequest != "off" {
 		return &KeyError{Key: "dispatch_rerequest", Reason: fmt.Sprintf("invalid value %q", c.DispatchRerequest)}
 	}
@@ -841,7 +857,7 @@ func applyOtherKey(cfg *Config, key, val string) error {
 		return nil
 	case "review_threads_ttl", "status_checks_ttl", "pr_view_closed_ttl":
 		return applyCacheTTL(cfg, key, val)
-	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_rerequest", "dispatch_threads":
+	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_catchup_when", "dispatch_rerequest", "dispatch_threads":
 		return applyDispatchPromptOption(cfg, key, val)
 	case "open_missing_tabs", "open_tabs_workspace", "open_tabs_cwd", "open_tabs_agent",
 		"open_tabs_max_per_round", "open_tabs_ready_timeout":
@@ -933,6 +949,8 @@ func applyDispatchPromptOption(cfg *Config, key, val string) error {
 		cfg.DispatchLeaseInstruction = val
 	case "dispatch_catchup":
 		cfg.DispatchCatchup = strings.TrimSpace(val)
+	case "dispatch_catchup_when":
+		cfg.DispatchCatchupWhen = strings.TrimSpace(val)
 	case "dispatch_rerequest":
 		cfg.DispatchRerequest = strings.TrimSpace(val)
 	case "dispatch_threads":

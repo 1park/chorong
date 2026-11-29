@@ -574,6 +574,24 @@ func TestLoadDispatchCatchupAndMergePrompt(t *testing.T) {
 	}
 }
 
+func TestLoadDispatchCatchupWhen(t *testing.T) {
+	def := Defaults()
+	if def.DispatchCatchupWhen != DispatchCatchupWhenNever {
+		t.Fatalf("default dispatch_catchup_when = %q, want %q", def.DispatchCatchupWhen, DispatchCatchupWhenNever)
+	}
+	for _, val := range []string{DispatchCatchupWhenNever, DispatchCatchupWhenApproved, DispatchCatchupWhenApprovedOrThreads} {
+		path := filepath.Join(t.TempDir(), "prsync.config")
+		mustWrite(t, path, "dispatch_catchup_when= "+val+"\n")
+		got, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load(%q): %v", val, err)
+		}
+		if got.DispatchCatchupWhen != val {
+			t.Fatalf("DispatchCatchupWhen = %q, want %q", got.DispatchCatchupWhen, val)
+		}
+	}
+}
+
 func TestLoadDispatchRerequest(t *testing.T) {
 	def := Defaults()
 	if def.DispatchRerequest != "on" {
@@ -885,6 +903,7 @@ func TestLoadValidationErrors(t *testing.T) {
 		{name: "bad gate lease", body: "gate_lease=maybe\n", key: "gate_lease"},
 		{name: "bad wake before prompt", body: "wake_before_prompt=always\n", key: "wake_before_prompt"},
 		{name: "bad dispatch catchup", body: "dispatch_catchup=squash\n", key: "dispatch_catchup"},
+		{name: "bad dispatch catchup when", body: "dispatch_catchup_when=always\n", key: "dispatch_catchup_when"},
 		{name: "bad dispatch rerequest", body: "dispatch_rerequest=maybe\n", key: "dispatch_rerequest"},
 		{name: "bad park mode", body: "dispatch_park_mode=maybe\n", key: "dispatch_park_mode"},
 		{name: "park mode with nobody to ask", body: "dispatch_park_mode=on\n", key: "dispatch_park_mode"},
