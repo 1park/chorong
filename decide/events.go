@@ -31,6 +31,10 @@ const (
 	EventAskDone = "ask_done"
 	// EventAskDrop logs closing an ask as dropped.
 	EventAskDrop = "ask_drop"
+	// EventHandoff logs handing a thread off to a working agent.
+	EventHandoff = "handoff"
+	// EventReturn logs handing a thread back from a working agent to its manager.
+	EventReturn = "return"
 
 	// MisfitFlagOptionsDidNotFit marks free-text replies on items with choices.
 	MisfitFlagOptionsDidNotFit = "options did not fit"
@@ -76,6 +80,9 @@ type Event struct {
 	AskPerson       string            `json:"askPerson,omitempty"`
 	AskWhat         string            `json:"askWhat,omitempty"`
 	AskLinks        []string          `json:"askLinks,omitempty"`
+	FromAgent       string            `json:"fromAgent,omitempty"`
+	ToAgent         string            `json:"toAgent,omitempty"`
+	Manager         string            `json:"manager,omitempty"`
 	Causes          []CauseAnnotation `json:"causes,omitempty"`
 }
 
@@ -97,7 +104,7 @@ type AgentEventGroup struct {
 
 // AgentName returns the canonical agent associated with e, falling back to raw names.
 func (e Event) AgentName() string {
-	for _, cand := range []string{e.SendingAgent, e.AskingAgent, e.RawSendingAgent, e.RawAskingAgent} {
+	for _, cand := range []string{e.SendingAgent, e.AskingAgent, e.RawSendingAgent, e.RawAskingAgent, e.ToAgent, e.FromAgent, e.Manager} {
 		if strings.TrimSpace(cand) != "" {
 			return cand
 		}
@@ -648,7 +655,7 @@ func sortEventsNewestFirst(out []Event) {
 }
 
 func eventMatchesAgent(ev Event, wantRaw, wantCanon string, resolver NameResolver) bool {
-	cands := []string{ev.AskingAgent, ev.RawAskingAgent, ev.SendingAgent, ev.RawSendingAgent}
+	cands := []string{ev.AskingAgent, ev.RawAskingAgent, ev.SendingAgent, ev.RawSendingAgent, ev.FromAgent, ev.ToAgent, ev.Manager}
 	for _, c := range cands {
 		c = strings.TrimSpace(c)
 		if c == "" {

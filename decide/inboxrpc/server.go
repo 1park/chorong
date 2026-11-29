@@ -280,6 +280,8 @@ func (s *Server) itemOp(req Request) (Response, bool) {
 		},
 		OpWithdraw: func() (decide.Item, error) { return b.Withdraw(req.Item, req.Text) },
 		OpUnsnooze: func() (decide.Item, error) { return b.Unsnooze(req.Item) },
+		OpHandoff:  func() (decide.Item, error) { return b.Handoff(req.Item, req.To) },
+		OpReturn:   func() (decide.Item, error) { return b.Return(req.Item, req.Text) },
 		OpSnooze: func() (decide.Item, error) {
 			if req.Until == nil {
 				return decide.Item{}, fmt.Errorf("snooze needs a time")

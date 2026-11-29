@@ -162,6 +162,13 @@ type AsksBackend interface {
 	CloseAsk(askID, status, reason string) (decide.AskRecord, error)
 }
 
+// HandoffBackend is an optional backend capability for handing a thread off to
+// a working agent and returning it to its manager.
+type HandoffBackend interface {
+	Handoff(itemID, to string) (decide.Item, error)
+	Return(itemID, summary string) (decide.Item, error)
+}
+
 // unreachableStatus is the status line while the hub is unreachable.
 const unreachableStatus = "hub unreachable; retrying"
 
@@ -734,4 +741,54 @@ func (b *LocalBackend) CloseAsk(askID, status, reason string) (decide.AskRecord,
 		return decide.AskRecord{}, err
 	}
 	return led.CloseAsk(askID, status, reason, decide.Human, decide.ViaUI) //nolint:wrapcheck // CloseAsk already wraps errors
+}
+
+// Handoff implements HandoffBackend.
+func (b *LocalBackend) Handoff(itemID, to string) (decide.Item, error) {
+	led, err := b.ledger()
+	if err != nil {
+		return decide.Item{}, err
+	}
+	res, err := led.Handoff(itemID, decide.Handoff{
+		To:  to,
+		By:  decide.Human,
+		Via: decide.ViaUI,
+	})
+	if err != nil {
+		return decide.Item{}, err //nolint:wrapcheck // Handoff names its failure
+	}
+	cfg, err := decide.LoadConfig()
+	if err != nil {
+		return res.Item, &NotifyError{Err: fmt.Errorf("load decide config: %w", err)}
+	}
+	updated, derr := decide.DeliverHandoff(led, cfg, res, b.busRunner(), b.runSend)
+	if derr != nil {
+		return updated, &NotifyError{Err: derr}
+	}
+	return updated, nil
+}
+
+// Return implements HandoffBackend.
+func (b *LocalBackend) Return(itemID, summary string) (decide.Item, error) {
+	led, err := b.ledger()
+	if err != nil {
+		return decide.Item{}, err
+	}
+	res, err := led.Return(itemID, decide.Return{
+		Summary: summary,
+		By:      decide.Human,
+		Via:     decide.ViaUI,
+	})
+	if err != nil {
+		return decide.Item{}, err //nolint:wrapcheck // Return names its failure
+	}
+	cfg, err := decide.LoadConfig()
+	if err != nil {
+		return res.Item, &NotifyError{Err: fmt.Errorf("load decide config: %w", err)}
+	}
+	updated, derr := decide.DeliverReturn(led, cfg, res, b.busRunner(), b.runSend)
+	if derr != nil {
+		return updated, &NotifyError{Err: derr}
+	}
+	return updated, nil
 }

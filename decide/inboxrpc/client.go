@@ -180,6 +180,7 @@ var (
 	_ tui.FlagBackend    = (*Client)(nil)
 	_ tui.GoodBackend    = (*Client)(nil)
 	_ tui.AsksBackend    = (*Client)(nil)
+	_ tui.HandoffBackend = (*Client)(nil)
 )
 
 // hubError is a call the hub did not take because it could not be
@@ -1019,6 +1020,16 @@ func (c *Client) Good(itemID string, msgIndex *int, note string) (decide.Event, 
 		return decide.Event{}, fmt.Errorf("hub %s: good returned no event", c.Label)
 	}
 	return *resp.Event, nil
+}
+
+// Handoff implements tui.HandoffBackend.
+func (c *Client) Handoff(itemID, to string) (decide.Item, error) {
+	return c.item(Request{Op: OpHandoff, Item: itemID, To: to})
+}
+
+// Return implements tui.HandoffBackend.
+func (c *Client) Return(itemID, summary string) (decide.Item, error) {
+	return c.item(Request{Op: OpReturn, Item: itemID, Text: summary})
 }
 
 // AsksEnabled implements tui.AsksBackend.

@@ -437,6 +437,9 @@ func (s *Server) contacts(w http.ResponseWriter, r *http.Request) {
 		if it.Worker != "" {
 			get(it.Worker)
 		}
+		if it.Manager != "" {
+			get(it.Manager)
+		}
 	}
 	list := make([]*contact, 0, len(byName))
 	for _, c := range byName {
@@ -580,7 +583,7 @@ func folderItems(all []decide.Item, name string) ([]decide.Item, error) {
 }
 
 func searchText(it *decide.Item) string {
-	fields := []string{it.ID, it.Owner, it.Question, it.Verbatim, it.DeliveryNotice}
+	fields := []string{it.ID, it.Owner, it.Manager, it.Question, it.Verbatim, it.DeliveryNotice}
 	for _, m := range it.Messages {
 		fields = append(fields, m.Text, m.Verbatim)
 	}

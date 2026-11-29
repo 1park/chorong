@@ -27,7 +27,8 @@ import (
 // Version 13 added panels.
 // Version 14 added flag reasons, message/item flagging, and asks view.
 // Version 15 added escalation earlierItemId on flags and good-message events.
-const Version = 15
+// Version 16 added handoff and return.
+const Version = 16
 
 // Ops. Archive is done with the outcome "archived". Deliveries refreshes
 // the pending delivery marks on the hub.
@@ -66,6 +67,8 @@ const (
 	OpGood         = "good"
 	OpListAsks     = "list-asks"
 	OpCloseAsk     = "close-ask"
+	OpHandoff      = "handoff"
+	OpReturn       = "return"
 )
 
 // Request is one line from the client. Item is the item id. Text is the
@@ -166,4 +169,6 @@ var writeOps = map[string]bool{
 	OpFlag:         true,
 	OpGood:         true,
 	OpCloseAsk:     true,
+	OpHandoff:      true,
+	OpReturn:       true,
 }

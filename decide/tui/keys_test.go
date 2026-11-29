@@ -208,9 +208,11 @@ func TestEmptyListUnbindsAction(t *testing.T) {
 func TestHelpScreenShowsConfiguredKeys(t *testing.T) {
 	t.Parallel()
 	km, err := decide.ResolveKeyMap(map[string][]string{
-		"quit":         {"Q"},
-		"help":         {"h"},
-		"detail.reply": {"r", "R"},
+		"quit":           {"Q"},
+		"help":           {"h"},
+		"list.handoff":   {},
+		"detail.handoff": {},
+		"detail.reply":   {"r", "R"},
 	})
 	if err != nil {
 		t.Fatal(err)

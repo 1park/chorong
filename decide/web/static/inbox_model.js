@@ -32,6 +32,8 @@ const hasTime = (t) => !!t && ms(t) > 0 && !String(t).startsWith('0001-');
 
 export const effectiveClass = (it) => it.class || 'decision';
 export const badgeOf = (it) => PREFIX[effectiveClass(it)] ?? 'D';
+export const isHandedOff = (it) => !!it?.manager && !!it?.owner && it.manager !== it.owner;
+export const ownerDisplay = (it) => (isHandedOff(it) ? `with ${it.owner} (manager ${it.manager})` : (it?.owner ?? ''));
 
 function groupOf(cls) {
   switch (cls) {
@@ -169,7 +171,7 @@ export function draftMark(id, drafts, localIds = new Set()) {
 }
 
 function searchText(it) {
-  const fields = [it.id, it.owner, it.question, it.verbatim, it.deliveryNotice];
+  const fields = [it.id, it.owner, it.manager, it.question, it.verbatim, it.deliveryNotice];
   for (const m of it.messages ?? []) fields.push(m.text, m.verbatim);
   const u = undelivered(it);
   if (u) fields.push('not delivered', u.error);
@@ -183,7 +185,7 @@ export function matchesQuery(it, q) {
   return needle === '' || searchText(it).includes(needle);
 }
 
-const ownedBy = (it, agent) => it.owner === agent || it.worker === agent;
+const ownedBy = (it, agent) => it.owner === agent || it.worker === agent || it.manager === agent;
 
 // filterEntries applies search text and the agent filter to grouped
 // entries. A parent also matches on its waiting approvals.

@@ -37,6 +37,8 @@ navigation only and never change data.
 | `b`                                   | list, item                   | Snooze. In Snoozed, `b` also offers unsnooze.                                |
 | `!`                                   | list, item                   | Flag an agent message or item with reasons.                                  |
 | `+`                                   | list, item                   | Record a thumbs-up on an agent message or item.                              |
+| `h`                                   | list, item                   | Hand off the thread to a working agent.                                      |
+| `H`                                   | list, item                   | Return a handed-off thread to its manager.                                   |
 | `/`                                   | any                          | Filter the list, or highlight an item. Empty Enter clears.                   |
 | `esc`                                 | list                         | Clear the agent filter.                                                      |
 | `1`-`9`                               | item                         | Answer with that option.                                                     |

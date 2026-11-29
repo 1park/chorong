@@ -1,9 +1,11 @@
 package inboxrpc
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,4 +97,45 @@ func TestFlagReasonsAndAsksRoundTrip(t *testing.T) {
 		t.Fatalf("item thread did not get system note: %+v", updatedItem.Messages)
 	}
 	_ = time.Second
+}
+
+func TestHandoffAndReturnThroughHub(t *testing.T) {
+	h := newHub(t)
+	var busTargets []string
+	h.server.Backend.BusRun = func(_ context.Context, args []string) ([]byte, error) {
+		if len(args) >= 3 && args[0] == "send" {
+			busTargets = append(busTargets, args[1])
+		}
+		return []byte("m-1 delivered\n"), nil
+	}
+	it := h.create(t, &decide.Item{
+		Question:   "Hand off over hub?",
+		Owner:      "ada",
+		NotifyPane: "agentbus:ada",
+		FreeText:   true,
+	})
+	c := connect(t, h)
+
+	handed, err := c.Handoff(it.ID, "bea")
+	if err != nil {
+		t.Fatalf("Handoff: %v", err)
+	}
+	if handed.Owner != "bea" || handed.Manager != "ada" || handed.NotifyPane != "agentbus:bea" {
+		t.Fatalf("handed = owner:%q manager:%q pane:%q", handed.Owner, handed.Manager, handed.NotifyPane)
+	}
+	if !strings.Contains(strings.Join(busTargets, ","), "bea") || !strings.Contains(strings.Join(busTargets, ","), "ada") {
+		t.Fatalf("handoff busTargets = %v", busTargets)
+	}
+
+	busTargets = nil
+	ret, err := c.Return(it.ID, "work complete")
+	if err != nil {
+		t.Fatalf("Return: %v", err)
+	}
+	if ret.Owner != "ada" || ret.Manager != "" || ret.NotifyPane != "agentbus:ada" {
+		t.Fatalf("returned = owner:%q manager:%q pane:%q", ret.Owner, ret.Manager, ret.NotifyPane)
+	}
+	if len(busTargets) != 1 || busTargets[0] != "ada" {
+		t.Fatalf("return busTargets = %v, want [ada]", busTargets)
+	}
 }

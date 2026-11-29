@@ -2246,6 +2246,11 @@ func TestComposeHintKeysAndStatus(t *testing.T) {
 	if _, err := m.Key('h'); err != nil {
 		t.Fatal(err)
 	}
+	if m.handoffPick {
+		if _, err := m.Key('\x1b'); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if m.folder != 0 || !strings.Contains(m.View(), "[Inbox]") || strings.Contains(m.View(), "[Answered]") {
 		t.Fatalf("h/l changed folder %d\n%s", m.folder, m.View())
 	}
@@ -3586,6 +3591,11 @@ func TestOpenItemFullScreenAndCompose(t *testing.T) {
 	}
 	if _, err := m.Key('h'); err != nil || m.folder != 0 {
 		t.Fatal(err)
+	}
+	if m.handoffPick {
+		if _, err := m.Key('\x1b'); err != nil {
+			t.Fatal(err)
+		}
 	}
 	m.Update(runeKey('g'))
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})

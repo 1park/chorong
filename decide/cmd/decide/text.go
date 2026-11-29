@@ -351,7 +351,7 @@ func hubTextCommand(args []string) bool {
 	switch args[0] {
 	case "ask":
 		return len(args) == 1 || !isAskSubcommand(args[1])
-	case "reply", "send", "done", "withdraw":
+	case "reply", "send", "done", "withdraw", "return":
 		return true
 	case "status":
 		return len(args) > 1 && args[1] == "set"
@@ -384,7 +384,7 @@ func textIndex(args, flags []string) int {
 }
 
 func textNeedsID(cmd string) bool {
-	return cmd == "reply" || cmd == "done" || cmd == "withdraw"
+	return cmd == "reply" || cmd == "done" || cmd == "withdraw" || cmd == "return"
 }
 
 func textValued(args []string) map[string]bool {
@@ -400,7 +400,7 @@ func textValued(args []string) map[string]bool {
 		return map[string]bool{"to": true, "id": true, "via": true, "verbatim": true, "verbatim-file": true}
 	case "reply":
 		return map[string]bool{"option": true, "rec": true, "ask": true, "ask-link": true, "verbatim": true, "verbatim-file": true}
-	case "done":
+	case "done", "return":
 		return map[string]bool{"via": true}
 	case "status":
 		return map[string]bool{"agent": true, "resource": true, "state": true}
@@ -468,6 +468,8 @@ func textLabel(cmd string) string {
 		return "outcome"
 	case "withdraw":
 		return "reason"
+	case "return":
+		return "summary"
 	default:
 		return "text"
 	}

@@ -393,6 +393,21 @@ type Model struct {
 	askCloseID     string
 	askCloseBuf    string
 	askCloseErr    string
+
+	handoffPick    bool
+	handoffItemID  string
+	handoffFrom    string
+	handoffManager string
+	handoffCursor  int
+	handoffFilter  string
+	handoffErr     string
+
+	returning     bool
+	returnItemID  string
+	returnFrom    string
+	returnManager string
+	returnBuf     string
+	returnErr     string
 }
 
 // New returns an inbox positioned on the open folder.
@@ -564,6 +579,12 @@ func (m *Model) overlayKey(r rune) (bool, bool, error) {
 		return quit, true, err
 	case m.gooding:
 		quit, err := m.goodKey(r)
+		return quit, true, err
+	case m.handoffPick:
+		quit, err := m.handoffPickKey(r)
+		return quit, true, err
+	case m.returning:
+		quit, err := m.returnKey(r)
 		return quit, true, err
 	case m.askClosing != "":
 		quit, err := m.askCloseKey(r)
@@ -1896,6 +1917,10 @@ func (m *Model) overlayLines() ([]screenLine, bool) {
 		lines = m.flagLines()
 	case m.gooding:
 		lines = m.goodLines()
+	case m.handoffPick:
+		lines = m.handoffPickLines()
+	case m.returning:
+		lines = m.returnLines()
 	case m.askClosing != "":
 		lines = m.askCloseLines()
 	case m.avatarPick:
@@ -1963,6 +1988,10 @@ func (m *Model) overlayHintLine(label string) (screenLine, bool) {
 		return screenLine{text: label + flagHint}, true
 	case m.gooding:
 		return screenLine{text: label + goodHint}, true
+	case m.handoffPick:
+		return screenLine{text: label + handoffHint}, true
+	case m.returning:
+		return screenLine{text: label + returnHint}, true
 	case m.askClosing != "":
 		return screenLine{text: label + "type reason  enter save  esc cancel"}, true
 	default:
@@ -3444,8 +3473,13 @@ func headerLines(it *decide.Item, now time.Time, loc *time.Location, owner strin
 	if to != "" {
 		rows = append(rows, struct{ label, value string }{"To", to})
 	}
+	ownerLabel := owner
+	if it.HandedOff() {
+		extra := strings.TrimPrefix(owner, it.Owner)
+		ownerLabel = it.OwnerDisplay() + extra
+	}
 	rows = append(rows,
-		struct{ label, value string }{"Owner", owner},
+		struct{ label, value string }{"Owner", ownerLabel},
 	)
 	if it.Worker != "" {
 		rows = append(rows, struct{ label, value string }{"Working on it", it.Worker})
@@ -4019,7 +4053,7 @@ func inboxEntryCells(it decide.Item, approvalWaiting bool, now time.Time, loc *t
 	if it.SnoozedUntil != nil {
 		when = "until " + stamp(*it.SnoozedUntil, now, loc)
 	}
-	return []string{it.ID, it.Owner, when, rowEntryBadge(it, approvalWaiting), rowSnippet(it)}
+	return []string{it.ID, it.OwnerDisplay(), when, rowEntryBadge(it, approvalWaiting), rowSnippet(it)}
 }
 
 func rowEntryBadge(it decide.Item, approvalWaiting bool) string {

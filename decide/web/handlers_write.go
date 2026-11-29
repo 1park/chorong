@@ -35,6 +35,8 @@ type itemReq struct {
 	Outcome       string         `json:"outcome"`
 	Until         *time.Time     `json:"until"`
 	Preset        string         `json:"preset"`
+	To            string         `json:"to"`
+	Summary       string         `json:"summary"`
 }
 
 func (r *itemReq) writtenAt() time.Time {
@@ -222,6 +224,32 @@ func (s *Server) snooze(id string, r *itemReq) (decide.Item, error) {
 
 func (s *Server) unsnooze(id string, _ *itemReq) (decide.Item, error) {
 	return s.Backend.Unsnooze(id) //nolint:wrapcheck // the backend names its failure
+}
+
+func checkHandoff(r *itemReq) error {
+	to := strings.TrimSpace(r.To)
+	if to == "" {
+		return badRequest("to is required")
+	}
+	if len(to) > 256 {
+		return badRequest("to is too long")
+	}
+	return nil
+}
+
+func (s *Server) handoff(id string, r *itemReq) (decide.Item, error) {
+	return s.Backend.Handoff(id, strings.TrimSpace(r.To)) //nolint:wrapcheck // the backend names its failure
+}
+
+func checkReturn(r *itemReq) error {
+	if strings.TrimSpace(r.Summary) == "" {
+		return badRequest("summary is required")
+	}
+	return tooLong("summary", r.Summary)
+}
+
+func (s *Server) returnItem(id string, r *itemReq) (decide.Item, error) {
+	return s.Backend.Return(id, strings.TrimSpace(r.Summary)) //nolint:wrapcheck // the backend names its failure
 }
 
 type sendReq struct {

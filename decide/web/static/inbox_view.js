@@ -5,11 +5,12 @@ import * as api from './api.js';
 import { el, keyHint } from './dom.js';
 import {
   FOLDERS, CLASS_CHIPS, inboxView, badgeOf, hasUnread, effectiveClass, snippet, undelivered,
-  draftMark, relativeAge, deadlineLabel, lastStamp,
+  draftMark, relativeAge, deadlineLabel, lastStamp, isHandedOff, ownerDisplay,
 } from './inbox_model.js';
 import { attachSwipe } from './swipe.js';
 import { openSnoozeSheet } from './snooze_sheet.js';
 import { openFlagSheet, openGoodSheet } from './flag_sheet.js';
+import { openHandoffSheet, openReturnSheet } from './handoff_sheet.js';
 
 const folderOf = (route) => {
   const f = route.name === 'folder' ? route.arg : 'inbox';
@@ -106,6 +107,37 @@ export function createInboxView({ root, toast, hint = () => '' }) {
     });
   }
 
+  async function handoffSheet(it, focusKey) {
+    if (!it || closed(it)) return;
+    let contacts = [];
+    try { contacts = (await api.get('/contacts'))?.contacts ?? []; } catch { contacts = []; }
+    openHandoffSheet({
+      item: it,
+      contacts,
+      onSubmit: async (body) => {
+        const res = await api.handoff(it.id, body);
+        toast(res.notifyError ? `Handed off ${it.id} to ${body.to} (notify failed: ${res.notifyError})` : `Handed off ${it.id} to ${body.to}`);
+      },
+      restoreFocus: () => root.querySelector(`[data-k="${CSS.escape(focusKey)}"]`)?.focus(),
+    });
+  }
+
+  function returnSheet(it, focusKey) {
+    if (!it || closed(it)) return;
+    if (!isHandedOff(it)) {
+      toast(`${it.id} is not handed off.`);
+      return;
+    }
+    openReturnSheet({
+      item: it,
+      onSubmit: async (body) => {
+        const res = await api.returnItem(it.id, body);
+        toast(res.notifyError ? `Returned ${it.id} to ${it.manager} (notify failed: ${res.notifyError})` : `Returned ${it.id} to ${it.manager}`);
+      },
+      restoreFocus: () => root.querySelector(`[data-k="${CSS.escape(focusKey)}"]`)?.focus(),
+    });
+  }
+
   // --- rendering ---
   const pill = (text, cls) => el('span', { class: 'pill ' + cls, text });
 
@@ -129,7 +161,7 @@ export function createInboxView({ root, toast, hint = () => '' }) {
     el('span', { class: 'row-top' },
       el('span', { class: 'cls cls-' + cls, text: cls, title: effectiveClass(it) }),
       ...(unread ? [el('span', { class: 'dot', role: 'img', 'aria-label': 'unread' })] : []),
-      el('span', { class: 'owner', text: it.owner ?? '' }),
+      el('span', { class: 'owner', text: ownerDisplay(it) }),
       el('span', { class: 'mono id', text: it.id }),
       el('span', { class: 'when' + (it.deadline && when.startsWith('overdue') ? ' overdue' : ''), text: when })),
     el('span', { class: 'row-bottom' }, el('span', { class: 'q', text: snippet(it) }), ...pills));
@@ -241,6 +273,16 @@ export function createInboxView({ root, toast, hint = () => '' }) {
     if (it) goodSheet(it, `${it.id}:row`);
   }
 
+  function handoffSelected() {
+    const it = focusedItem() ?? items.get(listRows()[0]?.closest?.('li[data-id]')?.dataset.id);
+    if (it && !closed(it)) handoffSheet(it, `${it.id}:row`);
+  }
+
+  function returnSelected() {
+    const it = focusedItem() ?? items.get(listRows()[0]?.closest?.('li[data-id]')?.dataset.id);
+    if (it && !closed(it)) returnSheet(it, `${it.id}:row`);
+  }
+
   function clearFilters() {
     filter.classes.clear();
     filter.agent = '';
@@ -263,6 +305,8 @@ export function createInboxView({ root, toast, hint = () => '' }) {
     snoozeSelected,
     flagSelected,
     goodSelected,
+    handoffSelected,
+    returnSelected,
     clearFilters,
   };
 }

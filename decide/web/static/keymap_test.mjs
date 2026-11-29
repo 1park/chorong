@@ -34,6 +34,8 @@ const defaultPayload = () => ({
     { name: 'list.snooze', view: 'list', scopes: ['list'], description: 'Snooze.', where: 'list', keys: ['b'], helpKeys: ['b'], buttonKeys: ['b'] },
     { name: 'list.flag', view: 'list', scopes: ['list'], description: 'Flag item or message.', where: 'list', keys: ['!'], helpKeys: ['!'], buttonKeys: ['!'] },
     { name: 'list.good', view: 'list', scopes: ['list'], description: 'Thumbs-up item or message.', where: 'list', keys: ['+'], helpKeys: ['+'], buttonKeys: ['+'] },
+    { name: 'list.handoff', view: 'list', scopes: ['list'], description: 'Hand off thread.', where: 'list', keys: ['h'], helpKeys: ['h'], buttonKeys: ['h'] },
+    { name: 'list.return', view: 'list', scopes: ['list'], description: 'Return thread.', where: 'list', keys: ['H'], helpKeys: ['H'], buttonKeys: ['H'] },
     { name: 'list.clearFilter', view: 'list', scopes: ['list'], description: 'Clear filter.', where: 'list', keys: ['esc'], helpKeys: ['esc'], buttonKeys: ['Esc'] },
 
     { name: 'detail.back', view: 'detail', scopes: ['detail'], description: 'Back.', where: 'item', keys: ['u', 'esc'], helpKeys: ['u', 'esc'], buttonKeys: ['u', 'Esc'] },
@@ -47,6 +49,8 @@ const defaultPayload = () => ({
     { name: 'detail.snooze', view: 'detail', scopes: ['detail'], description: 'Snooze.', where: 'item', keys: ['b'], helpKeys: ['b'], buttonKeys: ['b'] },
     { name: 'detail.flag', view: 'detail', scopes: ['detail'], description: 'Flag item or message.', where: 'item', keys: ['!'], helpKeys: ['!'], buttonKeys: ['!'] },
     { name: 'detail.good', view: 'detail', scopes: ['detail'], description: 'Thumbs-up item or message.', where: 'item', keys: ['+'], helpKeys: ['+'], buttonKeys: ['+'] },
+    { name: 'detail.handoff', view: 'detail', scopes: ['detail'], description: 'Hand off thread.', where: 'item', keys: ['h'], helpKeys: ['h'], buttonKeys: ['h'] },
+    { name: 'detail.return', view: 'detail', scopes: ['detail'], description: 'Return thread.', where: 'item', keys: ['H'], helpKeys: ['H'], buttonKeys: ['H'] },
     { name: 'detail.compose', view: 'detail', scopes: ['detail'], description: 'Compose.', where: 'item', keys: ['c'], helpKeys: ['c'], buttonKeys: ['c'] },
     { name: 'detail.outcome', view: 'detail', scopes: ['detail'], description: 'Archive with note.', where: 'item', keys: ['E'], helpKeys: ['E'], buttonKeys: ['E'] },
     { name: 'detail.reply', view: 'detail', scopes: ['detail'], description: 'Focus reply box.', where: 'item', keys: ['0'], helpKeys: ['0'], buttonKeys: ['0'] },
@@ -115,6 +119,10 @@ test('each action fires exactly once for its key', () => {
   assert.deepEqual(press([ev('!', { shiftKey: true })], { scope: 'detail' }), ['detail.flag']);
   assert.deepEqual(press([ev('+', { shiftKey: true })], { scope: 'list' }), ['list.good']);
   assert.deepEqual(press([ev('+', { shiftKey: true })], { scope: 'detail' }), ['detail.good']);
+  assert.deepEqual(press([ev('h')], { scope: 'list' }), ['list.handoff']);
+  assert.deepEqual(press([ev('h')], { scope: 'detail' }), ['detail.handoff']);
+  assert.deepEqual(press([ev('H', { shiftKey: true })], { scope: 'list' }), ['list.return']);
+  assert.deepEqual(press([ev('H', { shiftKey: true })], { scope: 'detail' }), ['detail.return']);
   assert.deepEqual(press([ev('E', { shiftKey: true })], { scope: 'detail' }), ['detail.outcome']);
   assert.equal(km.handleKey(ev('d'), { scope: 'detail' }), null, 'd is unbound by default');
   assert.equal(km.handleKey(ev('E', { shiftKey: true }), { scope: 'list' }), null, 'E does nothing in list');

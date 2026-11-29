@@ -4,7 +4,7 @@
 import * as api from './api.js';
 import { el, btn, keyHint } from './dom.js';
 import { parseBlocks, linkify } from './text_render.js';
-import { badgeOf, effectiveClass, hasUnread, deadlineLabel, lastStamp } from './inbox_model.js';
+import { badgeOf, effectiveClass, hasUnread, deadlineLabel, lastStamp, isHandedOff, ownerDisplay } from './inbox_model.js';
 import {
   openAtIndex, newDividerLabel, deliveryMark, approvalCardFor, canSendAndArchive, hasOtherWorker,
   routeWarning, replyOnBus, answerPlan, replyPlan, messagesOf, threadText, hhmm, isOpenQuestion,
@@ -15,6 +15,7 @@ import { loadLocalDraft, saveLocalDraft, busDown } from './store.js';
 import { openSheet } from './sheet.js';
 import { openSnoozeSheet } from './snooze_sheet.js';
 import { openFlagSheet, openGoodSheet } from './flag_sheet.js';
+import { openHandoffSheet, openReturnSheet } from './handoff_sheet.js';
 
 // renderText turns message text into DOM: text and code blocks, with
 // http(s) links as anchors. Nothing here can create an element from text.
@@ -194,6 +195,39 @@ export function createThreadView({ root, toast, hint = () => '' }) {
     });
   }
 
+  async function handoffTarget(it) {
+    if (!it || it.state === 'done' || it.state === 'done-unread' || it.state === 'withdrawn') return;
+    let contacts = [];
+    try { contacts = (await api.get('/contacts'))?.contacts ?? []; } catch { contacts = []; }
+    openHandoffSheet({
+      item: it,
+      contacts,
+      onSubmit: async (body) => {
+        const res = await api.handoff(it.id, body);
+        if (cur) cur.notice = res.notifyError ? `Handed off, but notifying failed: ${res.notifyError}` : '';
+        toast(`Handed off ${it.id} to ${body.to}`);
+        if (cur) update();
+      },
+    });
+  }
+
+  function returnTarget(it) {
+    if (!it || it.state === 'done' || it.state === 'done-unread' || it.state === 'withdrawn') return;
+    if (!isHandedOff(it)) {
+      toast(`${it.id} is not handed off.`);
+      return;
+    }
+    openReturnSheet({
+      item: it,
+      onSubmit: async (body) => {
+        const res = await api.returnItem(it.id, body);
+        if (cur) cur.notice = res.notifyError ? `Returned, but notifying manager failed: ${res.notifyError}` : '';
+        toast(`Returned ${it.id} to ${it.manager}`);
+        if (cur) update();
+      },
+    });
+  }
+
   function header(it) {
     const cls = badgeOf(it);
     const pills = [pill(it.state)];
@@ -201,6 +235,20 @@ export function createThreadView({ root, toast, hint = () => '' }) {
     if (dl) pills.push(pill(dl, dl.startsWith('overdue') ? 'bad' : ''));
     if (it.snoozedUntil && Date.parse(it.snoozedUntil) > Date.now()) {
       pills.push(pill('snoozed until ' + new Date(it.snoozedUntil).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }), 'warn'));
+    }
+    const isClosed = it.state === 'done' || it.state === 'done-unread' || it.state === 'withdrawn';
+    const handoffBtns = [];
+    if (!isClosed) {
+      const handoffBtn = el('button', { type: 'button', class: 'act', 'aria-label': `Hand off ${it.id}` },
+        'Hand off', keyHint(hint('detail.handoff')));
+      handoffBtn.addEventListener('click', () => handoffTarget(it));
+      handoffBtns.push(handoffBtn);
+      if (isHandedOff(it)) {
+        const returnBtn = el('button', { type: 'button', class: 'act', 'aria-label': `Return ${it.id} to ${it.manager}` },
+          'Return', keyHint(hint('detail.return')));
+        returnBtn.addEventListener('click', () => returnTarget(it));
+        handoffBtns.push(returnBtn);
+      }
     }
     const goodBtn = el('button', { type: 'button', class: 'act', 'aria-label': `Thumbs up ${it.id}` },
       '👍', keyHint(hint('detail.good')));
@@ -212,9 +260,10 @@ export function createThreadView({ root, toast, hint = () => '' }) {
       el('a', { class: 'back', href: '#/inbox', 'aria-label': 'Back to inbox', text: '←' }),
       el('span', { class: 'cls cls-' + cls, text: cls, title: effectiveClass(it) }),
       el('span', { class: 'mono id', text: it.id }),
-      el('span', { class: 'owner', text: it.owner ?? '' }),
+      el('span', { class: 'owner', text: ownerDisplay(it) }),
       ...(it.worker ? [pill(`Working on it: ${it.worker}`, 'warn')] : []),
       ...pills,
+      ...handoffBtns,
       goodBtn,
       flagBtn,
       btn('⋯', () => overflow(it), 'menu-btn', { 'aria-label': 'More actions' }));
@@ -541,6 +590,8 @@ export function createThreadView({ root, toast, hint = () => '' }) {
     snooze() { if (cur && cur.item.state !== 'done' && cur.item.state !== 'withdrawn') snoozeSheet(cur.item); },
     flag() { if (cur) flagTarget(cur.item, cur.msgIdx >= 0 ? cur.msgIdx : null); },
     good() { if (cur) goodTarget(cur.item, cur.msgIdx >= 0 ? cur.msgIdx : null); },
+    handoff() { if (cur) handoffTarget(cur.item); },
+    returnToManager() { if (cur) returnTarget(cur.item); },
     done() { if (cur && cur.item.state !== 'done' && cur.item.state !== 'withdrawn') doneSheet(cur.item); },
     forward() { if (cur) location.hash = '#/compose/' + encodeURIComponent(cur.item.id); },
     sendReply(andArchive = false) { if (cur) send(andArchive); },

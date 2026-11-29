@@ -48,6 +48,8 @@ var itemCommands = map[string]func([]string, io.Writer, io.Writer) int{
 	"unsnooze":  cmdUnsnooze,
 	"reassign":  cmdReassign,
 	"assign":    cmdAssign,
+	"handoff":   cmdHandoff,
+	"return":    cmdReturn,
 	"retag":     cmdRetag,
 	"tag":       cmdTag,
 	"supersede": cmdSupersede,
@@ -154,6 +156,8 @@ func usage(w io.Writer) {
   decide reassign <id> [--owner <label>] [--notify-pane <pane>] [--json]
   decide assign <id> <agent> [--notify-pane <pane>] [--json]
   decide assign <id> --clear [--json]
+  decide handoff <id> --to <agent> [--notify-pane <pane>] [--via cli|ui] [--json]
+  decide return <id> [--via cli|ui] [--json] <summary>
   decide skill
   decide skill install --agent <claude|codex|antigravity|grok|all> [--scope user|project] [--dir D] [--dry-run] [--force]
   decide skill uninstall --agent <claude|codex|antigravity|grok|all> [--scope user|project] [--dir D] [--dry-run]
@@ -481,6 +485,121 @@ func cmdAssign(args []string, stdout, stderr io.Writer) int {
 			By:      by,
 		})
 	})
+}
+
+// cmdHandoff hands a thread off to a working agent, recording the previous
+// owner as manager, delivering the whole thread to the working agent, and
+// sending a one-line note to the previous owner.
+func cmdHandoff(args []string, stdout, stderr io.Writer) int {
+	args = hoistFlags(args, map[string]bool{"to": true, "notify-pane": true, "via": true})
+	fs := flag.NewFlagSet("handoff", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	to := fs.String("to", "", "working agent name")
+	pane := fs.String("notify-pane", "", "working agent notify pane (default: agentbus:<agent>)")
+	via := fs.String("via", decide.ViaCLI, "where the handoff came from: cli or ui")
+	jsonOut := fs.Bool("json", false, "print the item as JSON")
+	if code, stop := stopped(parseFlags(fs, args)); stop {
+		return code
+	}
+	if err := decide.CheckVia(*via); err != nil {
+		return fail(stderr, err, 2)
+	}
+	id, err := oneArg(fs.Args(), "id")
+	if err != nil {
+		return fail(stderr, err, 2)
+	}
+	if strings.TrimSpace(*to) == "" {
+		return fail(stderr, fmt.Errorf("decide handoff requires --to <agent>"), 2)
+	}
+	machine, err := machineForNotifyPane(*pane)
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	cfg, err := decide.LoadConfig()
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	led, err := openLedger()
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	res, err := led.Handoff(id, decide.Handoff{
+		To:      strings.TrimSpace(*to),
+		Pane:    *pane,
+		Machine: machine,
+		By:      senderOf(context.Background()),
+		Via:     *via,
+	})
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	item, derr := decide.DeliverHandoff(led, cfg, res, agentbusRun, nil)
+	if *jsonOut {
+		if code := writeJSON(stdout, stderr, item); code != 0 {
+			return code
+		}
+	} else {
+		writeShow(stdout, &item)
+	}
+	if derr != nil {
+		return fail(stderr, derr, 1)
+	}
+	return 0
+}
+
+// cmdReturn hands a handed-off thread back to its manager, posting summary
+// in the thread and notifying the manager.
+func cmdReturn(args []string, stdout, stderr io.Writer) int {
+	file, args, err := pullTextFile(args)
+	if err != nil {
+		return fail(stderr, err, 2)
+	}
+	args = hoistFlags(args, map[string]bool{"via": true})
+	fs := flag.NewFlagSet("return", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	via := fs.String("via", decide.ViaCLI, "where the return came from: cli or ui")
+	jsonOut := fs.Bool("json", false, "print the item as JSON")
+	if code, stop := stopped(parseFlags(fs, args)); stop {
+		return code
+	}
+	if err := decide.CheckVia(*via); err != nil {
+		return fail(stderr, err, 2)
+	}
+	id, summary, err := pairBody(fs.Args(), "id", "summary", file)
+	if err != nil {
+		return fail(stderr, err, 2)
+	}
+	cfg, err := decide.LoadConfig()
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	led, err := openLedger()
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	res, err := led.Return(id, decide.Return{
+		Summary: summary,
+		By:      senderOf(context.Background()),
+		Via:     *via,
+	})
+	if err != nil {
+		if errors.Is(err, decide.ErrShape) {
+			return fail(stderr, err, 2)
+		}
+		return fail(stderr, err, 1)
+	}
+	item, derr := decide.DeliverReturn(led, cfg, res, agentbusRun, nil)
+	if *jsonOut {
+		if code := writeJSON(stdout, stderr, item); code != 0 {
+			return code
+		}
+	} else {
+		writeShow(stdout, &item)
+	}
+	if derr != nil {
+		return fail(stderr, derr, 1)
+	}
+	return 0
 }
 
 // cmdReassign moves an item to a new owner, notify pane, or both.
@@ -1052,7 +1171,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		if q == "" {
 			q, _, _ = strings.Cut(it.Verbatim, "\n")
 		}
-		line := fmt.Sprintf("%s\t%s\t%s\t%s", it.ID, deadline, it.Owner, q)
+		line := fmt.Sprintf("%s\t%s\t%s\t%s", it.ID, deadline, it.OwnerDisplay(), q)
 		if it.SnoozedUntil != nil {
 			line += "\tsnoozed until " + it.SnoozedUntil.Local().Format(time.RFC3339)
 		}
@@ -1719,7 +1838,8 @@ func writeShow(w io.Writer, it *decide.Item) {
 	fmt.Fprintf(w, "id: %s\n", it.ID)
 	fmt.Fprintf(w, "question: %s\n", it.Question)
 	writeField(w, "verbatim", it.Verbatim)
-	fmt.Fprintf(w, "owner: %s\n", it.Owner)
+	fmt.Fprintf(w, "owner: %s\n", it.OwnerDisplay())
+	writeField(w, "manager", it.Manager)
 	writeField(w, "working on it", it.Worker)
 	if it.ForwardedFrom != "" {
 		fmt.Fprintf(w, "forwarded from %s\n", it.ForwardedFrom)

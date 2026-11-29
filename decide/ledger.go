@@ -196,10 +196,18 @@ type Item struct {
 	Worker              string `json:"worker,omitempty"`
 	WorkerNotifyPane    string `json:"workerNotifyPane,omitempty"`
 	WorkerNotifyMachine string `json:"workerNotifyMachine,omitempty"`
-	TypeText            string `json:"typeText,omitempty"`
-	Where               string `json:"where,omitempty"`
-	Reason              string `json:"reason,omitempty"`
-	Outcome             string `json:"outcome,omitempty"`
+	// Manager is the managing agent who handed this thread off to the
+	// current Owner via decide handoff. ManagerNotifyPane,
+	// ManagerNotifyMachine, and ManagerNotifyClosed remember the manager's
+	// notify target so decide return restores both owner and routing.
+	Manager              string `json:"manager,omitempty"`
+	ManagerNotifyPane    string `json:"managerNotifyPane,omitempty"`
+	ManagerNotifyMachine string `json:"managerNotifyMachine,omitempty"`
+	ManagerNotifyClosed  bool   `json:"managerNotifyClosed,omitempty"`
+	TypeText             string `json:"typeText,omitempty"`
+	Where                string `json:"where,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+	Outcome              string `json:"outcome,omitempty"`
 	// ForwardedFrom is the item id a forwarded thread was started from.
 	ForwardedFrom string `json:"forwardedFrom,omitempty"`
 	// BusMessage is the agentbus message id of a note sent to a bus name.
@@ -640,6 +648,9 @@ func (l *Ledger) DoneQuiet(id, by, outcome string) (Item, error) {
 		if it.State == StateWithdrawn || it.State == StateDone {
 			return fmt.Errorf("decide item %s is %s", id, it.State)
 		}
+		if it.HandedOff() {
+			return handedOffDoneError(it)
+		}
 		if it.Owner == "" || by != it.Owner {
 			return fmt.Errorf("decide done --quiet on %s is allowed only for its owner %s", id, it.Owner)
 		}
@@ -709,6 +720,9 @@ func (l *Ledger) DoneVia(id, outcome, via string) (Item, error) {
 		}
 		if it.State == StateWithdrawn || it.State == StateDone {
 			return fmt.Errorf("decide item %s is %s", id, it.State)
+		}
+		if via == ViaCLI && it.HandedOff() {
+			return handedOffDoneError(it)
 		}
 		now := l.clock().UTC()
 		applyDone(it, outcome, via, now)

@@ -53,6 +53,8 @@ export const done = (id, outcome) => post(itemPath(id, 'done'), outcome ? { outc
 export const reasons = () => get('/reasons');
 export const flag = (id, body) => post(itemPath(id, 'flag'), body);
 export const good = (id, body) => post(itemPath(id, 'good'), body);
+export const handoff = (id, body) => post(itemPath(id, 'handoff'), body);
+export const returnItem = (id, body) => post(itemPath(id, 'return'), body);
 export const asks = () => get('/asks');
 export const askDone = (id, reason) => post(`/asks/${encodeURIComponent(id)}/done`, { reason });
 export const askDrop = (id, reason) => post(`/asks/${encodeURIComponent(id)}/drop`, { reason });

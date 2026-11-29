@@ -64,6 +64,7 @@ go_test(
         "display_test.go",
         "done_unread_test.go",
         "follow_test.go",
+        "handoff_test.go",
         "hub_test.go",
         "keys_test.go",
         "log_test.go",

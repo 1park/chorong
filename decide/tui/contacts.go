@@ -433,7 +433,7 @@ func itemInvolves(it decide.Item, name string) bool {
 	if name == "" {
 		return false
 	}
-	if it.Owner == name {
+	if it.Owner == name || it.Manager == name {
 		return true
 	}
 	for _, msg := range it.Messages {

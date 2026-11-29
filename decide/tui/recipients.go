@@ -58,7 +58,7 @@ type busListMsg struct {
 // busLoad starts a background load of the bus names unless agentbus is
 // off or a load is still running. Compose never waits for it.
 func (m *Model) busLoad() tea.Cmd {
-	if m.busLoading || (!m.busOn && m.mode != modeContacts) {
+	if m.busLoading || (!m.busOn && m.mode != modeContacts && !m.handoffPick) {
 		return nil
 	}
 	m.busLoading = true

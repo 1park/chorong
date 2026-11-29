@@ -291,14 +291,19 @@ func TestDefaultGChordsAreNavigationOnly(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		scope  string
+		key    string
 		action string
 	}{
-		{"list", "list.good"},
-		{"detail", "detail.good"},
+		{"list", "+", "list.good"},
+		{"detail", "+", "detail.good"},
+		{"list", "h", "list.handoff"},
+		{"detail", "h", "detail.handoff"},
+		{"list", "H", "list.return"},
+		{"detail", "H", "detail.return"},
 	} {
-		act, ok := km.Match(tc.scope, KeyStroke{Key: "+"})
+		act, ok := km.Match(tc.scope, KeyStroke{Key: tc.key})
 		if !ok || act != tc.action {
-			t.Errorf("scope %q key '+' = (%q, %v), want (%q, true)", tc.scope, act, ok, tc.action)
+			t.Errorf("scope %q key %q = (%q, %v), want (%q, true)", tc.scope, tc.key, act, ok, tc.action)
 		}
 	}
 }

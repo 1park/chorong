@@ -38,7 +38,7 @@ Items with options (`decision`, `approval`, and optionally `fact`) include `--re
 
 `--notify-pane` routes the answer to the owning agent's pane.
 
-Use `decide reassign` when the owning tab is retired, or for a handoff to another agent.
+Use `decide reassign` when the owning tab is retired. Use `decide handoff <id> --to <agent>` to hand a thread off to a working agent (making them owner and notify target while storing the previous owner as manager) and `decide return <id> "<summary>"` to hand it back to the manager (`decide done` by the working agent on a handed-off thread is refused).
 
 Inside herdr, `--owner` can be omitted: it defaults to this tab's label. An explicit `--owner` should match the tab label or one of your agentbus names, because the user finds you by tab.
 

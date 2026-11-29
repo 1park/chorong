@@ -265,7 +265,7 @@ func cmdLogEvents(args []string, stdout, stderr io.Writer) int {
 	goodOnly := fs.Bool("good", false, "list thumbs-up (good-message) events")
 	agent := fs.String("agent", "", "filter by asking or sending agent")
 	cause := fs.String("cause", "", "filter by reason ID")
-	kind := fs.String("kind", "", "filter by event kind (choice, cause, flag, good, ask_open, ask_done, ask_drop)")
+	kind := fs.String("kind", "", "filter by event kind (choice, cause, flag, good, ask_open, ask_done, ask_drop, handoff, return)")
 	groupByAgent := fs.Bool("group-by-agent", false, "group events by agent")
 	reasonsFlag := fs.Bool("reasons", false, "list configured flag and misfit reasons")
 	jsonOut := fs.Bool("json", false, "print JSON")
@@ -378,6 +378,10 @@ func writeEventEntry(w io.Writer, ev *decide.Event, indent string) {
 			line += "\t" + ev.Note
 		}
 		fmt.Fprintln(w, line)
+	case decide.EventHandoff:
+		fmt.Fprintf(w, "%s%s\t%s\thandoff\t%s\t%s -> %s\tmanager:%s\tby:%s\n", indent, ev.ID, ts, ev.ItemID, ev.FromAgent, ev.ToAgent, ev.Manager, ev.Who)
+	case decide.EventReturn:
+		fmt.Fprintf(w, "%s%s\t%s\treturn\t%s\t%s -> %s\t%s\n", indent, ev.ID, ts, ev.ItemID, ev.FromAgent, ev.ToAgent, ev.Note)
 	default:
 		fmt.Fprintf(w, "%s%s\t%s\t%s\t%s\t%s\n", indent, ev.ID, ts, ev.Kind, ev.ItemID, strings.TrimSpace(ev.AskID+" "+ev.AskPerson+": "+ev.AskWhat+" "+ev.Note))
 	}

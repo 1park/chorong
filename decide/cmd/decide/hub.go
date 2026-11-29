@@ -36,6 +36,8 @@ var callerCommands = map[string]bool{
 	"ask":      true,
 	"reassign": true,
 	"assign":   true,
+	"handoff":  true,
+	"return":   true,
 	"reply":    true,
 	"send":     true,
 	"done":     true,
