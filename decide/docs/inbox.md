@@ -49,7 +49,7 @@ navigation only and never change data.
 | `Y`                                   | item                         | Open the copy menu.                                                          |
 | `V`                                   | item                         | Borderless, unwrapped view. `V` again restores it.                           |
 | `A`                                   | item or contacts             | Open the avatar picker for that sender.                                      |
-| `o`                                   | item                         | Focus the owner's herdr tab.                                                 |
+| `o`                                   | item                         | Go to agent's tab.                                                           |
 | `M`                                   | any                          | Toggle mouse capture.                                                        |
 | `x` / `H` / `X` / `R` / `a`           | contacts                     | Hide, show hidden, hide dead, release, alias.                                |
 | `*`                                   | contacts, compose recipients | Star or unstar the name. Starred names lead the list.                        |

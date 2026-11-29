@@ -242,7 +242,7 @@ func (r LocationResolver) Focus(ctx context.Context, loc OwnerLocation) string {
 	case loc.State == LocationUnreachable:
 		return "owner is on " + loc.Machine + ", which did not answer; nothing to focus"
 	case loc.State != LocationLive || loc.WorkspaceID == "" || loc.TabID == "":
-		return "owner location unknown; nothing to focus"
+		return "no tab for this agent"
 	}
 	run := r.Run
 	if run == nil {

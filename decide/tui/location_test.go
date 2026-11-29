@@ -235,7 +235,8 @@ func TestItemViewJumpWithoutLiveOwnerDoesNothing(t *testing.T) {
 		want string
 	}{
 		{"closed", decide.Item{NotifyPane: "w3:p9"}, "owner tab closed; nothing to focus"},
-		{"unknown", decide.Item{}, "owner location unknown; nothing to focus"},
+		{"unknown", decide.Item{}, "no tab for this agent"},
+		{"agentbus", decide.Item{NotifyPane: "agentbus:ada"}, "no tab for this agent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -273,11 +274,36 @@ func TestItemViewHelpListsOwnerJump(t *testing.T) {
 	m := ownerModel(t, f, &decide.Item{NotifyPane: "w3:p7"})
 	m.width = 200
 	openOwner(t, m, f)
-	if got := footer(t, m); !strings.Contains(got, "o owner") {
+	if got := footer(t, m); !strings.Contains(got, "o go to agent's tab") {
 		t.Fatalf("footer = %q", got)
 	}
 	update(t, m, '?')
-	if got := visibleLine(m.View()); !strings.Contains(got, "o jumps to the owner's herdr tab") {
+	if got := visibleLine(m.View()); !strings.Contains(got, "o go to agent's tab") {
 		t.Fatalf("help = %q", got)
+	}
+}
+
+func TestItemViewFooterHidesOwnerTabHintWithoutTab(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		item decide.Item
+	}{
+		{"empty", decide.Item{}},
+		{"agentbus", decide.Item{NotifyPane: "agentbus:ada"}},
+		{"closed", decide.Item{NotifyPane: "w3:p9"}},
+		{"pull", decide.Item{NotifyPane: "pull"}},
+		{"target", decide.Item{NotifyPane: "target:ops"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := fakeOwnerHerdr(t)
+			m := ownerModel(t, f, &tc.item)
+			m.width = 200
+			openOwner(t, m, f)
+			if got := footer(t, m); strings.Contains(got, "go to agent's tab") {
+				t.Fatalf("footer unexpectedly contains owner tab hint: %q", got)
+			}
+		})
 	}
 }

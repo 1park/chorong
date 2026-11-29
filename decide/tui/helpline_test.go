@@ -10,7 +10,7 @@ import (
 func TestBottomHelpLineOmitsButtonKeysAndHidesWhenAllCovered(t *testing.T) {
 	t.Parallel()
 	t.Run("thread view", func(t *testing.T) {
-		m, _, _ := toolbarModel(t, &decide.Item{Question: "thread help line"}, 160, 24)
+		m, _, _ := toolbarModel(t, &decide.Item{Question: "thread help line", NotifyPane: "w3:p7"}, 160, 24)
 		m.status = ""
 		vis := visibleLine(m.View())
 		for _, btn := range []string{"[Back (u)]", "[Reply (0)]", "[Archive (e)]", "[Archive with note (E)]", "[Forward (f)]", "[Avatar (A)]"} {
@@ -25,7 +25,7 @@ func TestBottomHelpLineOmitsButtonKeysAndHidesWhenAllCovered(t *testing.T) {
 				t.Fatalf("thread footer contains button-covered hint %q: %q", covered, foot)
 			}
 		}
-		for _, uncovered := range []string{"q quit", "j/k pgup/pgdn home/end", "n/p", "/find", "b snooze", "g go to", "o owner", "! flag", "+ good", "? help"} {
+		for _, uncovered := range []string{"q quit", "j/k pgup/pgdn home/end", "n/p", "/find", "b snooze", "g go to", "o go to agent's tab", "! flag", "+ good", "? help"} {
 			if !strings.Contains(foot, uncovered) {
 				t.Fatalf("thread footer missing uncovered hint %q: %q", uncovered, foot)
 			}

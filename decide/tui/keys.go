@@ -1080,9 +1080,9 @@ func (m *Model) detailOptionalHints(find string) []string {
 			extras = append(extras, g)
 		}
 	}
-	if !covered["detail.owner"] {
+	if !covered["detail.owner"] && m.ownerHasTab() {
 		if o := m.actionFirst("detail.owner"); o != "" {
-			extras = append(extras, o+" owner")
+			extras = append(extras, o+" go to agent's tab")
 		}
 	}
 	if !covered["detail.flag"] {
@@ -1221,7 +1221,7 @@ func (m *Model) listOrDetailHelpLines() []string {
 	}
 	appendHelpLabeled(&lines, m.goToHelpLine(), "")
 	if isDetail {
-		lines = append(lines, m.actionFirst("detail.owner")+" jumps to the owner's herdr tab    "+m.actionFirst("detail.back")+" returns to the list")
+		lines = append(lines, m.actionFirst("detail.owner")+" go to agent's tab    "+m.actionFirst("detail.back")+" returns to the list")
 	} else {
 		lines = append(lines, m.actionOr("list.open")+" opens    "+m.actionFirst("detail.back")+" returns to the list")
 	}

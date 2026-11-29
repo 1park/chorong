@@ -312,8 +312,9 @@ func TestFocusOwnerWithoutLivePaneDoesNothing(t *testing.T) {
 		want string
 	}{
 		{OwnerLocation{Pane: "w3:p9", State: LocationClosed}, "owner tab closed; nothing to focus"},
-		{OwnerLocation{State: LocationUnknown}, "owner location unknown; nothing to focus"},
-		{OwnerLocation{Pane: "w3:p7", State: LocationUnknown}, "owner location unknown; nothing to focus"},
+		{OwnerLocation{State: LocationUnknown}, "no tab for this agent"},
+		{OwnerLocation{Pane: "w3:p7", State: LocationUnknown}, "no tab for this agent"},
+		{OwnerPane(&Item{NotifyPane: "agentbus:ada"}, ""), "no tab for this agent"},
 		{OwnerLocation{Machine: "mac", Pane: "w3:p7", State: LocationUnreachable}, "owner is on mac, which did not answer; nothing to focus"},
 	} {
 		f := herdrtest.Install(t)

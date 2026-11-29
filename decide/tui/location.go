@@ -53,6 +53,19 @@ func (m *Model) setLocation(msg locationMsg) {
 // focusMsg is the status line text after a jump to the owner's tab.
 type focusMsg string
 
+// ownerHasTab reports whether the open item's owner has a focusable terminal
+// tab (or a herdr pane whose location lookup is still in flight).
+func (m *Model) ownerHasTab() bool {
+	if m.detail == nil {
+		return false
+	}
+	if loc, ok := m.locations[m.detail.ID]; ok {
+		return loc.State == decide.LocationLive && loc.WorkspaceID != "" && loc.TabID != ""
+	}
+	target := decide.ParseTarget(m.detail.NotifyPane, m.detail.NotifyMachine)
+	return target.Scheme == decide.SchemeHerdr && target.Address != ""
+}
+
 // jumpToOwner asks Update to focus the open item's owner tab from its
 // cached location. It leaves the inbox and the item as they are.
 func (m *Model) jumpToOwner() {
@@ -62,7 +75,8 @@ func (m *Model) jumpToOwner() {
 	loc, ok := m.locations[m.detail.ID]
 	if !ok {
 		loc = m.store().OwnerPane(m.detail)
-		if loc.Pane != "" {
+		target := decide.ParseTarget(m.detail.NotifyPane, m.detail.NotifyMachine)
+		if target.Scheme == decide.SchemeHerdr && target.Address != "" {
 			m.status = "owner location still loading"
 			return
 		}
