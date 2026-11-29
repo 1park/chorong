@@ -35,17 +35,36 @@ func cmdLog(args []string, stdout, stderr io.Writer) int {
 }
 
 func cmdLogSearch(args []string, stdout, stderr io.Writer) int {
+	args = hoistFlags(args, map[string]bool{
+		"class": true,
+		"since": true,
+		"owner": true,
+		"topic": true,
+	})
 	fs := flag.NewFlagSet("log search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "print entries as JSON")
 	all := fs.Bool("all", false, "include superseded items")
-	classes := fs.String("class", "", "comma-separated classes to search (default decision,fact)")
+	human := fs.Bool("human", false, "search only human-written answers and messages across all classes and states")
+	classes := fs.String("class", "", "comma-separated classes to search (default decision,fact; all with --human)")
+	sinceRaw := fs.String("since", "", "include entries at or after this duration ago (30m, 6h, 2d), YYYY-MM-DD date, or RFC3339 time")
+	owner := fs.String("owner", "", "filter by item owner")
+	var topics stringList
+	fs.Var(&topics, "topic", "filter by topic tag (repeatable)")
 	if code, stop := stopped(parseFlags(fs, args)); stop {
 		return code
 	}
-	opts := decide.SearchOptions{Words: fs.Args(), All: *all}
+	var since *time.Time
+	if strings.TrimSpace(*sinceRaw) != "" {
+		ts, err := parseStatsTime(strings.TrimSpace(*sinceRaw), false, time.Now())
+		if err != nil {
+			return fail(stderr, fmt.Errorf("decide log search --since %q: %w", *sinceRaw, err), 2)
+		}
+		since = &ts
+	}
+	var classList []string
 	if *classes != "" {
-		opts.Classes = strings.Split(*classes, ",")
+		classList = strings.Split(*classes, ",")
 	}
 	led, err := openLedger()
 	if err != nil {
@@ -54,6 +73,41 @@ func cmdLogSearch(args []string, stdout, stderr io.Writer) int {
 	items, err := led.List()
 	if err != nil {
 		return fail(stderr, err, 1)
+	}
+	if *human {
+		terms, err := decide.ParseSearchTerms(fs.Args())
+		if err != nil {
+			return fail(stderr, err, 2)
+		}
+		hits, err := decide.SearchHuman(items, decide.HumanSearchOptions{
+			Words:   terms,
+			Classes: classList,
+			Since:   since,
+			Owner:   *owner,
+			Topics:  []string(topics),
+			All:     *all,
+		})
+		if err != nil {
+			return fail(stderr, err, 2)
+		}
+		if *jsonOut {
+			if hits == nil {
+				hits = []decide.HumanSearchHit{}
+			}
+			return writeJSON(stdout, stderr, hits)
+		}
+		for i := range hits {
+			writeHumanHit(stdout, &hits[i])
+		}
+		return 0
+	}
+	opts := decide.SearchOptions{
+		Words:   fs.Args(),
+		Classes: classList,
+		Since:   since,
+		Owner:   *owner,
+		Topics:  []string(topics),
+		All:     *all,
 	}
 	found, err := decide.SearchLog(items, opts)
 	if err != nil {
@@ -69,6 +123,25 @@ func cmdLogSearch(args []string, stdout, stderr io.Writer) int {
 		writeLogEntry(stdout, &found[i])
 	}
 	return 0
+}
+
+const maxHumanHitRunes = 160
+
+func writeHumanHit(w io.Writer, hit *decide.HumanSearchHit) {
+	body := trimOneLine(hit.Text, maxHumanHitRunes)
+	if hit.Verbatim != "" && hit.Text != hit.Verbatim {
+		body = trimOneLine(hit.Text+" "+hit.Verbatim, maxHumanHitRunes)
+	}
+	fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", hit.Cite, hit.Date, body, hit.FirstLine)
+}
+
+func trimOneLine(s string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	runes := []rune(collapsed)
+	if maxRunes > 3 && len(runes) > maxRunes {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	return collapsed
 }
 
 func writeReasonsOutput(reasons []decide.Reason, jsonOut bool, stdout, stderr io.Writer) int {

@@ -12,10 +12,12 @@ and the decision log.
 `--rec`. `--kind type-in` needs `--type-text` and `--where`.
 `--free-text` allows an answer that is not an option. `--options-only`
 rejects one, and for relay `--free-text` wins over that flag and over
-`optionsOnly`. `--deadline` is RFC3339. `--link` repeats. `--ask key="<person>: <what>"`
+`optionsOnly`. `--deadline` is RFC3339. `--link` repeats. `--topic <t>`
+repeats to add topic tags (stored separately from internal tags). `--ask key="<person>: <what>"`
 and `--ask-link [key=]<url>` tag options that represent asking another
 person (recorded when `asks.enabled` is true). `--notify-pane`
 is a pane id or `agentbus:<name>`. `--json` prints the new item.
+`decide tag <id> <topic>` adds a topic tag to an existing item later.
 
 `--owner-replies-only` refuses `decide reply` and `decide send --id`
 from anyone but that owner. The sentence is ~item D-123 accepts replies
@@ -116,14 +118,23 @@ prints the batch and applies it only after you answer `y` (or pass
 
 ## Decision log
 
-`decide log search <words> [--class decision,fact,...] [--all] [--json]`
-looks up what the user already decided. It searches items that have a
+`decide log search [--human] [--class decision,fact,...] [--since <dur|date|RFC3339>] [--owner <label>] [--topic <t>] [--all] [--json] <words>`
+looks up what the user already decided. Without `--human`, it searches items that have a
 user answer or an owner's `done` outcome, matching every word against
 the question, answer and outcome (case-insensitive). The default classes
 are decision and fact; `--class` widens or narrows them. Results are
 newest first and show id, date, question, answer and outcome. Superseded
 items are hidden unless `--all` is given. Search never changes anything:
 only the user's answers and the owner's `done` outcomes make entries.
+
+With `--human`, `decide log search` searches only human-written answers and
+messages (answered via the UI) across every class and state (open or
+closed). All words must match within the same human message, and quoted
+phrases match exact contiguous text. Results are newest first, one line
+per hit with a stable cite (`<item>@<time>`), date, trimmed human words,
+and the item's first line (`--json` returns structured hits). Pass any
+`<item>@<time>` cite to `decide show <item>@<time>` to inspect that
+exact human message; cites to non-existent or non-human messages fail.
 
 `decide supersede <old> --by <new>` marks a newer item as replacing an
 older one. Both threads record the link in a system message, and search

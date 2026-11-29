@@ -412,6 +412,83 @@ func (l *Ledger) MarkRead(id string) (Item, error) {
 	return updated, nil
 }
 
+// TopicTagPrefix distinguishes user topic tags from internal tags in Item.Tags.
+const TopicTagPrefix = "topic:"
+
+// IsInternalTag reports whether tag is an internal tag rather than a topic tag.
+func IsInternalTag(tag string) bool {
+	return !strings.HasPrefix(tag, TopicTagPrefix)
+}
+
+// NormalizeTopic trims and validates a topic tag name.
+func NormalizeTopic(raw string) (string, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return "", fmt.Errorf("decide topic is empty")
+	}
+	if strings.ContainsAny(t, "\r\n") {
+		return "", fmt.Errorf("decide topic must be a single line")
+	}
+	return t, nil
+}
+
+// TopicTag returns the stored tag string for topic.
+func TopicTag(topic string) (string, error) {
+	norm, err := NormalizeTopic(topic)
+	if err != nil {
+		return "", err
+	}
+	return TopicTagPrefix + norm, nil
+}
+
+// ItemTopics returns the topic names attached to it, preserving order.
+func ItemTopics(it *Item) []string {
+	if it == nil || len(it.Tags) == 0 {
+		return nil
+	}
+	var topics []string
+	for _, tag := range it.Tags {
+		raw, ok := strings.CutPrefix(tag, TopicTagPrefix)
+		if !ok {
+			continue
+		}
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if !slices.ContainsFunc(topics, func(existing string) bool { return strings.EqualFold(existing, t) }) {
+			topics = append(topics, t)
+		}
+	}
+	return topics
+}
+
+// HasTopic reports whether it has topic (case-insensitive).
+func HasTopic(it *Item, topic string) bool {
+	norm, err := NormalizeTopic(topic)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(ItemTopics(it), func(existing string) bool {
+		return strings.EqualFold(existing, norm)
+	})
+}
+
+// AddTopicTag appends topic (prefixed with TopicTagPrefix) to tags if not already present.
+func AddTopicTag(tags []string, topic string) ([]string, error) {
+	tag, err := TopicTag(topic)
+	if err != nil {
+		return nil, err
+	}
+	norm := strings.TrimPrefix(tag, TopicTagPrefix)
+	for _, existing := range tags {
+		if raw, ok := strings.CutPrefix(existing, TopicTagPrefix); ok && strings.EqualFold(strings.TrimSpace(raw), norm) {
+			return tags, nil
+		}
+	}
+	return append(tags, tag), nil
+}
+
 // AddTag adds tag to id if it is not already present.
 func (l *Ledger) AddTag(id, tag string) (Item, error) {
 	var updated Item
@@ -423,6 +500,31 @@ func (l *Ledger) AddTag(id, tag string) (Item, error) {
 		if !slices.Contains(it.Tags, tag) {
 			it.Tags = append(it.Tags, tag)
 		}
+		updated = *it
+		return nil
+	})
+	if err != nil {
+		return Item{}, err
+	}
+	return updated, nil
+}
+
+// AddTopic adds a topic tag to id if it is not already present.
+func (l *Ledger) AddTopic(id, topic string) (Item, error) {
+	if _, err := NormalizeTopic(topic); err != nil {
+		return Item{}, err
+	}
+	var updated Item
+	err := l.locked(true, func(st *store) error {
+		it, err := findItem(st, id)
+		if err != nil {
+			return err
+		}
+		next, err := AddTopicTag(it.Tags, topic)
+		if err != nil {
+			return err
+		}
+		it.Tags = next
 		updated = *it
 		return nil
 	})

@@ -49,6 +49,7 @@ var itemCommands = map[string]func([]string, io.Writer, io.Writer) int{
 	"reassign":  cmdReassign,
 	"assign":    cmdAssign,
 	"retag":     cmdRetag,
+	"tag":       cmdTag,
 	"supersede": cmdSupersede,
 	"backfill":  cmdBackfill,
 	"log":       cmdLog,
@@ -113,20 +114,21 @@ func usage(w io.Writer) {
   decide ask [--class decision|approval|request|fact|inbound|task|note] \
     [--parent <id>] [--owner <label>] [--owner-replies-only] [--kind relay|type-in] \
     --option key:label [--ask key="person: what"] [--ask-link key=url] --rec key \
-    [--free-text] [--options-only] [--deadline RFC3339] [--link url] \
+    [--free-text] [--options-only] [--deadline RFC3339] [--link url] [--topic t] \
     [--notify-pane pane] [--type-text text] [--where place] [--verbatim-file path] [--json] <question>
   decide ask ls [--open] [--json]
   decide ask show [--json] <ask-id>
   decide ask add [--event <ev-id>] [--link url] [--json] <item-id> "<person>: <what>"
   decide ask done|drop --reason TEXT [--by agent|--human] [--json] <ask-id>
   decide retag [--json] <id> <class>
-  decide log search [--class decision,fact,...] [--all] [--json] <words>
+  decide tag [--json] <id> <topic>
+  decide log search [--human] [--class decision,fact,...] [--since <dur|date|RFC3339>] [--owner <label>] [--topic <t>] [--all] [--json] <words>
   decide log [--misfit] [--flags] [--good] [--agent A] [--cause R] [--kind K] [--group-by-agent] [--reasons] [--json]
   decide log cause [--note TEXT] [--earlier-item ID] [--json] <event-id> <reason>...
   decide supersede [--json] <old> --by <new>
   decide backfill [--yes]
   decide list [--state open|answered|done|withdrawn] [--snoozed] [--off-line] [--undelivered] [--json]
-  decide show [--json] <id>
+  decide show [--json] <id|item@time>
   decide withdraw [--json] <id> <reason>
   decide done [--json] [--quiet] <id> [outcome]
   decide answer [--json] [--via cli|ui] <id> <option|text>
@@ -942,10 +944,12 @@ func cmdAsk(args []string, stdout, stderr io.Writer) int {
 	var links stringList
 	var askSpecs stringList
 	var askLinks stringList
+	var topics stringList
 	fs.Var(&options, "option", "option as key:label (repeatable)")
 	fs.Var(&links, "link", "link (repeatable)")
 	fs.Var(&askSpecs, "ask", `mark an option as an ask: key="<person>: <what>" (repeatable)`)
 	fs.Var(&askLinks, "ask-link", "link for an ask option: [key=]<url-or-ref> (repeatable)")
+	fs.Var(&topics, "topic", "topic tag (repeatable)")
 	if code, stop := stopped(parseFlags(fs, args)); stop {
 		return code
 	}
@@ -972,6 +976,13 @@ func cmdAsk(args []string, stdout, stderr io.Writer) int {
 	item, err := buildAsk(class, *parent, who, k, *rec, allowFree, *ownerRepliesOnly, *deadline, *notifyPane, *typeText, *where, []string(options), []string(links), []string(askSpecs), []string(askLinks), question, verb)
 	if err != nil {
 		return fail(stderr, err, 2)
+	}
+	for _, topic := range topics {
+		next, terr := decide.AddTopicTag(item.Tags, topic)
+		if terr != nil {
+			return fail(stderr, terr, 2)
+		}
+		item.Tags = next
 	}
 	item.AskingAgent, item.RawOwner = askAgentNames(who, caller, cfg)
 	offLine, code := enforceOrWarnOwner(cfg, item.Owner, decide.ViaCLI, stderr)
@@ -1135,7 +1146,26 @@ func cmdRetag(args []string, stdout, stderr io.Writer) int {
 	})
 }
 
+func cmdTag(args []string, stdout, stderr io.Writer) int {
+	args = hoistFlags(args, nil)
+	fs, jsonOut, code := itemCmd("tag", args, stderr)
+	if fs == nil {
+		return code
+	}
+	id, topic, err := twoArgs(fs.Args(), "id", "topic")
+	if err != nil {
+		return fail(stderr, err, 2)
+	}
+	if _, err := decide.NormalizeTopic(topic); err != nil {
+		return fail(stderr, err, 2)
+	}
+	return withItem(stdout, stderr, jsonOut, false, func(led *decide.Ledger) (decide.Item, error) {
+		return led.AddTopic(id, topic)
+	})
+}
+
 func cmdShow(args []string, stdout, stderr io.Writer) int {
+	args = hoistFlags(args, nil)
 	fs, jsonOut, code := itemCmd("show", args, stderr)
 	if fs == nil {
 		return code
@@ -1144,12 +1174,52 @@ func cmdShow(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err, 2)
 	}
+	_, _, isCite, cerr := decide.ParseCite(id)
+	if cerr != nil {
+		return fail(stderr, cerr, 2)
+	}
+	if isCite {
+		return showCite(id, jsonOut, stdout, stderr)
+	}
 	if jsonOut {
 		return writeShowJSON(id, stdout, stderr)
 	}
 	return withItem(stdout, stderr, jsonOut, false, func(led *decide.Ledger) (decide.Item, error) {
 		return led.Get(id)
 	})
+}
+
+func showCite(ref string, jsonOut bool, stdout, stderr io.Writer) int {
+	led, err := openLedger()
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	cited, err := led.GetCite(ref)
+	if err != nil {
+		return fail(stderr, err, 1)
+	}
+	if jsonOut {
+		return writeJSON(stdout, stderr, cited)
+	}
+	writeCitedMessage(stdout, &cited)
+	return 0
+}
+
+func writeCitedMessage(w io.Writer, c *decide.CitedMessage) {
+	fmt.Fprintf(w, "cite: %s\n", c.Cite)
+	fmt.Fprintf(w, "id: %s\n", c.ItemID)
+	fmt.Fprintf(w, "class: %s\n", c.Class)
+	fmt.Fprintf(w, "state: %s\n", c.State)
+	fmt.Fprintf(w, "owner: %s\n", c.Owner)
+	writeField(w, "question", c.Question)
+	writeList(w, "topic", c.Topics)
+	writeTime(w, "time", c.Time)
+	fmt.Fprintf(w, "author: %s\n", c.Author)
+	writeField(w, "via", c.Via)
+	writeField(w, "optionKey", c.OptionKey)
+	writeField(w, "optionLabel", c.OptionLabel)
+	writeField(w, "text", c.Text)
+	writeField(w, "verbatim", c.Verbatim)
 }
 
 // writeShowJSON prints item id with ownerLocation, where its owner pane lives
@@ -1665,7 +1735,12 @@ func writeShow(w io.Writer, it *decide.Item) {
 	fmt.Fprintf(w, "unread: %t\n", it.Unread)
 	writeShowOptions(w, it.Options)
 	writeList(w, "link", it.Links)
-	writeList(w, "tag", it.Tags)
+	for _, tag := range it.Tags {
+		if decide.IsInternalTag(tag) {
+			fmt.Fprintf(w, "tag: %s\n", tag)
+		}
+	}
+	writeList(w, "topic", decide.ItemTopics(it))
 	if it.Deadline != nil {
 		fmt.Fprintf(w, "deadline: %s\n", it.Deadline.Format(time.RFC3339))
 	}

@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/chorong-sh/chorong/decide"
 )
 
 func TestLogSearchAndSupersedeCLI(t *testing.T) {
@@ -155,5 +158,147 @@ func TestLogEventsMisfitCauseAndFlagsCLI(t *testing.T) {
 	out, stderr, code = runCLI("log", "--good", "--group-by-agent")
 	if code != 0 || !strings.Contains(out, "agent: ada (1)") || !strings.Contains(out, "agent: bea (1)") {
 		t.Fatalf("log --good --group-by-agent = %d\nout=%s\nerr=%s", code, out, stderr)
+	}
+}
+
+func TestSearchHumanTopicsAndCiteCLI(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HERDR_PANE_ID", "")
+
+	// File items across classes with --topic at filing.
+	out, stderr, code := runCLI("ask", "--class", "decision", "--owner", "ada", "--kind", "relay",
+		"--option", "pg:Postgres", "--option", "sq:SQLite", "--rec", "pg",
+		"--topic", "database", "--topic", "billing",
+		"Which database for billing?\n\nDetails agentonly.")
+	if code != 0 {
+		t.Fatalf("ask 1 = %d\n%s", code, stderr)
+	}
+	id1 := strings.TrimSpace(out)
+
+	out, stderr, code = runCLI("ask", "--class", "note", "--owner", "bea", "Deploy finished agentonly")
+	if code != 0 {
+		t.Fatalf("ask 2 = %d\n%s", code, stderr)
+	}
+	id2 := strings.TrimSpace(out)
+
+	// Answer id1 via UI and id2 stays open with a human UI message.
+	if _, stderr, code := runCLI("answer", "--via", "ui", id1, "pg"); code != 0 {
+		t.Fatalf("answer 1 = %d\n%s", code, stderr)
+	}
+	if _, stderr, code := runCLI("send", "--id", id1, "--via", "ui", "  Use postgres\nwith WAL backups  "); code != 0 {
+		t.Fatalf("send 1 = %d\n%s", code, stderr)
+	}
+	if _, stderr, code := runCLI("send", "--id", id2, "--via", "ui", "Postgres we should use for analytics"); code != 0 {
+		t.Fatalf("send 2 = %d\n%s", code, stderr)
+	}
+	// Agent CLI answer on another item must not appear in --human search.
+	out, stderr, code = runCLI("ask", "--class", "fact", "--owner", "ada", "Agent cli question")
+	if code != 0 {
+		t.Fatalf("ask 3 = %d\n%s", code, stderr)
+	}
+	id3 := strings.TrimSpace(out)
+	if _, stderr, code := runCLI("answer", id3, "cli-only postgres answer"); code != 0 {
+		t.Fatalf("answer 3 = %d\n%s", code, stderr)
+	}
+
+	// Add a topic later with `decide tag` (even on answered item).
+	if _, stderr, code := runCLI("tag", id1, "infra"); code != 0 {
+		t.Fatalf("tag id1 = %d\n%s", code, stderr)
+	}
+	if _, stderr, code := runCLI("tag", id2, "--json", "analytics"); code != 0 {
+		t.Fatalf("tag id2 = %d\n%s", code, stderr)
+	}
+
+	// Verify topics show up in `decide show`.
+	showOut, stderr, code := runCLI("show", id1)
+	if code != 0 || !strings.Contains(showOut, "topic: database\n") || !strings.Contains(showOut, "topic: infra\n") {
+		t.Fatalf("show id1 = %d\n%s\n%s", code, showOut, stderr)
+	}
+
+	// Agent-written text never matches --human.
+	out, stderr, code = runCLI("log", "search", "--human", "agentonly")
+	if code != 0 || strings.TrimSpace(out) != "" {
+		t.Fatalf("search agentonly = %d\nout=%q\nerr=%s", code, out, stderr)
+	}
+	out, stderr, code = runCLI("log", "search", "--human", "cli-only")
+	if code != 0 || strings.TrimSpace(out) != "" {
+		t.Fatalf("search cli-only = %d\nout=%q\nerr=%s", code, out, stderr)
+	}
+
+	// Quoted phrase matches exact phrase (shell-split phrase and inline-quoted).
+	out, stderr, code = runCLI("log", "search", "--human", "use postgres")
+	if code != 0 {
+		t.Fatalf("search phrase = %d\n%s", code, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], id1+"@") || !strings.Contains(lines[0], "Use postgres with WAL backups") || !strings.Contains(lines[0], "Which database for billing?") {
+		t.Fatalf("search phrase lines = %q", lines)
+	}
+
+	// JSON output + filters (--topic, --owner, --since).
+	out, stderr, code = runCLI("log", "search", "--human", "--topic", "infra", "--owner", "ada", "--since", "1d", "--json", "postgres")
+	if code != 0 {
+		t.Fatalf("search json = %d\n%s", code, stderr)
+	}
+	var hits []decide.HumanSearchHit
+	if err := json.Unmarshal([]byte(out), &hits); err != nil {
+		t.Fatalf("json unmarshal: %v\n%s", err, out)
+	}
+	if len(hits) != 2 || hits[0].ID != id1 || hits[1].ID != id1 || !hits[0].Time.After(hits[1].Time) && !hits[0].Time.Equal(hits[1].Time) {
+		t.Fatalf("hits = %+v, want 2 hits for %s newest first", hits, id1)
+	}
+
+	// Topic added later via `decide tag` makes id2 findable by topic.
+	out, stderr, code = runCLI("log", "search", "--human", "--topic", "analytics")
+	if code != 0 || !strings.Contains(out, id2+"@") {
+		t.Fatalf("search topic analytics = %d\nout=%s\nerr=%s", code, out, stderr)
+	}
+
+	// Future --since filters out past hits.
+	tomorrow := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	out, stderr, code = runCLI("log", "search", "--human", "--since", tomorrow, "--json")
+	if code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("search future since = %d\nout=%s\nerr=%s", code, out, stderr)
+	}
+
+	// Cite from search resolves in `decide show`.
+	cite := strings.SplitN(lines[0], "\t", 2)[0]
+	citeOut, stderr, code := runCLI("show", cite)
+	if code != 0 || !strings.Contains(citeOut, "cite: "+cite) || !strings.Contains(citeOut, "Use postgres\nwith WAL backups") {
+		t.Fatalf("show cite = %d\n%s\n%s", code, citeOut, stderr)
+	}
+	citeJSONOut, stderr, code := runCLI("show", "--json", cite)
+	if code != 0 {
+		t.Fatalf("show --json cite = %d\n%s", code, stderr)
+	}
+	var cited decide.CitedMessage
+	if err := json.Unmarshal([]byte(citeJSONOut), &cited); err != nil || cited.Cite != cite {
+		t.Fatalf("cited json = %+v, err=%v\n%s", cited, err, citeJSONOut)
+	}
+
+	// Cite to non-human (agent) message or non-existent message is an error.
+	item1 := showJSON(t, id1)
+	agentCite := decide.FormatCite(id1, item1.Messages[0].Time)
+	if _, _, code := runCLI("show", agentCite); code == 0 {
+		t.Fatalf("show agent cite %q succeeded, want error", agentCite)
+	}
+	missingCite := decide.FormatCite(id1, item1.Messages[0].Time.Add(48*time.Hour))
+	if _, _, code := runCLI("show", missingCite); code == 0 {
+		t.Fatalf("show missing cite %q succeeded, want error", missingCite)
+	}
+	if _, _, code := runCLI("show", id1+"@not-a-time"); code != 2 {
+		t.Fatalf("show bad cite code = %d, want 2", code)
+	}
+
+	// Validation errors for --topic and `decide tag`.
+	if _, _, code := runCLI("ask", "--class", "fact", "--owner", "ada", "--topic", " ", "Empty topic?"); code != 2 {
+		t.Fatalf("ask empty topic code = %d, want 2", code)
+	}
+	if _, _, code := runCLI("tag", id1, " "); code != 2 {
+		t.Fatalf("tag empty topic code = %d, want 2", code)
+	}
+	if _, _, code := runCLI("tag", "D-999", "auth"); code != 1 {
+		t.Fatalf("tag missing id code = %d, want 1", code)
 	}
 }
