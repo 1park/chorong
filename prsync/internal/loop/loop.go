@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/chorong-sh/chorong/prsync/internal/config"
@@ -18,6 +19,7 @@ import (
 	"github.com/chorong-sh/chorong/prsync/internal/policy"
 	"github.com/chorong-sh/chorong/prsync/internal/runlog"
 	"github.com/chorong-sh/chorong/prsync/internal/scan"
+	executor "github.com/jaeyeom/go-cmdexec"
 )
 
 // Default timing bounds for loop heartbeat maintenance and stale detection.
@@ -73,8 +75,35 @@ type RoundResult struct {
 	BlockedLeaseHolder *dispatch.BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // outbound contract
 	NeedsJudgment      []JudgmentItem               `json:"needs_judgment"`                 //nolint:tagliatelle // outbound contract
 	NeedsJudgmentCount int                          `json:"needs_judgment_count"`           //nolint:tagliatelle // outbound contract
+	Dispatches         map[string]map[string]int    `json:"dispatches"`
+	Skips              map[string]int               `json:"skips"`
+	Errors             []string                     `json:"errors"`
+	NextPause          string                       `json:"next_pause"`                  //nolint:tagliatelle // outbound contract
+	NextPauseKind      string                       `json:"next_pause_kind,omitempty"`   //nolint:tagliatelle // outbound contract
+	NextPauseReason    string                       `json:"next_pause_reason,omitempty"` //nolint:tagliatelle // outbound contract
+	NextPauseUntil     *time.Time                   `json:"next_pause_until,omitempty"`  //nolint:tagliatelle // outbound contract
 	Err                string                       `json:"error,omitempty"`
 	FatalErr           error                        `json:"-"`
+}
+
+// DispatchCount returns the total number of dispatches across all kinds and outcomes.
+func (r RoundResult) DispatchCount() int {
+	total := 0
+	for _, byOutcome := range r.Dispatches {
+		for _, n := range byOutcome {
+			total += n
+		}
+	}
+	return total
+}
+
+// SkipCount returns the total number of skipped items across all reasons.
+func (r RoundResult) SkipCount() int {
+	total := 0
+	for _, n := range r.Skips {
+		total += n
+	}
+	return total
 }
 
 // RoundRunner executes a single scan+dispatch round. Implementations may wrap
@@ -98,6 +127,7 @@ type Options struct {
 	HeartbeatInterval time.Duration
 	Clock             Clock
 	Sleeper           Sleeper
+	Exec              executor.Executor
 	WakeCh            <-chan struct{}
 	WakeWaiter        WakeWaiter
 	Stdout            io.Writer
@@ -113,6 +143,10 @@ func Run(ctx context.Context, cfg config.Config, runner RoundRunner, opts Option
 		return errors.New("loop: nil round runner")
 	}
 	opts = defaultLoopOptions(opts)
+	roundLogTmpl, err := parseRoundLogTemplate(cfg)
+	if err != nil {
+		return err
+	}
 
 	stateDir := filepath.Dir(cfg.StateFile)
 	lock, err := AcquireLock(LockPath(stateDir, cfg.SourcePath))
@@ -151,7 +185,7 @@ func Run(ctx context.Context, cfg config.Config, runner RoundRunner, opts Option
 			log.Info("loop_stop", "reason", "signal_before_round", "round", round-1)
 			return nil
 		}
-		done, err := executeRound(ctx, cfg, runner, hb, round, opts)
+		done, err := executeRound(ctx, cfg, runner, hb, round, opts, roundLogTmpl)
 		if err != nil || done {
 			return err
 		}
@@ -172,7 +206,7 @@ func defaultLoopOptions(opts Options) Options {
 	return opts
 }
 
-func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb *heartbeatState, round int, opts Options) (bool, error) {
+func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb *heartbeatState, round int, opts Options, roundLogTmpl *template.Template) (bool, error) {
 	log := runlog.FromContext(ctx)
 	roundStart := opts.Clock.Now().UTC()
 	if err := hb.update(func(h *Heartbeat) {
@@ -215,14 +249,20 @@ func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb
 		return false, err
 	}
 
+	plan := planNextPause(ctx, cfg, round, res, opts, roundEnd)
+	populateRoundSummary(&res, plan)
+
 	if err := emitRoundResult(opts, &res); err != nil {
 		return false, err
 	}
-	logArgs := []any{"round", round, "scanned", res.Scanned, "results", len(res.Dispatch.Results), "needs_judgment", res.NeedsJudgmentCount, "gated", res.Gated, "gate_reason", res.GateReason, "error", res.Err}
+	logArgs := []any{"round", round, "scanned", res.Scanned, "results", len(res.Dispatch.Results), "dispatches", res.DispatchCount(), "skips", res.SkipCount(), "errors", len(res.Errors), "needs_judgment", res.NeedsJudgmentCount, "next_pause", res.NextPause, "gated", res.Gated, "gate_reason", res.GateReason, "error", res.Err}
 	if res.BlockedLeaseHolder != nil {
 		logArgs = append(logArgs, "blocked_lease_holder", res.BlockedLeaseHolder.Handle, "blocked_for", res.BlockedLeaseHolder.BlockedFor)
 	}
 	log.Info("loop_round_end", logArgs...)
+
+	runRoundHook(ctx, cfg, res, opts)
+	writeRoundLog(ctx, cfg.LoopRoundLog, roundLogTmpl, res, opts)
 
 	if res.FatalErr != nil {
 		return false, res.FatalErr
@@ -235,53 +275,40 @@ func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb
 		log.Info("loop_stop", "reason", "max_rounds", "round", round)
 		return true, nil
 	}
-	return pauseAfterRound(ctx, cfg, hb, round, res, opts)
+	return executePausePlan(ctx, hb, round, res, cfg, plan, opts)
 }
 
-func pauseAfterRound(ctx context.Context, cfg config.Config, hb *heartbeatState, round int, res RoundResult, opts Options) (bool, error) {
-	if res.RateLimited {
-		sleepAt := opts.Clock.Now().UTC()
-		d := rateLimitPauseDuration(res.RateLimitReset, sleepAt, cfg.LoopRateLimitPause, opts.Pause)
-		if d <= 0 {
-			return false, nil
-		}
-		reason := rateLimitPauseReason(res.RateLimitReset)
-		return runNamedPause(ctx, hb, round, PauseKindRateLimit, reason, d, sleepAt, opts)
-	}
-	if res.Gated {
-		d := res.GatePause
-		if d == 0 && !res.GateChecked {
-			d = cfg.LoopGatePause
-		}
-		if d <= 0 {
-			return false, nil
-		}
-		sleepAt := opts.Clock.Now().UTC()
-		return runNamedPause(ctx, hb, round, PauseKindGate, res.GateReason, d, sleepAt, opts)
-	}
-	if !roundDispatched(res) && cfg.LoopQuietPause > 0 {
-		d := max(cfg.LoopQuietPause, opts.Pause)
-		sleepAt := opts.Clock.Now().UTC()
-		return runNamedPause(ctx, hb, round, PauseKindQuiet, "quiet (no dispatches)", d, sleepAt, opts)
-	}
-	if opts.Pause <= 0 {
+func executePausePlan(ctx context.Context, hb *heartbeatState, round int, res RoundResult, cfg config.Config, plan pausePlan, opts Options) (bool, error) {
+	if plan.duration <= 0 {
 		return false, nil
 	}
 	sleepAt := opts.Clock.Now().UTC()
-	if err := hb.update(func(h *Heartbeat) {
-		h.State = "sleeping"
-		h.PauseKind = ""
-		h.PauseReason = ""
-		h.PausedUntil = time.Time{}
-		h.UpdatedAt = sleepAt
-	}); err != nil {
-		return false, err
+	d := plan.duration
+	if plan.kind == PauseKindRateLimit && !res.RateLimitReset.IsZero() {
+		d = rateLimitPauseDuration(res.RateLimitReset, sleepAt, cfg.LoopRateLimitPause, opts.Pause)
+		if d <= 0 {
+			return false, nil
+		}
 	}
-	if _, canceled := waitForPause(ctx, opts.Sleeper, opts.Pause, opts.WakeCh, opts.WakeWaiter, sleepAt); canceled {
-		runlog.FromContext(ctx).Info("loop_stop", "reason", "signal_during_pause", "round", round)
-		return true, nil
+	switch plan.kind {
+	case PauseKindRateLimit, PauseKindGate, PauseKindQuiet:
+		return runNamedPause(ctx, hb, round, plan.kind, plan.reason, d, sleepAt, opts)
+	default:
+		if err := hb.update(func(h *Heartbeat) {
+			h.State = "sleeping"
+			h.PauseKind = ""
+			h.PauseReason = ""
+			h.PausedUntil = time.Time{}
+			h.UpdatedAt = sleepAt
+		}); err != nil {
+			return false, err
+		}
+		if _, canceled := waitForPause(ctx, opts.Sleeper, d, opts.WakeCh, opts.WakeWaiter, sleepAt); canceled {
+			runlog.FromContext(ctx).Info("loop_stop", "reason", "signal_during_pause", "round", round)
+			return true, nil
+		}
+		return false, nil
 	}
-	return false, nil
 }
 
 func runNamedPause(ctx context.Context, hb *heartbeatState, round int, kind, reason string, d time.Duration, sleepAt time.Time, opts Options) (bool, error) {

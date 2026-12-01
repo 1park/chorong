@@ -12,6 +12,7 @@ go_library(
         "judgment.go",
         "lock.go",
         "loop.go",
+        "round_output.go",
     ],
     importpath = "github.com/chorong-sh/chorong/prsync/internal/loop",
     visibility = ["//prsync:__subpackages__"],
@@ -36,6 +37,7 @@ go_test(
         "judgment_test.go",
         "loop_test.go",
         "pause_test.go",
+        "round_output_test.go",
     ],
     embed = [":go_default_library"],
     deps = [

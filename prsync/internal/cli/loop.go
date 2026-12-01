@@ -97,6 +97,7 @@ func newLoopCmd(stdout io.Writer, exec executor.Executor) *cobra.Command {
 			err = loop.Run(ctx, cfg, runner, loop.Options{
 				MaxRounds:  maxRounds,
 				Pause:      pause,
+				Exec:       exec,
 				WakeCh:     wakeCh,
 				WakeWaiter: wakeWaiter,
 				Stdout:     stdout,

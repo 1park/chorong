@@ -420,6 +420,14 @@
 #   (`agentbus log --follow`) to wake early on an incoming message; SIGUSR1
 #   always wakes early too, with the pause timer as fallback.
 # - agentbus_bin: agentbus executable (default agentbus).
+# - loop_round_hook: optional argv command executed directly (never via
+#   sh -c) after each loop round with the RoundResult JSON on stdin.
+#   Failing hooks (non-zero exit, missing binary, timeout) are logged and
+#   never fatal.
+# - loop_round_hook_timeout: execution bound for loop_round_hook (default 30s).
+# - loop_round_log: optional file path to append one formatted line per round.
+# - loop_round_format: Go text/template over RoundResult fields used for
+#   loop_round_log (defaults to a single-line summary).
 # loop_pre_round_cmd=
 # loop_pre_round_timeout=30s
 # loop_gate_pause=5m
@@ -427,4 +435,8 @@
 # loop_quiet_pause=5m
 # loop_ratelimit_pause=5m
 # loop_wake_agentbus_name=
+# loop_round_hook=
+# loop_round_hook_timeout=30s
+# loop_round_log=
+# loop_round_format='{{.EndedAt.UTC.Format "2006-01-02T15:04:05Z"}} round={{.Round}} scanned={{.Scanned}} dispatches={{.DispatchCount}} skips={{.SkipCount}} errors={{len .Errors}} needs_judgment={{.NeedsJudgmentCount}} next_pause={{.NextPause}}'
 # agentbus_bin=agentbus

@@ -33,6 +33,18 @@ func TestLoopDefaults(t *testing.T) {
 	if cfg.LoopWakeAgentbusName != "" {
 		t.Fatalf("LoopWakeAgentbusName = %q, want empty", cfg.LoopWakeAgentbusName)
 	}
+	if len(cfg.LoopRoundHook) != 0 {
+		t.Fatalf("LoopRoundHook = %v, want empty", cfg.LoopRoundHook)
+	}
+	if cfg.LoopRoundHookTimeout != 30*time.Second {
+		t.Fatalf("LoopRoundHookTimeout = %s, want 30s", cfg.LoopRoundHookTimeout)
+	}
+	if cfg.LoopRoundLog != "" {
+		t.Fatalf("LoopRoundLog = %q, want empty", cfg.LoopRoundLog)
+	}
+	if cfg.LoopRoundFormat != DefaultLoopRoundFormat {
+		t.Fatalf("LoopRoundFormat = %q, want %q", cfg.LoopRoundFormat, DefaultLoopRoundFormat)
+	}
 	if cfg.AgentbusBin != "agentbus" {
 		t.Fatalf("AgentbusBin = %q, want agentbus", cfg.AgentbusBin)
 	}
@@ -120,6 +132,12 @@ func TestLoadLoopGateRejectsBadValues(t *testing.T) {
 		{"loop_quiet_pause=-1m\n", "loop_quiet_pause"},
 		{"loop_ratelimit_pause=soon\n", "loop_ratelimit_pause"},
 		{"loop_ratelimit_pause=-1m\n", "loop_ratelimit_pause"},
+		{"loop_round_hook=/bin/hook \"unclosed\n", "loop_round_hook"},
+		{"loop_round_hook=/bin/hook 'unclosed\n", "loop_round_hook"},
+		{"loop_round_hook_timeout=soon\n", "loop_round_hook_timeout"},
+		{"loop_round_hook_timeout=0s\n", "loop_round_hook_timeout"},
+		{"loop_round_hook_timeout=-5s\n", "loop_round_hook_timeout"},
+		{"loop_round_format={{.Round\n", "loop_round_format"},
 		{"agentbus_bin=\n", "agentbus_bin"},
 	} {
 		path := filepath.Join(t.TempDir(), "prsync.config")
@@ -128,5 +146,40 @@ func TestLoadLoopGateRejectsBadValues(t *testing.T) {
 		if _, err := Load(path); !errors.As(err, &keyErr) || keyErr.Key != tc.key {
 			t.Errorf("Load(%q) error = %v, want %s key error", tc.body, err, tc.key)
 		}
+	}
+}
+
+func TestLoadLoopRoundKeys(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	path := filepath.Join(t.TempDir(), "prsync.config")
+	mustWrite(t, path,
+		`loop_round_hook="~/bin/round-hook --channel ops 'round done'"`+"\n"+
+			"loop_round_hook_timeout=15s\n"+
+			"loop_round_log=~/logs/prsync-rounds.log\n"+
+			`loop_round_format="round={{.Round}} next={{.NextPause}}"`+"\n",
+	)
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantHook := []string{
+		filepath.Join(home, "bin/round-hook"),
+		"--channel",
+		"ops",
+		"round done",
+	}
+	if !slices.Equal(got.LoopRoundHook, wantHook) {
+		t.Fatalf("LoopRoundHook = %q, want %q", got.LoopRoundHook, wantHook)
+	}
+	if got.LoopRoundHookTimeout != 15*time.Second {
+		t.Fatalf("LoopRoundHookTimeout = %s, want 15s", got.LoopRoundHookTimeout)
+	}
+	if wantLog := filepath.Join(home, "logs/prsync-rounds.log"); got.LoopRoundLog != wantLog {
+		t.Fatalf("LoopRoundLog = %q, want %q", got.LoopRoundLog, wantLog)
+	}
+	if got.LoopRoundFormat != "round={{.Round}} next={{.NextPause}}" {
+		t.Fatalf("LoopRoundFormat = %q", got.LoopRoundFormat)
 	}
 }

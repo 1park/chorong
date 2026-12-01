@@ -404,6 +404,17 @@ type Config struct {
 	// LoopWakeAgentbusName subscribes to incoming agentbus messages on this
 	// name to wake a paused loop early.
 	LoopWakeAgentbusName string
+	// LoopRoundHook is an optional argv command executed directly after each
+	// loop round with the round result JSON on stdin.
+	LoopRoundHook []string
+	// LoopRoundHookTimeout bounds LoopRoundHook execution.
+	LoopRoundHookTimeout time.Duration
+	// LoopRoundLog is an optional file path where one formatted line per loop
+	// round is appended.
+	LoopRoundLog string
+	// LoopRoundFormat is a Go text/template string used to format each line
+	// appended to LoopRoundLog.
+	LoopRoundFormat string
 	// AgentbusBin is the agentbus executable path/name.
 	AgentbusBin string
 
@@ -498,6 +509,8 @@ func Defaults() Config {
 		LoopGatePauseMax:          defaultLoopGatePauseMax,
 		LoopQuietPause:            defaultLoopQuietPause,
 		LoopRateLimitPause:        defaultLoopRateLimitPause,
+		LoopRoundHookTimeout:      defaultLoopRoundHookTimeout,
+		LoopRoundFormat:           DefaultLoopRoundFormat,
 		AgentbusBin:               "agentbus",
 	}
 }
@@ -534,6 +547,10 @@ func Load(explicitPath string) (Config, error) {
 	if len(cfg.LoopPreRoundCmd) > 0 {
 		cfg.LoopPreRoundCmd[0] = expandTilde(cfg.LoopPreRoundCmd[0])
 	}
+	if len(cfg.LoopRoundHook) > 0 {
+		cfg.LoopRoundHook[0] = expandTilde(cfg.LoopRoundHook[0])
+	}
+	cfg.LoopRoundLog = expandTilde(cfg.LoopRoundLog)
 	expandPolicyPaths(&cfg.Policy)
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err

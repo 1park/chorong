@@ -1266,3 +1266,63 @@ func TestCLILoopDispatchCatchupWhenDispatchesAndDedupes(t *testing.T) {
 		t.Fatalf("ledger entries = %+v, want 1 merge entry", entries)
 	}
 }
+
+func TestCLILoopRoundHookAndRoundLog(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ghBin, herdrBin := fixtureBins(t)
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "state.json")
+	hookOut := filepath.Join(t.TempDir(), "hook.jsonl")
+	roundLog := filepath.Join(t.TempDir(), "rounds.log")
+	hookScript := filepath.Join(t.TempDir(), "round-hook.sh")
+	writeExec(t, hookScript, fmt.Sprintf("#!/bin/sh\ncat >> %q\n", hookOut))
+
+	cfgPath := writeLiveConfig(t, ghBin, herdrBin, statePath,
+		"loop_quiet_pause=2m",
+		"loop_round_hook="+hookScript,
+		"loop_round_log="+roundLog,
+		`loop_round_format="round={{.Round}} scanned={{.Scanned}} disp={{.DispatchCount}} skips={{.SkipCount}} errors={{len .Errors}} next_pause={{.NextPause}}"`,
+	)
+
+	var stdout, stderr bytes.Buffer
+	code := Execute(context.Background(), []string{
+		"loop", "--config", cfgPath, "--max-rounds", "2", "--dry-run",
+	}, &stdout, &stderr, executor.NewBasicExecutor())
+	if code != ExitOK {
+		t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+
+	hookRaw, err := os.ReadFile(hookOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookLines := strings.Split(strings.TrimSpace(string(hookRaw)), "\n")
+	if len(hookLines) != 2 {
+		t.Fatalf("hook lines = %d, want 2:\n%s", len(hookLines), string(hookRaw))
+	}
+	var r1, r2 loop.RoundResult
+	if err := json.Unmarshal([]byte(hookLines[0]), &r1); err != nil {
+		t.Fatalf("decode hook round 1: %v", err)
+	}
+	if err := json.Unmarshal([]byte(hookLines[1]), &r2); err != nil {
+		t.Fatalf("decode hook round 2: %v", err)
+	}
+	if r1.Round != 1 || r1.DispatchCount() == 0 || r1.NextPause != "0s" {
+		t.Fatalf("hook round 1 = %+v", r1)
+	}
+	if r2.Round != 2 || r2.NextPause != "0s" {
+		t.Fatalf("hook round 2 = %+v", r2)
+	}
+
+	logRaw, err := os.ReadFile(roundLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logLines := strings.Split(strings.TrimSpace(string(logRaw)), "\n")
+	if len(logLines) != 2 {
+		t.Fatalf("round log lines = %d, want 2:\n%s", len(logLines), string(logRaw))
+	}
+	if !strings.HasPrefix(logLines[0], "round=1 ") || !strings.HasPrefix(logLines[1], "round=2 ") {
+		t.Fatalf("round log lines = %q", logLines)
+	}
+}

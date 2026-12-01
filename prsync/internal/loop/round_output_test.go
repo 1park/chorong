@@ -1,0 +1,355 @@
+package loop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chorong-sh/chorong/prsync/internal/config"
+	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
+	"github.com/chorong-sh/chorong/prsync/internal/policy"
+	"github.com/chorong-sh/chorong/prsync/internal/runlog"
+	executor "github.com/jaeyeom/go-cmdexec"
+)
+
+func TestLoopRoundHookReceivesJSONWithSummaryFields(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	hookOut := filepath.Join(dir, "hook.jsonl")
+	argsOut := filepath.Join(dir, "hook.args")
+	pwned := filepath.Join(dir, "pwned")
+	hookScript := writeExecScript(t, dir, "hook.sh", "printf '%s\\n' \"$@\" > "+argsOut+"\ncat >> "+hookOut+"\n")
+
+	cfg := testCfg(t, "hook-json.config")
+	cfg.LoopQuietPause = 0
+	cfg.LoopRoundHook = []string{hookScript, "safe; touch " + pwned}
+
+	clk := &fakeClock{now: time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)}
+	slp := &fakeSleeper{clock: clk}
+
+	runner := RoundFunc(func(_ context.Context, _ config.Config, round int) RoundResult {
+		clk.Advance(2 * time.Second)
+		if round == 1 {
+			return RoundResult{
+				Scanned: 4,
+				Dispatch: dispatch.Document{
+					DryRun: true,
+					Results: []dispatch.Item{
+						{Repo: "acme/widgets", Number: 1, Action: dispatch.ActionDispatched, Kind: dispatch.KindComment},
+						{Repo: "acme/widgets", Number: 2, Action: dispatch.ActionWouldDispatch, Kind: dispatch.KindMerge},
+						{Repo: "acme/widgets", Number: 3, Action: dispatch.ActionSkippedDeduped, Kind: dispatch.KindComment},
+						{Repo: "acme/widgets", Number: 4, Action: dispatch.ActionSkippedNoTab, Kind: dispatch.KindComment},
+					},
+				},
+				CIFixInbox: []dispatch.Item{
+					{Repo: "acme/widgets", Number: 5, Action: dispatch.ActionDispatched, Kind: dispatch.KindCIFix},
+					{Action: dispatch.ActionBadRequest, Kind: dispatch.KindCIFix, InboxFile: "bad.json", Detail: "missing hint"},
+				},
+				BotRereview: []policy.Decision{
+					{PR: "acme/widgets#6", Kind: policy.KindBotRereview, Decision: policy.DecisionDispatch, Outcome: "posted"},
+					{PR: "acme/widgets#7", Kind: policy.KindBotRereview, Decision: policy.DecisionSkip, Reason: "bot_has_not_reviewed"},
+				},
+			}
+		}
+		return RoundResult{
+			Scanned: 1,
+			Dispatch: dispatch.Document{
+				Results: []dispatch.Item{
+					{Repo: "acme/widgets", Number: 1, Action: dispatch.ActionFailed, Kind: dispatch.KindComment, Detail: "pane busy"},
+				},
+			},
+			Err: "dispatch failed: pane busy",
+		}
+	})
+
+	if err := Run(context.Background(), cfg, runner, Options{
+		MaxRounds:         2,
+		Pause:             45 * time.Second,
+		HeartbeatInterval: time.Hour,
+		Clock:             clk,
+		Sleeper:           slp,
+		Exec:              executor.NewBasicExecutor(),
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if _, err := os.Stat(pwned); err == nil {
+		t.Fatal("shell metacharacter executed; hook ran through shell")
+	}
+	argsRaw, err := os.ReadFile(argsOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(argsRaw)) != "safe; touch "+pwned {
+		t.Fatalf("hook argv = %q", string(argsRaw))
+	}
+
+	raw, err := os.ReadFile(hookOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("hook lines = %d, want 2:\n%s", len(lines), string(raw))
+	}
+
+	var r1 map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &r1); err != nil {
+		t.Fatalf("round 1 invalid JSON: %v\n%s", err, lines[0])
+	}
+	for _, key := range []string{"round", "started_at", "ended_at", "scanned", "dispatches", "skips", "errors", "next_pause"} {
+		if _, ok := r1[key]; !ok {
+			t.Fatalf("round 1 JSON missing %q: %s", key, lines[0])
+		}
+	}
+
+	var rr1, rr2 RoundResult
+	if err := json.Unmarshal([]byte(lines[0]), &rr1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &rr2); err != nil {
+		t.Fatal(err)
+	}
+
+	if rr1.Round != 1 || rr1.Scanned != 4 || !rr1.EndedAt.After(rr1.StartedAt) {
+		t.Fatalf("round 1 header = %+v", rr1)
+	}
+	if rr1.Dispatches[dispatch.KindComment][dispatch.ActionDispatched] != 1 ||
+		rr1.Dispatches[dispatch.KindMerge][dispatch.ActionWouldDispatch] != 1 ||
+		rr1.Dispatches[dispatch.KindCIFix][dispatch.ActionDispatched] != 1 ||
+		rr1.Dispatches[policy.KindBotRereview]["posted"] != 1 {
+		t.Fatalf("round 1 dispatches = %+v", rr1.Dispatches)
+	}
+	if rr1.Skips[dispatch.ActionSkippedDeduped] != 1 ||
+		rr1.Skips[dispatch.ActionSkippedNoTab] != 1 ||
+		rr1.Skips[dispatch.ActionBadRequest] != 1 ||
+		rr1.Skips["bot_has_not_reviewed"] != 1 {
+		t.Fatalf("round 1 skips = %+v", rr1.Skips)
+	}
+	if len(rr1.Errors) != 1 || rr1.Errors[0] != "bad.json (bad_request): missing hint" {
+		t.Fatalf("round 1 errors = %+v", rr1.Errors)
+	}
+	if rr1.NextPause != "45s" || rr1.NextPauseKind != pauseKindSleep || rr1.NextPauseUntil == nil {
+		t.Fatalf("round 1 next_pause = %q kind=%q until=%v", rr1.NextPause, rr1.NextPauseKind, rr1.NextPauseUntil)
+	}
+
+	if rr2.Round != 2 || rr2.Dispatches[dispatch.KindComment][dispatch.ActionFailed] != 1 {
+		t.Fatalf("round 2 dispatches = %+v", rr2.Dispatches)
+	}
+	if len(rr2.Errors) != 1 || rr2.Errors[0] != "dispatch failed: pane busy" {
+		t.Fatalf("round 2 errors = %+v", rr2.Errors)
+	}
+	if rr2.NextPause != "0s" || rr2.NextPauseKind != "" || rr2.NextPauseUntil != nil {
+		t.Fatalf("round 2 next_pause = %q kind=%q until=%v, want 0s", rr2.NextPause, rr2.NextPauseKind, rr2.NextPauseUntil)
+	}
+}
+
+func TestLoopRoundHookReportsQuietGateAndRateLimitNextPause(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	hookOut := filepath.Join(dir, "pauses.jsonl")
+	hookScript := writeExecScript(t, dir, "hook.sh", "cat >> "+hookOut+"\n")
+
+	cfg := testCfg(t, "hook-pauses.config")
+	cfg.LoopQuietPause = 5 * time.Minute
+	cfg.LoopGatePause = 7 * time.Minute
+	cfg.LoopRateLimitPause = 9 * time.Minute
+	cfg.LoopRoundHook = []string{hookScript}
+
+	start := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	clk := &fakeClock{now: start}
+	slp := &fakeSleeper{clock: clk}
+
+	runner := RoundFunc(func(_ context.Context, _ config.Config, round int) RoundResult {
+		switch round {
+		case 1:
+			return RoundResult{Scanned: 1} // quiet
+		case 2:
+			return RoundResult{Scanned: 1, GateChecked: true, Gated: true, GateReason: "quota low", GatePause: 12 * time.Minute}
+		case 3:
+			return RoundResult{Scanned: 0, RateLimited: true, RateLimitReset: clk.Now().Add(15 * time.Minute), Err: "rate limited"}
+		default:
+			return RoundResult{Scanned: 1}
+		}
+	})
+
+	if err := Run(context.Background(), cfg, runner, Options{
+		MaxRounds:         4,
+		HeartbeatInterval: time.Hour,
+		Clock:             clk,
+		Sleeper:           slp,
+		Exec:              executor.NewBasicExecutor(),
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	raw, err := os.ReadFile(hookOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("lines = %d, want 4", len(lines))
+	}
+	want := []struct {
+		pause string
+		kind  string
+	}{
+		{"5m0s", PauseKindQuiet},
+		{"12m0s", PauseKindGate},
+		{"15m0s", PauseKindRateLimit},
+		{"0s", ""},
+	}
+	for i, tc := range want {
+		var r RoundResult
+		if err := json.Unmarshal([]byte(lines[i]), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.NextPause != tc.pause || r.NextPauseKind != tc.kind {
+			t.Fatalf("round %d next_pause=%q kind=%q, want %q / %q", i+1, r.NextPause, r.NextPauseKind, tc.pause, tc.kind)
+		}
+	}
+}
+
+func TestLoopRoundHookFailuresAreLoggedNeverFatal(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		setup   func(t *testing.T, cfg *config.Config)
+		wantLog string
+	}{
+		{
+			name: "non-zero exit",
+			setup: func(t *testing.T, cfg *config.Config) {
+				t.Helper()
+				script := writeExecScript(t, t.TempDir(), "fail.sh", "echo hook exploded >&2\nexit 3\n")
+				cfg.LoopRoundHook = []string{script}
+			},
+			wantLog: "hook exploded",
+		},
+		{
+			name: "not found",
+			setup: func(t *testing.T, cfg *config.Config) {
+				t.Helper()
+				cfg.LoopRoundHook = []string{filepath.Join(t.TempDir(), "missing-hook")}
+			},
+			wantLog: "loop_round_hook_error",
+		},
+		{
+			name: "timeout",
+			setup: func(t *testing.T, cfg *config.Config) {
+				t.Helper()
+				script := writeExecScript(t, t.TempDir(), "slow.sh", "sleep 2\nexit 0\n")
+				cfg.LoopRoundHook = []string{script}
+				cfg.LoopRoundHookTimeout = 50 * time.Millisecond
+			},
+			wantLog: "timed out",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testCfg(t, "hook-fail.config")
+			cfg.LoopQuietPause = 0
+			tc.setup(t, &cfg)
+
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			ctx := runlog.WithLogger(context.Background(), logger)
+			var stderr bytes.Buffer
+			rounds := 0
+			runner := RoundFunc(func(_ context.Context, _ config.Config, _ int) RoundResult {
+				rounds++
+				return RoundResult{Scanned: 1}
+			})
+
+			err := Run(ctx, cfg, runner, Options{
+				MaxRounds:         2,
+				HeartbeatInterval: time.Hour,
+				Stderr:            &stderr,
+				Exec:              executor.NewBasicExecutor(),
+			})
+			if err != nil {
+				t.Fatalf("Run() error = %v, want nil (hook failures must not be fatal)", err)
+			}
+			if rounds != 2 {
+				t.Fatalf("rounds = %d, want 2", rounds)
+			}
+			if !strings.Contains(logBuf.String(), `"level":"WARN"`) || !strings.Contains(logBuf.String(), "loop_round_hook_error") || !strings.Contains(logBuf.String(), tc.wantLog) {
+				t.Fatalf("warn log = %q, want loop_round_hook_error containing %q", logBuf.String(), tc.wantLog)
+			}
+			if !strings.Contains(stderr.String(), "hook") {
+				t.Fatalf("stderr = %q, expected hook warning", stderr.String())
+			}
+		})
+	}
+}
+
+func TestLoopRoundLogWritesOneFormattedLinePerRound(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "nested", "rounds.log")
+	cfg := testCfg(t, "round-log.config")
+	cfg.LoopQuietPause = 5 * time.Minute
+	cfg.LoopRoundLog = logPath
+	cfg.LoopRoundFormat = "r={{.Round}} start={{.StartedAt.UTC.Format \"15:04:05\"}} end={{.EndedAt.UTC.Format \"15:04:05\"}} scanned={{.Scanned}} disp={{.DispatchCount}} skips={{.SkipCount}} errs={{len .Errors}} err0={{if .Errors}}{{index .Errors 0}}{{else}}none{{end}} pause={{.NextPause}}"
+
+	clk := &fakeClock{now: time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)}
+	slp := &fakeSleeper{clock: clk}
+
+	runner := RoundFunc(func(_ context.Context, _ config.Config, round int) RoundResult {
+		clk.Advance(time.Second)
+		if round == 1 {
+			return RoundResult{
+				Scanned: 2,
+				Dispatch: dispatch.Document{
+					Results: []dispatch.Item{
+						{Repo: "acme/widgets", Number: 1, Action: dispatch.ActionDispatched, Kind: dispatch.KindComment},
+						{Repo: "acme/widgets", Number: 2, Action: dispatch.ActionSkippedDeduped, Kind: dispatch.KindComment},
+					},
+				},
+			}
+		}
+		return RoundResult{
+			Scanned: 0,
+			Err:     "line1\nline2",
+		}
+	})
+
+	if err := Run(context.Background(), cfg, runner, Options{
+		MaxRounds:         2,
+		HeartbeatInterval: time.Hour,
+		Clock:             clk,
+		Sleeper:           slp,
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("round log lines = %d, want 2:\n%s", len(lines), string(raw))
+	}
+	want1 := "r=1 start=09:00:00 end=09:00:01 scanned=2 disp=1 skips=1 errs=0 err0=none pause=0s"
+	want2 := "r=2 start=09:00:01 end=09:00:02 scanned=0 disp=0 skips=0 errs=1 err0=line1 line2 pause=0s"
+	if lines[0] != want1 {
+		t.Fatalf("line 1 = %q, want %q", lines[0], want1)
+	}
+	if lines[1] != want2 {
+		t.Fatalf("line 2 = %q, want %q", lines[1], want2)
+	}
+}

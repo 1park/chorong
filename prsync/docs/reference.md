@@ -217,6 +217,10 @@ Environment variables are not expanded.
 | `loop_quiet_pause`              | `5m`                                                                                                                                                                                                                                         | Go duration to pause after a `loop` round that dispatched nothing (`0` disables).                                                                               |
 | `loop_ratelimit_pause`          | `5m`                                                                                                                                                                                                                                         | Minimum pause floor after a GitHub rate limit in `loop` mode; pauses until the reset time when known, or this floor when sooner or unknown.                     |
 | `loop_wake_agentbus_name`       | empty                                                                                                                                                                                                                                        | Optional agentbus name watched via `agentbus log --follow` while paused to wake `loop` early on an incoming message.                                            |
+| `loop_round_hook`               | empty                                                                                                                                                                                                                                        | Optional direct-argv command (never `sh -c`) run after each `loop` round with `RoundResult` JSON on stdin. Failures (non-zero, missing binary, timeout) are logged at `WARN` and never fatal. |
+| `loop_round_hook_timeout`       | `30s`                                                                                                                                                                                                                                        | Go duration bounding `loop_round_hook` execution.                                                                                                               |
+| `loop_round_log`                | empty                                                                                                                                                                                                                                        | Optional file path where `loop` appends one formatted line per completed round.                                                                                 |
+| `loop_round_format`             | built-in summary                                                                                                                                                                                                                             | Go `text/template` over `RoundResult` fields used to format each line appended to `loop_round_log`.                                                             |
 
 Default prompt text (checkout `{head}`, mechanical vs judgment-call
 triage, reply on every thread and resolve unless that reply asks the
@@ -696,14 +700,18 @@ prsync loop --ensure --config ./prsync.config
 Each completed round writes one JSON line (`RoundResult`) to stdout:
 
 ```json
-{"round":1,"started_at":"2026-01-01T09:00:00Z","ended_at":"2026-01-01T09:00:02Z","scanned":2,"dispatch":{"generated_at":"2026-01-01T09:00:02Z","dry_run":false,"results":[...]},"needs_judgment":[],"needs_judgment_count":0}
+{"round":1,"started_at":"2026-01-01T09:00:00Z","ended_at":"2026-01-01T09:00:02Z","scanned":2,"dispatch":{"generated_at":"2026-01-01T09:00:02Z","dry_run":false,"results":[...]},"needs_judgment":[],"needs_judgment_count":0,"dispatches":{"comment":{"dispatched":1}},"skips":{"skipped_deduped":1},"errors":[],"next_pause":"0s"}
 ```
 
-Each `RoundResult` always includes `needs_judgment` (a sorted list of
-`{repo, pr, head_sha, reason, minutes?, detail?}`) and
+Each `RoundResult` always includes `round`, `started_at`, `ended_at`,
+`scanned`, `dispatches` (counts grouped by kind and outcome), `skips`
+(counts grouped by skip reason), `errors`, `next_pause` (plus
+`next_pause_kind`, `next_pause_reason`, and `next_pause_until` when a
+pause is scheduled), `needs_judgment` (a sorted list of
+`{repo, pr, head_sha, reason, minutes?, detail?}`), and
 `needs_judgment_count` so downstream schedulers, hooks, and round-log
-format templates can wake a judging agent only when rules could not
-decide:
+format templates can inspect round outcomes or wake a judging agent only
+when rules could not decide:
 
 - `ci_failing_unclassified` — open PR with `ci_state=failing` at `head_sha` and neither a pending/handled `ci_fix_inbox` file nor a `ci-fix` dispatch ledger entry for that head.
 - `no_tab` — open in-scope PR with no matched herdr tab (unless `tab_unknown` is set or a tab was opened during the round).

@@ -212,6 +212,10 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `loop_quiet_pause`         | `5m`            | Pause after a `loop` round that dispatched nothing (`0` disables). |
 | `loop_ratelimit_pause`     | `5m`            | Minimum pause floor after a GitHub rate limit (pauses until reset when known). |
 | `loop_wake_agentbus_name`  | empty           | Optional agentbus name monitored while paused to wake `loop` early. |
+| `loop_round_hook`          | empty           | Optional argv command run after each `loop` round with `RoundResult` JSON on stdin (failures logged, never fatal). |
+| `loop_round_hook_timeout`  | `30s`           | Timeout for `loop_round_hook`.                                     |
+| `loop_round_log`           | empty           | Optional file path where `loop` appends one formatted line per round. |
+| `loop_round_format`        | built-in        | Go `text/template` over `RoundResult` fields for `loop_round_log`. |
 
 Every other key is in the [reference](docs/reference.md).
 

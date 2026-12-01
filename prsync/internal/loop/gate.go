@@ -65,7 +65,7 @@ func CheckPreRoundGate(ctx context.Context, exec executor.Executor, cfg config.C
 	})
 
 	if err != nil || res == nil || res.TimedOut || res.Error != "" {
-		errMsg := formatGateExecError(err, res, timeout)
+		errMsg := formatExecError(err, res, timeout)
 		runlog.FromContext(ctx).Warn("loop_pre_round_gate_error", "cmd", cfg.LoopPreRoundCmd[0], "error", errMsg)
 		var stdout string
 		if res != nil {
@@ -110,7 +110,7 @@ func CheckPreRoundGate(ctx context.Context, exec executor.Executor, cfg config.C
 	return GateOutcome{Checked: true, Gated: false}
 }
 
-func formatGateExecError(err error, res *executor.ExecutionResult, timeout time.Duration) string {
+func formatExecError(err error, res *executor.ExecutionResult, timeout time.Duration) string {
 	switch {
 	case err != nil:
 		return err.Error()

@@ -3,17 +3,23 @@ package config
 import (
 	"fmt"
 	"strings"
+	"text/template"
 	"time"
 	"unicode"
 )
 
-// Defaults for loop pre-round gate and pause settings.
+// Defaults for loop pre-round gate, round hook/log, and pause settings.
 const (
-	defaultLoopPreRoundTimeout = 30 * time.Second
-	defaultLoopGatePause       = 5 * time.Minute
-	defaultLoopGatePauseMax    = time.Hour
-	defaultLoopQuietPause      = 5 * time.Minute
-	defaultLoopRateLimitPause  = 5 * time.Minute
+	defaultLoopPreRoundTimeout  = 30 * time.Second
+	defaultLoopRoundHookTimeout = 30 * time.Second
+	defaultLoopGatePause        = 5 * time.Minute
+	defaultLoopGatePauseMax     = time.Hour
+	defaultLoopQuietPause       = 5 * time.Minute
+	defaultLoopRateLimitPause   = 5 * time.Minute
+
+	// DefaultLoopRoundFormat is the default Go text/template used when
+	// loop_round_log is set and loop_round_format is empty.
+	DefaultLoopRoundFormat = `{{.EndedAt.UTC.Format "2006-01-02T15:04:05Z"}} round={{.Round}} scanned={{.Scanned}} dispatches={{.DispatchCount}} skips={{.SkipCount}} errors={{len .Errors}} needs_judgment={{.NeedsJudgmentCount}} next_pause={{.NextPause}}`
 )
 
 func applyLoopKey(cfg *Config, key, val string) error {
@@ -38,6 +44,21 @@ func applyLoopKey(cfg *Config, key, val string) error {
 	case "loop_wake_agentbus_name":
 		cfg.LoopWakeAgentbusName = strings.TrimSpace(val)
 		return nil
+	case "loop_round_hook":
+		argv, err := splitArgv(key, val)
+		if err != nil {
+			return err
+		}
+		cfg.LoopRoundHook = argv
+		return nil
+	case "loop_round_hook_timeout":
+		return applyPositiveDuration(&cfg.LoopRoundHookTimeout, key, val)
+	case "loop_round_log":
+		cfg.LoopRoundLog = strings.TrimSpace(val)
+		return nil
+	case "loop_round_format":
+		cfg.LoopRoundFormat = val
+		return nil
 	default:
 		return nil
 	}
@@ -49,6 +70,14 @@ func validateLoopConfig(c Config) error {
 	}
 	if c.LoopPreRoundTimeout <= 0 {
 		return &KeyError{Key: "loop_pre_round_timeout", Reason: "must be > 0"}
+	}
+	if c.LoopRoundHookTimeout <= 0 {
+		return &KeyError{Key: "loop_round_hook_timeout", Reason: "must be > 0"}
+	}
+	if c.LoopRoundFormat != "" {
+		if _, err := template.New("loop_round_format").Parse(c.LoopRoundFormat); err != nil {
+			return &KeyError{Key: "loop_round_format", Reason: fmt.Sprintf("invalid template: %v", err)}
+		}
 	}
 	if c.LoopGatePause <= 0 {
 		return &KeyError{Key: "loop_gate_pause", Reason: "must be > 0"}
