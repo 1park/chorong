@@ -471,6 +471,13 @@ func (s *ghFieldsSummary) evaluate(src config.Source, probe repoFieldsProbe) {
 			s.warnHints = append(s.warnHints, fmt.Sprintf("remove priority_labels from source %q in factory.toml to use the native %q field", src.Name, src.PriorityField))
 		}
 	}
+	if src.EffortField != "" && probe.singleSelect[src.EffortField] {
+		matched = append(matched, src.EffortField)
+		if len(src.EffortLabels) > 0 {
+			s.warnings = append(s.warnings, fmt.Sprintf("github:%s (%s) uses effort_labels, but native issue field %q is available", src.Name, src.Repo, src.EffortField))
+			s.warnHints = append(s.warnHints, fmt.Sprintf("remove effort_labels from source %q in factory.toml to use the native %q field", src.Name, src.EffortField))
+		}
+	}
 	if src.DeferField != "" && probe.dates[src.DeferField] {
 		matched = append(matched, src.DeferField)
 		if src.DeferLabelPrefix != "" {

@@ -816,6 +816,14 @@ func TestLoadValidation(t *testing.T) {
 			wantErr: []string{"agent_rule 1", `field "labels"`, "found empty"},
 		},
 		{
+			name: "agent rule effort is empty",
+			doc: tomlDoc(append(githubLines(),
+				"[[agent_rule]]",
+				`effort = [""]`,
+			)),
+			wantErr: []string{"agent_rule 1", `field "effort"`, "found empty"},
+		},
+		{
 			name:    "agent arg is empty",
 			doc:     tomlDoc(append([]string{"[defaults]", `agent_args = ["--model", ""]`}, githubLines()...)),
 			wantErr: []string{`field "agent_args"`, "found empty"},
@@ -1205,6 +1213,15 @@ func TestLoadAgentRules(t *testing.T) {
 		"[[agent_rule]]",
 		`labels = ["report-only", "chore"]`,
 		`agent_args = []`,
+		"",
+		"[[agent_rule]]",
+		`effort = ["Low"]`,
+		`agent_args = ["--model", "haiku"]`,
+		"",
+		"[[agent_rule]]",
+		`labels = ["mechanical"]`,
+		`effort = ["Medium", "High"]`,
+		`agent_args = ["--model", "sonnet"]`,
 	}, githubLines()...))
 	cfg, err := newFake(t).load(doc)
 	if err != nil {
@@ -1213,20 +1230,25 @@ func TestLoadAgentRules(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Defaults.AgentArgs, []string{"--model", "opus"}) {
 		t.Fatalf("defaults = %#v", cfg.Defaults.AgentArgs)
 	}
-	if len(cfg.AgentRules) != 2 ||
+	if len(cfg.AgentRules) != 4 ||
 		!reflect.DeepEqual(cfg.AgentRules[0].Labels, []string{"mechanical"}) ||
 		!reflect.DeepEqual(cfg.AgentRules[0].AgentArgs, []string{"--model", "sonnet"}) ||
 		!reflect.DeepEqual(cfg.AgentRules[1].Labels, []string{"report-only", "chore"}) ||
-		len(cfg.AgentRules[1].AgentArgs) != 0 {
+		len(cfg.AgentRules[1].AgentArgs) != 0 ||
+		!reflect.DeepEqual(cfg.AgentRules[2].Effort, []string{"Low"}) ||
+		!reflect.DeepEqual(cfg.AgentRules[2].AgentArgs, []string{"--model", "haiku"}) ||
+		!reflect.DeepEqual(cfg.AgentRules[3].Labels, []string{"mechanical"}) ||
+		!reflect.DeepEqual(cfg.AgentRules[3].Effort, []string{"Medium", "High"}) {
 		t.Fatalf("rules = %#v", cfg.AgentRules)
 	}
 	cfg.AgentRules[0].Labels[0] = "mutated"
 	cfg.AgentRules[0].AgentArgs[0] = "mutated"
+	cfg.AgentRules[2].Effort[0] = "mutated"
 	again, err := newFake(t).load(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.AgentRules[0].Labels[0] == "mutated" || again.AgentRules[0].AgentArgs[0] == "mutated" {
+	if again.AgentRules[0].Labels[0] == "mutated" || again.AgentRules[0].AgentArgs[0] == "mutated" || again.AgentRules[2].Effort[0] == "mutated" {
 		t.Fatal("agent rule slices are shared")
 	}
 }

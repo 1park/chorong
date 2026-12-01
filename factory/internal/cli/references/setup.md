@@ -60,7 +60,7 @@ Review and adjust the generated TOML sections (see `factory.example.toml` and `e
   - `repo`: `"owner/repo"`.
   - `cwd`: local checkout path (`~/` is expanded); `base`: base branch (e.g. `"main"`).
   - `require_labels` (e.g. `["agent-ready"]`) and `exclude_labels` (e.g. `["needs-human", "blocked-external"]`): filter which issues are eligible.
-  - Native GitHub issue statuses and starter fields are enabled by default (`ready_statuses = ["Todo", "Backlog", "OPEN"]`, `claim_status = "In progress"`, `priority_field = "Priority"`, `defer_field = "Start date"`, `due_field = "Target date"`). Only set `claim_label`, `priority_labels`, or `defer_label_prefix` on legacy repositories without native statuses/fields.
+  - Native GitHub issue statuses and starter fields are enabled by default (`ready_statuses = ["Todo", "Backlog", "OPEN"]`, `claim_status = "In progress"`, `priority_field = "Priority"`, `effort_field = "Effort"`, `defer_field = "Start date"`, `due_field = "Target date"`). Only set `claim_label`, `priority_labels`, `effort_labels`, or `defer_label_prefix` on legacy repositories without native statuses/fields.
   - `start_prompt`: prompt template sent to workers (for example `"/gh-issue-resolver {url}"`).
   - `[source.trust]` (explicitly classify **every** source; `factory doctor` warns when `trust.environment` is unset):
     - `environment = "trusted"`: for corporate Jira or private single-team GitHub repositories where only trusted users can create and edit issues. External-author gating, tamper guards, and prompt hardening stay off.
@@ -106,7 +106,7 @@ Review and adjust the generated TOML sections (see `factory.example.toml` and `e
 
 ### Optional `[[lane]]`, `[lanes]`, and `[[agent_rule]]`
 - `[[lane]]` + `[lanes] default = [...]`: route labeled items or default work across local or remote `herdr` machines (`name`, `machine`, `checkout`, `max_workers`, optional `max_active`, `labels`, `exec`, `[lane.worker]`, `[lane.lease]`, `[lane.output]`).
-- `[[agent_rule]]`: match item `labels` (optional `name`) to replace `agent_args` for matching items (first match wins).
+- `[[agent_rule]]`: match item `labels`, `effort` (case-insensitive), or both (optional `name`) to replace `agent_args` for matching items (first match wins).
 
 ## 4. Verify end-to-end before enabling writes
 

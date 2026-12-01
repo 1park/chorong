@@ -23,12 +23,13 @@ type AgentArgChoice struct {
 	Source string   // AgentArgDefault, AgentArgFlag, or AgentArgRule.
 	Rule   int      // 1-based rule index when Source is AgentArgRule.
 	Labels []string // That rule's labels when Source is AgentArgRule.
+	Effort []string // That rule's effort values when Source is AgentArgRule.
 	Name   string   // That rule's name when Source is AgentArgRule. Empty when unset.
 }
 
 // RuleName is what a claim records as the agent rule: the matched rule's
-// name, else its first label, or "default" or "flag" when no rule chose
-// the args.
+// name, else its first label or first effort value, or "default" or "flag"
+// when no rule chose the args.
 func (c AgentArgChoice) RuleName() (string, error) {
 	switch c.Source {
 	case AgentArgDefault, AgentArgFlag:
@@ -37,10 +38,13 @@ func (c AgentArgChoice) RuleName() (string, error) {
 		if c.Name != "" {
 			return c.Name, nil
 		}
-		if len(c.Labels) == 0 || c.Labels[0] == "" {
-			return "", fmt.Errorf("agent args: expected rule %d to have a label, found none", c.Rule)
+		if len(c.Labels) > 0 && c.Labels[0] != "" {
+			return c.Labels[0], nil
 		}
-		return c.Labels[0], nil
+		if len(c.Effort) > 0 && c.Effort[0] != "" {
+			return c.Effort[0], nil
+		}
+		return "", fmt.Errorf("agent args: expected rule %d to have a label or effort, found none", c.Rule)
 	default:
 		return "", fmt.Errorf("agent args: expected default, flag, or rule, found %q", c.Source)
 	}
@@ -76,20 +80,22 @@ func ModelArg(args []string) (string, error) {
 }
 
 // ChooseAgentArgs picks the argv appended after -- on herdr agent start.
-// A set flag replaces every rule and the defaults. Otherwise the first rule
-// whose labels share any item label wins. A rule's args replace the defaults.
-// An unmatched item uses defaults.
-func ChooseAgentArgs(itemLabels, defaults []string, rules []AgentRule, flag []string, fromFlag bool) AgentArgChoice {
+// A set flag replaces every rule and the defaults. Otherwise the first matching
+// rule wins: Labels is an any-of match and Effort is a case-insensitive any-of
+// match; when both are set on a rule, both must match. A rule's args replace
+// the defaults. An unmatched item uses defaults.
+func ChooseAgentArgs(itemLabels []string, itemEffort string, defaults []string, rules []AgentRule, flag []string, fromFlag bool) AgentArgChoice {
 	if fromFlag {
 		return AgentArgChoice{Args: copyStrings(flag), Source: AgentArgFlag}
 	}
 	for i, rule := range rules {
-		if labelAny(rule.Labels, itemLabels) {
+		if ruleMatches(rule, itemLabels, itemEffort) {
 			return AgentArgChoice{
 				Args:   copyStrings(rule.AgentArgs),
 				Source: AgentArgRule,
 				Rule:   i + 1,
 				Labels: copyStrings(rule.Labels),
+				Effort: copyStrings(rule.Effort),
 				Name:   rule.Name,
 			}
 		}
@@ -97,9 +103,34 @@ func ChooseAgentArgs(itemLabels, defaults []string, rules []AgentRule, flag []st
 	return AgentArgChoice{Args: copyStrings(defaults), Source: AgentArgDefault}
 }
 
+func ruleMatches(rule AgentRule, itemLabels []string, itemEffort string) bool {
+	if len(rule.Labels) == 0 && len(rule.Effort) == 0 {
+		return false
+	}
+	if len(rule.Labels) > 0 && !labelAny(rule.Labels, itemLabels) {
+		return false
+	}
+	if len(rule.Effort) > 0 && !effortAny(rule.Effort, itemEffort) {
+		return false
+	}
+	return true
+}
+
 func labelAny(want, have []string) bool {
 	for _, label := range want {
 		if slices.Contains(have, label) {
+			return true
+		}
+	}
+	return false
+}
+
+func effortAny(want []string, have string) bool {
+	if have == "" {
+		return false
+	}
+	for _, effort := range want {
+		if strings.EqualFold(effort, have) {
 			return true
 		}
 	}
@@ -130,10 +161,17 @@ func agentArgSource(choice AgentArgChoice) (string, error) {
 		if choice.Rule < 1 {
 			return "", fmt.Errorf("agent args: expected a rule number, found %d", choice.Rule)
 		}
-		if len(choice.Labels) == 0 {
-			return "", fmt.Errorf("agent args: expected rule labels, found none")
+		var matchers []string
+		if len(choice.Labels) > 0 {
+			matchers = append(matchers, "labels "+strings.Join(choice.Labels, ", "))
 		}
-		return fmt.Sprintf("rule %d labels %s", choice.Rule, strings.Join(choice.Labels, ", ")), nil
+		if len(choice.Effort) > 0 {
+			matchers = append(matchers, "effort "+strings.Join(choice.Effort, ", "))
+		}
+		if len(matchers) == 0 {
+			return "", fmt.Errorf("agent args: expected rule labels or effort, found none")
+		}
+		return fmt.Sprintf("rule %d %s", choice.Rule, strings.Join(matchers, " ")), nil
 	default:
 		return "", fmt.Errorf("agent args: expected default, flag, or rule, found %q", choice.Source)
 	}

@@ -371,17 +371,21 @@ func checkLaneRoutes(cfg *config.Config, rows []picked) error {
 }
 
 // explainStart is the explain lines about how start would run the item:
-// the agent args, then the lanes when lanes are configured.
+// the effort (when set), the agent args, then the lanes when lanes are configured.
 func explainStart(cfg *config.Config, it source.Item) (string, error) {
-	argsLine, err := config.FormatAgentArgs(config.ChooseAgentArgs(it.Labels, cfg.Defaults.AgentArgs, cfg.AgentRules, nil, false))
+	argsLine, err := config.FormatAgentArgs(config.ChooseAgentArgs(it.Labels, it.Effort, cfg.Defaults.AgentArgs, cfg.AgentRules, nil, false))
 	if err != nil {
 		return "", err //nolint:wrapcheck // internal factory error already carries context
+	}
+	var effortLine string
+	if it.Effort != "" {
+		effortLine = fmt.Sprintf("effort  %s\n", it.Effort)
 	}
 	lanes, err := explainLanes(cfg, it)
 	if err != nil {
 		return "", err
 	}
-	return argsLine + lanes, nil
+	return effortLine + argsLine + lanes, nil
 }
 
 // explainLanes is the `lanes` line of next --explain: the lanes the item

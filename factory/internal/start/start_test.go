@@ -43,12 +43,14 @@ func TestAgentArgs(t *testing.T) {
 	t.Parallel()
 	rules := []config.AgentRule{
 		{Labels: []string{"mechanical"}, AgentArgs: []string{"--model", "sonnet"}},
-		{Labels: []string{"report-only"}, AgentArgs: []string{"--model", "haiku"}},
+		{Labels: []string{"report-only"}, Effort: []string{"Low"}, AgentArgs: []string{"--model", "haiku"}},
+		{Effort: []string{"Low"}, AgentArgs: []string{"--model", "flash"}},
 		{Name: "big", Labels: []string{"heavy"}, AgentArgs: []string{"--model=opus"}},
 	}
 	tests := []struct {
 		name     string
 		labels   []string
+		effort   string
 		defaults []string
 		opts     Options
 		wantLine string
@@ -68,10 +70,31 @@ func TestAgentArgs(t *testing.T) {
 			wantModel: "sonnet",
 		},
 		{
+			name:      "combined label and effort",
+			labels:    []string{"report-only"},
+			effort:    "low",
+			defaults:  []string{"--model", "opus"},
+			opts:      applyOpt,
+			wantLine:  "args     --model haiku (rule 2 labels report-only effort Low)\n",
+			wantArgs:  []string{"--model", "haiku"},
+			wantRule:  "report-only",
+			wantModel: "haiku",
+		},
+		{
+			name:      "effort only",
+			effort:    "LOW",
+			defaults:  []string{"--model", "opus"},
+			opts:      applyOpt,
+			wantLine:  "args     --model flash (rule 3 effort Low)\n",
+			wantArgs:  []string{"--model", "flash"},
+			wantRule:  "Low",
+			wantModel: "flash",
+		},
+		{
 			name:      "named rule",
 			labels:    []string{"heavy"},
 			opts:      applyOpt,
-			wantLine:  "args     --model=opus (rule 3 labels heavy)\n",
+			wantLine:  "args     --model=opus (rule 4 labels heavy)\n",
 			wantArgs:  []string{"--model=opus"},
 			wantRule:  "big",
 			wantModel: "opus",
@@ -98,6 +121,7 @@ func TestAgentArgs(t *testing.T) {
 		{
 			name:     "flag clears",
 			labels:   []string{"report-only"},
+			effort:   "Low",
 			opts:     Options{Apply: true, AgentArgsSet: true},
 			wantLine: "args     (flag)\n",
 			wantRule: "flag",
@@ -111,6 +135,7 @@ func TestAgentArgs(t *testing.T) {
 			h.starter.Rules = rules
 			it := h.snap.Items[h.id]
 			it.Labels = tc.labels
+			it.Effort = tc.effort
 			h.snap.Items[h.id] = it
 			if err := h.start(h.snap, okGate, tc.opts); err != nil {
 				t.Fatal(err)

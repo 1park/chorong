@@ -122,7 +122,7 @@ func (s *Starter) Start(ctx context.Context, id string, snap ready.Snapshot, gat
 	if err != nil {
 		return s.finishOutcome(opts, refusedOutcome(id, err), err)
 	}
-	choice := config.ChooseAgentArgs(it.Labels, s.effectiveDefaultArgs(), s.Rules, opts.AgentArgs, opts.AgentArgsSet)
+	choice := config.ChooseAgentArgs(it.Labels, it.Effort, s.effectiveDefaultArgs(), s.Rules, opts.AgentArgs, opts.AgentArgsSet)
 	if !opts.JSON {
 		if err := s.writePlan(ctx, it, ws, tab, prompt, false, choice, ownClaim); err != nil {
 			return err

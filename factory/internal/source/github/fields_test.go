@@ -80,15 +80,17 @@ func TestSyncMapsNativeIssueFields(t *testing.T) {
 		Kind:             "github",
 		Repo:             "acme/widgets",
 		PriorityField:    config.DefaultGitHubPriorityField,
+		EffortField:      config.DefaultGitHubEffortField,
 		DeferField:       config.DefaultGitHubDeferField,
 		DueField:         config.DefaultGitHubDueField,
 		DeferLabelPrefix: "not-before:",
 		PriorityLabels:   map[string]int{"P1": 1},
+		EffortLabels:     map[string]string{"effort:medium": "Medium"},
 	}
 	nativeIssue := issueNode(1, map[string]any{
 		"title":     "With starter fields",
 		"milestone": map[string]any{"dueOn": "2026-12-01T00:00:00Z"},
-		"labels":    labelConn("P1", "not-before:2026-12-05"),
+		"labels":    labelConn("P1", "effort:medium", "not-before:2026-12-05"),
 		"issueFieldValues": issueFieldValuesConn(
 			singleSelectFieldVal("Priority", "Urgent"),
 			dateFieldVal("Start date", "2026-12-10"),
@@ -100,7 +102,7 @@ func TestSyncMapsNativeIssueFields(t *testing.T) {
 	fallbackIssue := issueNode(2, map[string]any{
 		"title":            "Fallback to labels and milestone",
 		"milestone":        map[string]any{"dueOn": "2026-12-01T00:00:00Z"},
-		"labels":           labelConn("P1", "not-before:2026-12-05"),
+		"labels":           labelConn("P1", "effort:medium", "not-before:2026-12-05"),
 		"issueFieldValues": issueFieldValuesConn(),
 	})
 
@@ -116,19 +118,72 @@ func TestSyncMapsNativeIssueFields(t *testing.T) {
 		t.Fatalf("len = %d, want 2", len(got))
 	}
 
-	// Native fields win over P1 label and milestone dueOn; later not-before wins.
+	// Native fields win over P1 / effort:medium labels and milestone dueOn; later not-before wins.
 	wantNotBefore := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	wantDue := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	if got[0].Priority != 0 || !sameDue(got[0].NotBefore, &wantNotBefore) || !sameDue(got[0].Due, &wantDue) {
-		t.Fatalf("native item = pri:%d notBefore:%v due:%v", got[0].Priority, got[0].NotBefore, got[0].Due)
+	if got[0].Priority != 0 || got[0].Effort != "Low" || !sameDue(got[0].NotBefore, &wantNotBefore) || !sameDue(got[0].Due, &wantDue) {
+		t.Fatalf("native item = pri:%d effort:%q notBefore:%v due:%v", got[0].Priority, got[0].Effort, got[0].NotBefore, got[0].Due)
 	}
 
 	// Unset native fields fall back cleanly to labels and milestone.dueOn.
 	wantFallbackNB := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	wantFallbackDue := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	if got[1].Priority != 1 || !sameDue(got[1].NotBefore, &wantFallbackNB) || !sameDue(got[1].Due, &wantFallbackDue) {
-		t.Fatalf("fallback item = pri:%d notBefore:%v due:%v", got[1].Priority, got[1].NotBefore, got[1].Due)
+	if got[1].Priority != 1 || got[1].Effort != "Medium" || !sameDue(got[1].NotBefore, &wantFallbackNB) || !sameDue(got[1].Due, &wantFallbackDue) {
+		t.Fatalf("fallback item = pri:%d effort:%q notBefore:%v due:%v", got[1].Priority, got[1].Effort, got[1].NotBefore, got[1].Due)
 	}
+}
+
+func TestSyncEffortUnsetAndDisabled(t *testing.T) {
+	node := issueNode(3, map[string]any{
+		"title": "Effort field present",
+		"issueFieldValues": issueFieldValuesConn(
+			singleSelectFieldVal("Effort", "High"),
+		),
+	})
+	unsetNode := issueNode(4, map[string]any{
+		"title":            "Effort field unset",
+		"issueFieldValues": issueFieldValuesConn(),
+	})
+
+	t.Run("unset leaves Effort empty", func(t *testing.T) {
+		cfg := config.Source{
+			Name:        "github:experimental",
+			Kind:        "github",
+			Repo:        "acme/widgets",
+			EffortField: config.DefaultGitHubEffortField,
+		}
+		mock := newMock()
+		mock.ExpectCommandWithArgs(testBin, fullSyncArgs("")...).
+			WillSucceed(issuesPage(t, false, "", node, unsetNode), 0).Once().Build()
+
+		got, err := New(cfg, mock, testBin).Sync(context.Background(), time.Time{})
+		if err != nil {
+			t.Fatalf("Sync() error = %v", err)
+		}
+		if got[0].Effort != "High" || got[1].Effort != "" {
+			t.Fatalf("efforts = [%q, %q], want [High, \"\"]", got[0].Effort, got[1].Effort)
+		}
+	})
+
+	t.Run("disabled effort_field ignores native Effort", func(t *testing.T) {
+		cfg := config.Source{
+			Name:        "github:experimental",
+			Kind:        "github",
+			Repo:        "acme/widgets",
+			EffortField: "",
+		}
+		mock := newMock()
+		mock.ExpectCommandWithArgs(testBin, fullSyncArgs("")...).
+			WillSucceed(issuesPage(t, false, "", node), 0).Once().Build()
+
+		got, err := New(cfg, mock, testBin).Sync(context.Background(), time.Time{})
+		if err != nil {
+			t.Fatalf("Sync() error = %v", err)
+		}
+		if got[0].Effort != "" {
+			t.Fatalf("effort = %q, want empty when effort_field disabled", got[0].Effort)
+		}
+	})
 }
 
 func TestSyncRejectsMalformedFieldDate(t *testing.T) {

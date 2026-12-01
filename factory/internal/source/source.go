@@ -34,6 +34,7 @@ type Item struct {
 	AuthorAssociation string
 	Locked            bool   // True when the item is locked against public edits/comments.
 	ContentHash       string // Canonical SHA-256 of (title, body), when provided by the backend.
+	Effort            string // Plain effort value (e.g., Low, Medium, High); empty when unset.
 	Priority          int    // 0 is highest. 2 is normal.
 	BlockedBy         []BlockRef
 	Created           time.Time

@@ -10,19 +10,28 @@ func TestLoadDeferKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("github defaults: %v", err)
 	}
-	if cfg.Sources[0].PriorityField != "Priority" || cfg.Sources[0].DeferField != "Start date" || cfg.Sources[0].DueField != "Target date" {
-		t.Fatalf("github field defaults = priority:%q defer:%q due:%q", cfg.Sources[0].PriorityField, cfg.Sources[0].DeferField, cfg.Sources[0].DueField)
+	if cfg.Sources[0].PriorityField != "Priority" || cfg.Sources[0].EffortField != "Effort" || cfg.Sources[0].DeferField != "Start date" || cfg.Sources[0].DueField != "Target date" {
+		t.Fatalf("github field defaults = priority:%q effort:%q defer:%q due:%q", cfg.Sources[0].PriorityField, cfg.Sources[0].EffortField, cfg.Sources[0].DeferField, cfg.Sources[0].DueField)
 	}
 
 	cfg, err = newFake(t).load(tomlDoc(append(githubLines(),
 		`defer_label_prefix = "not-before:"`,
 		`priority_field = "Severity"`,
+		`effort_field = "Size"`,
+		`effort_labels = { "effort:low" = "Low" }`,
 		`defer_field = "Begin date"`,
 		`due_field = ""`,
 	)))
 	if err != nil || cfg.Sources[0].DeferLabelPrefix != "not-before:" ||
-		cfg.Sources[0].PriorityField != "Severity" || cfg.Sources[0].DeferField != "Begin date" || cfg.Sources[0].DueField != "" {
+		cfg.Sources[0].PriorityField != "Severity" || cfg.Sources[0].EffortField != "Size" ||
+		cfg.Sources[0].EffortLabels["effort:low"] != "Low" ||
+		cfg.Sources[0].DeferField != "Begin date" || cfg.Sources[0].DueField != "" {
 		t.Fatalf("github overrides: %+v, %v", cfg, err)
+	}
+
+	cfg, err = newFake(t).load(tomlDoc(append(githubLines(), `effort_field = ""`)))
+	if err != nil || cfg.Sources[0].EffortField != "" {
+		t.Fatalf("github disable effort_field: %+v, %v", cfg, err)
 	}
 
 	cfg, err = newFake(t).load(tomlDoc(append(jiraLines(), `defer_field = "customfield_12345"`)))
@@ -36,9 +45,14 @@ func TestLoadDeferKeys(t *testing.T) {
 	}{
 		{append(jiraLines(), `defer_label_prefix = "nb:"`), `field "defer_label_prefix": expected it only on a github source`},
 		{append(jiraLines(), `priority_field = "Priority"`), `field "priority_field": expected it only on a github source`},
+		{append(jiraLines(), `effort_field = "Effort"`), `field "effort_field": expected it only on a github source`},
+		{append(jiraLines(), `effort_labels = { "effort:low" = "Low" }`), `field "effort_labels": expected it only on a github source`},
 		{append(jiraLines(), `due_field = "Target date"`), `field "due_field": expected it only on a github source`},
 		{append(jiraLines(), `defer_field = "custom field"`), `field "defer_field": expected a Jira field id`},
 		{append(githubLines(), `priority_field = " Priority"`), `field "priority_field": expected no leading or trailing spaces`},
+		{append(githubLines(), `effort_field = " Effort"`), `field "effort_field": expected no leading or trailing spaces`},
+		{append(githubLines(), `effort_labels = { "" = "Low" }`), `field "effort_labels": expected a non-empty label`},
+		{append(githubLines(), `effort_labels = { "effort:low" = "" }`), `field "effort_labels"["effort:low"]: expected a non-empty effort value`},
 		{append(githubLines(), `defer_field = "Start date "`), `field "defer_field": expected no leading or trailing spaces`},
 		{append(githubLines(), `due_field = " Target date"`), `field "due_field": expected no leading or trailing spaces`},
 	} {

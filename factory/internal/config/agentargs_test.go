@@ -10,29 +10,35 @@ func TestChooseAgentArgs(t *testing.T) {
 	defaults := []string{"--model", "opus"}
 	rules := []AgentRule{
 		{Labels: []string{"mechanical", "chore"}, AgentArgs: []string{"--model", "sonnet"}},
-		{Labels: []string{"report-only"}, AgentArgs: []string{"--model", "haiku"}},
+		{Labels: []string{"report-only"}, Effort: []string{"Low"}, AgentArgs: []string{"--model", "haiku"}},
+		{Effort: []string{"Low", "Medium"}, AgentArgs: []string{"--model", "flash"}},
 		{Labels: []string{"silent"}, AgentArgs: nil},
 	}
 	tests := []struct {
-		name      string
-		labels    []string
-		flag      []string
-		fromFlag  bool
-		wantArgs  []string
-		wantSrc   string
-		wantRule  int
-		wantLabel string
+		name       string
+		labels     []string
+		effort     string
+		flag       []string
+		fromFlag   bool
+		wantArgs   []string
+		wantSrc    string
+		wantRule   int
+		wantLabel  string
+		wantEffort string
 	}{
 		{name: "default", wantArgs: defaults, wantSrc: AgentArgDefault},
 		{name: "first label", labels: []string{"backend", "mechanical"}, wantArgs: []string{"--model", "sonnet"}, wantSrc: AgentArgRule, wantRule: 1, wantLabel: "mechanical"},
-		{name: "second rule", labels: []string{"report-only"}, wantArgs: []string{"--model", "haiku"}, wantSrc: AgentArgRule, wantRule: 2, wantLabel: "report-only"},
-		{name: "rule clears defaults", labels: []string{"silent"}, wantSrc: AgentArgRule, wantRule: 3, wantLabel: "silent"},
-		{name: "flag wins", labels: []string{"mechanical"}, flag: []string{"--model", "haiku"}, fromFlag: true, wantArgs: []string{"--model", "haiku"}, wantSrc: AgentArgFlag},
+		{name: "combined label and effort matches", labels: []string{"report-only"}, effort: "low", wantArgs: []string{"--model", "haiku"}, wantSrc: AgentArgRule, wantRule: 2, wantLabel: "report-only", wantEffort: "Low"},
+		{name: "combined label without matching effort falls through", labels: []string{"report-only"}, effort: "Medium", wantArgs: []string{"--model", "flash"}, wantSrc: AgentArgRule, wantRule: 3, wantEffort: "Low"},
+		{name: "effort only case insensitive", effort: "MEDIUM", wantArgs: []string{"--model", "flash"}, wantSrc: AgentArgRule, wantRule: 3, wantEffort: "Low"},
+		{name: "effort unmatched uses default", effort: "High", wantArgs: defaults, wantSrc: AgentArgDefault},
+		{name: "rule clears defaults", labels: []string{"silent"}, wantSrc: AgentArgRule, wantRule: 4, wantLabel: "silent"},
+		{name: "flag wins", labels: []string{"mechanical"}, effort: "Low", flag: []string{"--model", "haiku"}, fromFlag: true, wantArgs: []string{"--model", "haiku"}, wantSrc: AgentArgFlag},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := ChooseAgentArgs(tc.labels, defaults, rules, tc.flag, tc.fromFlag)
+			got := ChooseAgentArgs(tc.labels, tc.effort, defaults, rules, tc.flag, tc.fromFlag)
 			if got.Source != tc.wantSrc || got.Rule != tc.wantRule {
 				t.Fatalf("source = %s rule %d, want %s rule %d", got.Source, got.Rule, tc.wantSrc, tc.wantRule)
 			}
@@ -42,8 +48,11 @@ func TestChooseAgentArgs(t *testing.T) {
 			if tc.wantLabel != "" && (len(got.Labels) == 0 || got.Labels[0] != tc.wantLabel) {
 				t.Fatalf("labels = %#v", got.Labels)
 			}
+			if tc.wantEffort != "" && (len(got.Effort) == 0 || got.Effort[0] != tc.wantEffort) {
+				t.Fatalf("effort = %#v", got.Effort)
+			}
 			got.Args = append(got.Args, "mutated")
-			again := ChooseAgentArgs(tc.labels, defaults, rules, tc.flag, tc.fromFlag)
+			again := ChooseAgentArgs(tc.labels, tc.effort, defaults, rules, tc.flag, tc.fromFlag)
 			if !sameStrings(again.Args, tc.wantArgs) {
 				t.Fatalf("choice shares the config slice: %#v", again.Args)
 			}
@@ -68,6 +77,20 @@ func TestFormatAgentArgs(t *testing.T) {
 				Args: []string{"--model", "haiku"}, Source: AgentArgRule, Rule: 2, Labels: []string{"report-only"},
 			},
 			want: "args     --model haiku (rule 2 labels report-only)\n",
+		},
+		{
+			name: "rule effort only",
+			choice: AgentArgChoice{
+				Args: []string{"--model", "haiku"}, Source: AgentArgRule, Rule: 1, Effort: []string{"Low"},
+			},
+			want: "args     --model haiku (rule 1 effort Low)\n",
+		},
+		{
+			name: "rule labels and effort",
+			choice: AgentArgChoice{
+				Args: []string{"--model", "sonnet"}, Source: AgentArgRule, Rule: 3, Labels: []string{"mechanical"}, Effort: []string{"Medium", "High"},
+			},
+			want: "args     --model sonnet (rule 3 labels mechanical effort Medium, High)\n",
 		},
 		{
 			name: "quoted",

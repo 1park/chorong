@@ -320,6 +320,12 @@ func validateJira(src *Source) error {
 	if src.PriorityField != "" {
 		return fmt.Errorf("source %q field \"priority_field\": expected it only on a github source, found it on jira", src.Name)
 	}
+	if src.EffortField != "" {
+		return fmt.Errorf("source %q field \"effort_field\": expected it only on a github source, found it on jira", src.Name)
+	}
+	if len(src.EffortLabels) > 0 {
+		return fmt.Errorf("source %q field \"effort_labels\": expected it only on a github source, found it on jira", src.Name)
+	}
 	if src.DueField != "" {
 		return fmt.Errorf("source %q field \"due_field\": expected it only on a github source, found it on jira", src.Name)
 	}
@@ -344,12 +350,21 @@ func validateGitHub(src *Source) error {
 	}
 	for _, field := range []fieldValue{
 		{name: "priority_field", value: src.PriorityField},
+		{name: "effort_field", value: src.EffortField},
 		{name: "defer_field", value: src.DeferField},
 		{name: "due_field", value: src.DueField},
 		{name: "defer_label_prefix", value: src.DeferLabelPrefix},
 	} {
 		if field.value != "" && strings.TrimSpace(field.value) != field.value {
 			return fmt.Errorf("source %q field %q: expected no leading or trailing spaces, found %q", src.Name, field.name, field.value)
+		}
+	}
+	for label, effort := range src.EffortLabels {
+		if strings.TrimSpace(label) == "" {
+			return fmt.Errorf("source %q field \"effort_labels\": expected a non-empty label, found %q", src.Name, label)
+		}
+		if strings.TrimSpace(effort) == "" {
+			return fmt.Errorf("source %q field \"effort_labels\"[%q]: expected a non-empty effort value, found %q", src.Name, label, effort)
 		}
 	}
 	fields := []fieldValue{
@@ -470,12 +485,17 @@ func isWord(value string) bool {
 
 func validateAgentRules(rules []AgentRule) error {
 	for i, rule := range rules {
-		if len(rule.Labels) == 0 {
-			return fmt.Errorf("agent_rule %d: expected labels or another matcher, found neither", i+1)
+		if len(rule.Labels) == 0 && len(rule.Effort) == 0 {
+			return fmt.Errorf("agent_rule %d: expected labels or effort matcher, found neither", i+1)
 		}
 		for _, label := range rule.Labels {
 			if label == "" {
 				return fmt.Errorf("agent_rule %d field \"labels\": expected a non-empty label, found empty", i+1)
+			}
+		}
+		for _, effort := range rule.Effort {
+			if strings.TrimSpace(effort) == "" {
+				return fmt.Errorf("agent_rule %d field \"effort\": expected a non-empty effort value, found empty", i+1)
 			}
 		}
 		if err := validateArgList(fmt.Sprintf("agent_rule %d field \"agent_args\"", i+1), rule.AgentArgs); err != nil {

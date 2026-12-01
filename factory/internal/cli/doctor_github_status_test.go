@@ -289,4 +289,64 @@ func TestDoctorGitHubStatus(t *testing.T) {
 			t.Fatalf("stdout:\n%s", stdout)
 		}
 	})
+
+	t.Run("native Effort field is reported and legacy effort_labels warns", func(t *testing.T) {
+		doctorToolOK(t)
+		cfgPath := writeGitHubDoctorConfig(t, `effort_labels = { "effort:low" = "Low" }`)
+		dbPath := seedGitHubDoctorDB(t)
+		const fieldsWithEffort = `{"data":{"repository":{"issueFields":{"nodes":[` +
+			`{"__typename":"IssueFieldSingleSelect","id":"IFSS_1","name":"Priority","options":[{"id":"OPT_0","name":"Urgent"}]},` +
+			`{"__typename":"IssueFieldSingleSelect","id":"IFSS_2","name":"Effort","options":[{"id":"OPT_e_low","name":"Low"},{"id":"OPT_e_high","name":"High"}]},` +
+			`{"__typename":"IssueFieldDate","id":"IFD_1","name":"Start date"},` +
+			`{"__typename":"IssueFieldDate","id":"IFD_2","name":"Target date"}` +
+			`]}}}}`
+		mock := executor.NewMockExecutor()
+		mock.SetDefaultBehavior(nil, errors.New("unexpected command"))
+		mock.ExpectCommandWithArgs("gh", "auth", "status").WillSucceed("ok\n", 0).Once().Build()
+		mock.ExpectCommandWithArgs("gh", "--version").WillSucceed("gh version 2.105.0 (2026-11-17)\n", 0).Once().Build()
+		mock.ExpectCommand("gh").WillSucceed(doctorGitHubStatuses, 0).Once().Build()
+		mock.ExpectCommand("gh").WillSucceed(fieldsWithEffort, 0).Once().Build()
+		expectGitHubTrustClean(mock)
+		mock.ExpectCommandWithArgs("herdr", "workspace", "list").WillSucceed(emptyWorkspaces, 0).Once().Build()
+		mock.ExpectCommandWithArgs("herdr", "tab", "list").WillSucceed(emptyTabs, 0).Once().Build()
+		mock.ExpectCommand("gh").WillSucceed(emptyPRs, 0).Once().Build()
+		useExec(t, mock)
+
+		stdout, stderr, code := runCmd(t, "doctor", "--config", cfgPath, "--db", dbPath)
+		if code != 1 || stderr != "" {
+			t.Fatalf("code=%d stderr=%q\nstdout:\n%s", code, stderr, stdout)
+		}
+		for _, want := range []string{
+			"warn  github-fields",
+			`uses effort_labels, but native issue field "Effort" is available`,
+			"remove effort_labels",
+		} {
+			if !strings.Contains(stdout, want) {
+				t.Fatalf("missing %q\n%s", want, stdout)
+			}
+		}
+
+		// Without effort_labels, native Effort is listed as available.
+		doctorToolOK(t)
+		cfgClean := writeGitHubDoctorConfig(t, "")
+		mock2 := executor.NewMockExecutor()
+		mock2.SetDefaultBehavior(nil, errors.New("unexpected command"))
+		mock2.ExpectCommandWithArgs("gh", "auth", "status").WillSucceed("ok\n", 0).Once().Build()
+		mock2.ExpectCommandWithArgs("gh", "--version").WillSucceed("gh version 2.105.0 (2026-11-17)\n", 0).Once().Build()
+		mock2.ExpectCommand("gh").WillSucceed(doctorGitHubStatuses, 0).Once().Build()
+		mock2.ExpectCommand("gh").WillSucceed(fieldsWithEffort, 0).Once().Build()
+		expectGitHubTrustClean(mock2)
+		mock2.ExpectCommandWithArgs("herdr", "workspace", "list").WillSucceed(emptyWorkspaces, 0).Once().Build()
+		mock2.ExpectCommandWithArgs("herdr", "tab", "list").WillSucceed(emptyTabs, 0).Once().Build()
+		mock2.ExpectCommand("gh").WillSucceed(emptyPRs, 0).Once().Build()
+		useExec(t, mock2)
+
+		stdout, stderr, code = runCmd(t, "doctor", "--config", cfgClean, "--db", dbPath)
+		if code != ExitOK || stderr != "" {
+			t.Fatalf("code=%d stderr=%q\nstdout:\n%s", code, stderr, stdout)
+		}
+		if !strings.Contains(stdout, "ok    github-fields") || !strings.Contains(stdout, "native issue fields available (acme/widgets: Priority, Effort, Start date, Target date)") {
+			t.Fatalf("stdout:\n%s", stdout)
+		}
+	})
 }

@@ -28,8 +28,9 @@ dry_run            = true # tick/start need --apply unless false
 # --no-sync skips that refresh. A failed refresh warns and still answers.
 
 # [[agent_rule]]
-# name = "cheap" # optional; claims and factory stats show it, else the first label
+# name = "cheap" # optional; claims and factory stats show it, else the first label or effort
 # labels = ["mechanical"] # any-of; first match replaces agent_args
+# effort = ["Low"]        # case-insensitive any-of; when both labels and effort are set, both must match
 # agent_args = ["--model", "sonnet"]
 
 # [gate]
@@ -132,8 +133,8 @@ base           = "main"
 require_labels = ["agent-ready"]
 # Native GitHub issue statuses and starter fields are used by default:
 # claim_status = "In progress", ready_statuses = ["Todo", "Backlog", "OPEN"] (release -> "Todo"),
-# priority_field = "Priority", defer_field = "Start date", due_field = "Target date".
-# Set claim_label / priority_labels / defer_label_prefix only on legacy repos.
+# priority_field = "Priority", effort_field = "Effort", defer_field = "Start date", due_field = "Target date".
+# Set claim_label / priority_labels / effort_labels / defer_label_prefix only on legacy repos.
 start_prompt   = "/gh-issue-resolver {url} Do not run factory file, link, or release on a remote lane. When done, report back: {report_back}"
 # defer_label_prefix = "not-before:" # label not-before:YYYY-MM-DD defers the issue
 # workspace defaults to the repo name: "yourrepo"

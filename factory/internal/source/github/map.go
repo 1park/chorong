@@ -58,6 +58,15 @@ func mapNodeWithBody(cfg *config.Source, raw json.RawMessage) (source.Item, stri
 	} else {
 		item.Priority = priorityOf(item.Labels, cfg.PriorityLabels)
 	}
+	if cfg.EffortField != "" {
+		if val, ok := fields.singleSelect[cfg.EffortField]; ok {
+			item.Effort = val
+		} else {
+			item.Effort = effortOf(item.Labels, cfg.EffortLabels)
+		}
+	} else {
+		item.Effort = effortOf(item.Labels, cfg.EffortLabels)
+	}
 	// A label whose date does not parse defers nothing; doctor reports it.
 	labelNotBefore, _ := source.LabelNotBefore(item.Labels, cfg.DeferLabelPrefix)
 	if cfg.DeferField != "" {
@@ -550,4 +559,13 @@ func priorityOf(labels []string, table map[string]int) int {
 		return defaultPriority
 	}
 	return best
+}
+
+func effortOf(labels []string, table map[string]string) string {
+	for _, label := range labels {
+		if effort, ok := table[label]; ok {
+			return effort
+		}
+	}
+	return ""
 }

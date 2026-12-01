@@ -208,6 +208,9 @@ func formatShow(it source.Item, snap ready.Snapshot, srcCfg config.Source, block
 
 func formatItem(it source.Item) string {
 	var extra strings.Builder
+	if it.Effort != "" {
+		bprintf(&extra, "effort: %s\n", it.Effort)
+	}
 	if it.Author != "" {
 		bprintf(&extra, "author: %s\n", it.Author)
 	}

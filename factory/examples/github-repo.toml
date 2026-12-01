@@ -17,9 +17,10 @@ require_labels = ["agent-ready"]
 # ready_statuses = ["Todo", "Backlog", "OPEN"]
 # claim_status   = "In progress"
 # priority_field = "Priority"     # Urgent=0, High=1, Medium=2, Low=3
+# effort_field   = "Effort"       # single-select field read into Effort for [[agent_rule]]
 # defer_field    = "Start date"   # not-before deferral date
 # due_field      = "Target date"  # due date (falls back to milestone.dueOn)
-# Set claim_label / priority_labels / defer_label_prefix only on legacy repos.
+# Set claim_label / priority_labels / effort_labels / defer_label_prefix only on legacy repos.
 start_prompt   = "/gh-issue-resolver {url}"
 
   # [source.trust]

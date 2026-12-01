@@ -105,7 +105,7 @@ func (s *Starter) WriteBlocked(it source.Item, opts Options) error {
 	if err != nil {
 		return err
 	}
-	choice := config.ChooseAgentArgs(it.Labels, s.Defaults.AgentArgs, s.Rules, opts.AgentArgs, opts.AgentArgsSet)
+	choice := config.ChooseAgentArgs(it.Labels, it.Effort, s.Defaults.AgentArgs, s.Rules, opts.AgentArgs, opts.AgentArgsSet)
 	return s.writePlan(context.Background(), it, ws, tab, prompt, true, choice, false)
 }
 
@@ -129,11 +129,16 @@ func (s *Starter) writePlan(ctx context.Context, it source.Item, ws, tab, prompt
 		targetValue = fmt.Sprintf("subagent (cwd %s)", s.Cfg.Cwd)
 	}
 	commentLine := s.planCommentLine(it.ID, ownClaim)
-	text := fmt.Sprintf("%-8s %s\n%s%-8s %s\n%-8s %s\n%s%-8s %s\n",
+	effortLine := ""
+	if it.Effort != "" {
+		effortLine = fmt.Sprintf("%-8s %s\n", "effort", it.Effort)
+	}
+	text := fmt.Sprintf("%-8s %s\n%s%-8s %s\n%-8s %s\n%s%s%-8s %s\n",
 		"claim", claimLine,
 		commentLine,
 		targetLabel, targetValue,
 		"agent", s.effectiveAgent(),
+		effortLine,
 		argsLine,
 		"prompt", shown,
 	)

@@ -524,6 +524,68 @@ agent_args = ["--model", "haiku"]
 	}
 }
 
+func TestEffortExplainShowAndStartDryRun(t *testing.T) {
+	const rules = `
+[defaults]
+agent_args = ["--model", "opus"]
+
+[[agent_rule]]
+labels = ["mechanical"]
+effort = ["Medium"]
+agent_args = ["--model", "sonnet"]
+
+[[agent_rule]]
+effort = ["Low"]
+agent_args = ["--model", "haiku"]
+`
+	cfgPath, cwd := writeStartConfig(t, rules, "")
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	seedDB(t, dbPath, func(st *store.Store) {
+		ctx := context.Background()
+		it := source.Item{
+			Source: "jira:acme", ID: "PRJ-1", Title: "Fix it",
+			URL: "https://example.test/browse/PRJ-1", Type: "Task", State: "To Do",
+			Labels: []string{"backend"}, Effort: "low",
+		}
+		if err := st.UpsertItems(ctx, "jira:acme", []source.Item{it}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetSyncState(ctx, "jira:acme", day1, day1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetMe(ctx, "jira:acme", "ada"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	useHerdrGH(t, rankWorkspaces, emptyTabs, emptyPRs)
+	stdout, stderr, code := runCmd(t, "next", "--explain", "PRJ-1", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("explain exit = %d, stderr = %s\n%s", code, stderr, stdout)
+	}
+	if !strings.Contains(stdout, "effort  low\n") || !strings.Contains(stdout, "args     --model haiku (rule 2 effort Low)\n") {
+		t.Fatalf("explain =\n%s", stdout)
+	}
+
+	useHerdrGH(t, rankWorkspaces, emptyTabs, emptyPRs)
+	stdout, stderr, code = runCmd(t, "show", "PRJ-1", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("show exit = %d, stderr = %s\n%s", code, stderr, stdout)
+	}
+	if !strings.Contains(stdout, "effort: low\n") {
+		t.Fatalf("show =\n%s", stdout)
+	}
+
+	startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwd, nil)
+	stdout, stderr, code = runCmd(t, "start", "PRJ-1", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("start dry-run exit = %d, stderr = %s\n%s", code, stderr, stdout)
+	}
+	if !strings.Contains(stdout, "effort   low\n") || !strings.Contains(stdout, "args     --model haiku (rule 2 effort Low)\n") {
+		t.Fatalf("start dry-run =\n%s", stdout)
+	}
+}
+
 func seedLabeledStart(t *testing.T, dbPath string, labels []string) {
 	t.Helper()
 	seedDB(t, dbPath, func(st *store.Store) {

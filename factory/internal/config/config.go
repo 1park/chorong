@@ -459,6 +459,9 @@ type Source struct {
 	// item priority and written by SetPriority when priority_labels is empty.
 	// Defaults to "Priority" on GitHub sources. Empty disables it.
 	PriorityField string `toml:"priority_field"`
+	// EffortField is the GitHub single-select issue field name read for
+	// item effort. Defaults to "Effort" on GitHub sources. Empty disables it.
+	EffortField string `toml:"effort_field"`
 	// DueField is the GitHub date issue field name read for item due date
 	// (takes precedence over milestone.dueOn when set). Defaults to
 	// "Target date" on GitHub sources. Empty disables it.
@@ -479,9 +482,10 @@ type Source struct {
 	// readToken is set by Load for a Jira source. ResolveToken calls it once.
 	readToken func(*Source) error
 
-	Repo           string         `toml:"repo"`
-	ClaimLabel     string         `toml:"claim_label"`
-	PriorityLabels map[string]int `toml:"priority_labels"`
+	Repo           string            `toml:"repo"`
+	ClaimLabel     string            `toml:"claim_label"`
+	PriorityLabels map[string]int    `toml:"priority_labels"`
+	EffortLabels   map[string]string `toml:"effort_labels"`
 
 	// MaxAge overrides Sync.MaxAge for this source.
 	// Nil uses the top-level value. A pointer to zero disables auto-sync here only.
@@ -521,14 +525,16 @@ type WorkspaceRule struct {
 	Workspace string `toml:"workspace"`
 }
 
-// AgentRule replaces Defaults.AgentArgs when an item label matches.
-// Labels is an any-of match. The first matching rule wins, and its
-// AgentArgs replace the defaults instead of appending to them.
+// AgentRule replaces Defaults.AgentArgs when an item matches.
+// Labels and Effort are each any-of matchers; when both are set, both must
+// match. The first matching rule wins, and its AgentArgs replace the defaults
+// instead of appending to them.
 type AgentRule struct {
 	// Name is an optional label for the rule in claims and factory stats.
-	// Empty uses the first label.
+	// Empty uses the first label, or the first effort value when labels is empty.
 	Name      string   `toml:"name"`
 	Labels    []string `toml:"labels"`
+	Effort    []string `toml:"effort"`
 	AgentArgs []string `toml:"agent_args"`
 }
 
@@ -1032,23 +1038,25 @@ type rawSource struct {
 	DeferField             *string  `toml:"defer_field"`
 	DeferLabelPrefix       *string  `toml:"defer_label_prefix"`
 	PriorityField          *string  `toml:"priority_field"`
+	EffortField            *string  `toml:"effort_field"`
 	DueField               *string  `toml:"due_field"`
 	DefaultParent          *string  `toml:"default_parent"`
 	CreateProject          *string  `toml:"create_project"`
 	CreateIssueType        *string  `toml:"create_issue_type"`
 	CreateSubtaskIssueType *string  `toml:"create_subtask_issue_type"`
 
-	Repo            *string         `toml:"repo"`
-	ClaimLabel      *string         `toml:"claim_label"`
-	PriorityLabels  map[string]int  `toml:"priority_labels"`
-	PriorityRanks   map[string]int  `toml:"priority_ranks"`
-	KnownPriorities []string        `toml:"known_priorities"`
-	MaxAge          *string         `toml:"max_age"`
-	Worker          *rawWorker      `toml:"worker"`
-	Lease           *rawLeasePrompt `toml:"lease"`
-	Output          *rawOutput      `toml:"output"`
-	Claim           *rawSourceClaim `toml:"claim"`
-	Trust           *rawTrust       `toml:"trust"`
+	Repo            *string           `toml:"repo"`
+	ClaimLabel      *string           `toml:"claim_label"`
+	PriorityLabels  map[string]int    `toml:"priority_labels"`
+	EffortLabels    map[string]string `toml:"effort_labels"`
+	PriorityRanks   map[string]int    `toml:"priority_ranks"`
+	KnownPriorities []string          `toml:"known_priorities"`
+	MaxAge          *string           `toml:"max_age"`
+	Worker          *rawWorker        `toml:"worker"`
+	Lease           *rawLeasePrompt   `toml:"lease"`
+	Output          *rawOutput        `toml:"output"`
+	Claim           *rawSourceClaim   `toml:"claim"`
+	Trust           *rawTrust         `toml:"trust"`
 }
 
 func decodeRaw(data []byte) (rawConfig, error) {
@@ -1488,13 +1496,15 @@ func (raw rawSource) toSource(defaults Defaults) (Source, error) {
 		DefaultParent:    str(raw.DefaultParent),
 		CreateProject:    str(raw.CreateProject),
 		Repo:             str(raw.Repo),
-		PriorityLabels:   copyPriorities(raw.PriorityLabels),
-		PriorityRanks:    copyPriorities(raw.PriorityRanks),
+		PriorityLabels:   copyMap(raw.PriorityLabels),
+		EffortLabels:     copyMap(raw.EffortLabels),
+		PriorityRanks:    copyMap(raw.PriorityRanks),
 		KnownPriorities:  copyStrings(raw.KnownPriorities),
 		PRTemplate:       str(raw.PRTemplate),
 		DeferField:       str(raw.DeferField),
 		DeferLabelPrefix: str(raw.DeferLabelPrefix),
 		PriorityField:    str(raw.PriorityField),
+		EffortField:      str(raw.EffortField),
 		DueField:         str(raw.DueField),
 	}
 	if err := raw.applyStartPromptAppend(&src, defaults); err != nil {
@@ -1564,6 +1574,7 @@ func applyJiraDefaults(src *Source, raw rawSource) {
 // Default GitHub native issue field names (matching GitHub's starter fields).
 const (
 	DefaultGitHubPriorityField = "Priority"
+	DefaultGitHubEffortField   = "Effort"
 	DefaultGitHubDeferField    = "Start date"
 	DefaultGitHubDueField      = "Target date"
 )
@@ -1574,6 +1585,9 @@ func applyGitHubDefaults(src *Source, raw rawSource) {
 	}
 	if raw.PriorityField == nil {
 		src.PriorityField = DefaultGitHubPriorityField
+	}
+	if raw.EffortField == nil {
+		src.EffortField = DefaultGitHubEffortField
 	}
 	if raw.DeferField == nil {
 		src.DeferField = DefaultGitHubDeferField
@@ -1827,8 +1841,8 @@ func copyStrings(in []string) []string {
 	return out
 }
 
-func copyPriorities(in map[string]int) map[string]int {
-	out := make(map[string]int, len(in))
+func copyMap[K comparable, V any](in map[K]V) map[K]V {
+	out := make(map[K]V, len(in))
 	for key, value := range in {
 		out[key] = value
 	}
@@ -1853,6 +1867,7 @@ func copyAgentRules(in []AgentRule) []AgentRule {
 		out[i] = AgentRule{
 			Name:      rule.Name,
 			Labels:    copyStrings(rule.Labels),
+			Effort:    copyStrings(rule.Effort),
 			AgentArgs: copyStrings(rule.AgentArgs),
 		}
 	}
