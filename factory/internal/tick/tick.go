@@ -21,6 +21,7 @@ import (
 	"github.com/chorong-sh/chorong/factory/internal/store"
 	"github.com/chorong-sh/chorong/factory/internal/syncer"
 	"github.com/chorong-sh/chorong/factory/internal/verify"
+	"github.com/chorong-sh/chorong/pkg/notify"
 )
 
 const (
@@ -118,6 +119,8 @@ type Engine struct {
 	Jobs    io.Writer
 	// Only, when non-empty, limits sync and picking to this source key (kind:name).
 	Only string
+	// Notifier receives structured tick/run lifecycle events. Nil or notify.Nop{} disables notifications.
+	Notifier notify.Notifier
 }
 
 func (e *Engine) validate(ctx context.Context) error {
@@ -186,37 +189,45 @@ func (e *Engine) Tick(ctx context.Context) error {
 		return errors.New("tick: expected a clock time, found zero")
 	}
 	if err := e.sync(ctx, at); err != nil {
+		e.emitError(ctx, at, "sync", e.Only, err)
 		return err
 	}
 	closed, err := e.merged(ctx, at)
 	if err != nil {
+		e.emitError(ctx, at, "settle", "", err)
 		return err
 	}
 	open, err := e.Pulls.OpenByMe(ctx)
 	if err != nil {
-		return fmt.Errorf("tick: open pull requests: %w", err)
+		err = fmt.Errorf("tick: open pull requests: %w", err)
+		e.emitError(ctx, at, "tick", "", err)
+		return err
 	}
 	if err := e.observe(ctx, at, open); err != nil {
+		e.emitError(ctx, at, "observe", "", err)
 		return err
 	}
 	if err := e.handOff(ctx, open); err != nil {
+		e.emitError(ctx, at, "hand-off", "", err)
 		return err
 	}
 	tabs, workspaces, panes, err := e.sessions(ctx)
 	if err != nil {
+		e.emitError(ctx, at, "sessions", "", err)
 		return err
 	}
 	ranked, err := e.ready(ctx, open, tabs, workspaces, closed)
 	if err != nil {
+		e.emitError(ctx, at, "ready", "", err)
 		return err
 	}
 	if e.Enqueue {
 		return e.enqueue(ctx, at, ranked)
 	}
 	if e.Config.HasLanes() {
-		return e.pickLanes(ctx, at, ranked, tabs, panes, open)
+		return e.pickLanes(ctx, at, ranked, tabs, workspaces, panes, open)
 	}
-	return e.pick(ctx, at, ranked, panes, open)
+	return e.pick(ctx, at, ranked, tabs, workspaces, panes, open)
 }
 
 func (e *Engine) sync(ctx context.Context, now time.Time) error {

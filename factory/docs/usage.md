@@ -1187,6 +1187,67 @@ Done and closed items are absent. A `blocks` link between an item and its own an
 
 The default does not write. `factory doctor` prints the same lines under `priority-inversion` and does not write. `factory priorities --apply` is the only way to raise a priority. It sets each blocker to the suggested rank on the source. `next`, `tick`, `start`, and `run` never change priority. Jira writes the priority name (`Highest` for rank 0, unless `priority_ranks` says otherwise). GitHub adds the single `priority_labels` label for that rank. A rank with no single name is an error and is not written.
 
+## Background service and notifications
+
+### Background service (`factory service`)
+
+Run `factory tick --apply` (or `factory run --apply`) as an OS-supervised background service without burning LLM tokens on idle ticks. `factory service` delegates to `pkg/service` and supports `launchd` (macOS LaunchAgents), `systemd` (Linux user services/timers), and `cron` (marker-delimited user crontab blocks):
+
+```sh
+factory service install --dry-run                 # preview rendered plist, systemd unit/timer, or crontab block
+factory service install                           # install and load using [service] defaults
+factory service install --mode daemon --interval 5m
+factory service install --backend cron --cron "*/15 * * * *" --all
+factory service status [--json]
+factory service start | stop | restart | uninstall
+```
+
+Configure defaults under `[service]` in `factory.toml` (all overridable via CLI flags):
+
+```toml
+[service]
+backend  = "auto"     # "auto" (default), "launchd", "systemd", or "cron"
+mode     = "schedule" # "schedule" (default: `factory tick --apply`) or "daemon" (`factory run --interval <interval> --apply`)
+interval = "10m"      # duration >= 1m (mutually exclusive with cron in schedule mode)
+# cron   = "*/10 * * * *" # optional 5-field cron expression (schedule mode only)
+# source = "github:myrepo" # optional source filter (--source); mutually exclusive with all = true
+# all    = false      # pass --all to tick/run (--all)
+```
+
+`factory service install` captures `PATH` entries for `factory`, `git`, `gh`, `herdr`, `agentbus`, and any configured `[[notify]]` binaries so supervised runs find the same tools as an interactive shell. `--dry-run` prints rendered unit files without touching disk or invoking the supervisor; `--no-load` writes unit files without loading or starting them. `cron` supports `schedule` mode only (`install`, `uninstall`, and `status`).
+
+### Notifications (`[[notify]]`)
+
+Configure one or more `[[notify]]` sinks in `factory.toml` to alert a human or wake an LLM coordinator only when intervention is needed:
+
+```toml
+[[notify]]
+kind   = "agentbus"
+to     = "coordinator"
+events = ["stuck", "error"]
+
+[[notify]]
+kind   = "decide"
+events = ["stuck"]
+
+[[notify]]
+kind = "command"
+argv = ["my-alert-hook", "--channel", "ops"]
+```
+
+Supported sink kinds are `agentbus`, `decide`, `command` (`argv` executed directly without a shell, JSON event on stdin), `stderr` (`text` or `jsonl`), `file` (`path` and `format`), and `none`. When `[[notify]]` is omitted, `factory` uses a no-op notifier.
+
+`factory tick` and `factory run` emit structured events with `source = "factory"`:
+
+- `started` (`info`): item claimed and worker launched.
+- `settled` (`info`): merged/completed item settled and tab closed.
+- `stuck` (`warn`): active `started` claim whose worker tab is `done`, `idle`, or missing without landing, or a checkout blocked (dirty tree, branch mismatch, commits ahead of base, or paused/needs-adopt lease) with no working agent for `[defaults] stuck_after` (default `30m`).
+- `error` (`error`): sync, settle, or start error.
+
+Persistent `stuck` conditions are tracked by episode key in SQLite (`notify_episodes`) so repeated ticks notify **once** per episode and automatically reset once the condition clears (or re-notify only if `[defaults] notify_cooldown` is positive and elapses). Notification delivery failures are logged as warnings and never abort `factory tick` or `factory run`.
+
+`factory doctor` validates `[service]` supervisor resolution (when `[service]` is present) and runs `notify.Check` preflight checks on all configured `[[notify]]` sinks (checking binaries on `PATH` and file target paths).
+
 ## Rollout
 
 These are the steps in [design.md](design.md) §14. Do them in order. The GitHub source in this repo is step 6's adapter; the prsync matching change in §13 is still a separate change in prsync.

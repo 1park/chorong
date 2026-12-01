@@ -22,6 +22,8 @@ import (
 	"github.com/chorong-sh/chorong/factory/internal/source"
 	"github.com/chorong-sh/chorong/factory/internal/store"
 	"github.com/chorong-sh/chorong/factory/internal/verify"
+	"github.com/chorong-sh/chorong/pkg/notify"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"github.com/chorong-sh/chorong/pkg/toolcli"
 )
 
@@ -106,6 +108,12 @@ func buildDoctorExtras(ctx context.Context, cmd *cobra.Command, st *store.Store,
 	extra := []toolcli.CheckResult{storeCheck, checkSourcesDoctor(ctx, cfg, cfgErr, offline)}
 	ghChecks, ghOnline := checkGitHubDoctor(ctx, cfg, cfgErr, offline)
 	extra = append(extra, ghChecks...)
+	if svcCheck, ok := checkServiceDoctor(ctx, cfg, cfgErr); ok {
+		extra = append(extra, svcCheck)
+	}
+	if notifyCheck, ok := checkNotifyDoctor(ctx, cfg, cfgErr); ok {
+		extra = append(extra, notifyCheck)
+	}
 	if cfgErr != nil || cfg == nil || st == nil {
 		return extra, nil
 	}
@@ -149,6 +157,78 @@ func openDoctorStore(ctx context.Context, cmd *cobra.Command) (*store.Store, too
 		Status: toolcli.StatusOK,
 		Detail: dbPath,
 	}
+}
+
+func checkServiceDoctor(ctx context.Context, cfg *config.Config, cfgErr error) (toolcli.CheckResult, bool) {
+	if cfgErr != nil || cfg == nil || !cfg.ServiceConfigured {
+		return toolcli.CheckResult{}, false
+	}
+	backend, err := pkgservice.Resolve(ctx, pkgservice.ResolveOptions{
+		Backend: cfg.Service.Backend,
+		Mode:    pkgservice.Mode(cfg.Service.Mode),
+		System:  testServiceSystem,
+	})
+	if err != nil {
+		return toolcli.CheckResult{
+			Name:   "service",
+			Status: toolcli.StatusFail,
+			Detail: err.Error(),
+			Hint:   "check [service] in factory.toml or host supervisor availability",
+		}, true
+	}
+	st, err := backend.Status(ctx, factoryServiceName)
+	if err != nil {
+		return toolcli.CheckResult{
+			Name:   "service",
+			Status: toolcli.StatusWarn,
+			Detail: fmt.Sprintf("%s (%s): status check failed: %v", backend.Name(), cfg.Service.Mode, err),
+			Hint:   "run `factory service status` to inspect",
+		}, true
+	}
+	state := "not installed"
+	if st.Installed {
+		if st.Running {
+			state = "installed, running"
+		} else {
+			state = "installed, idle"
+		}
+	}
+	return toolcli.CheckResult{
+		Name:   "service",
+		Status: toolcli.StatusOK,
+		Detail: fmt.Sprintf("%s (%s, %s)", backend.Name(), cfg.Service.Mode, state),
+	}, true
+}
+
+func checkNotifyDoctor(ctx context.Context, cfg *config.Config, cfgErr error) (toolcli.CheckResult, bool) {
+	if cfgErr != nil || cfg == nil || len(cfg.Notify) == 0 {
+		return toolcli.CheckResult{}, false
+	}
+	results := notify.Check(ctx, cfg.Notify, notify.BuildOptions{Runner: testNotifyRunner})
+	var failed, hints, okDetails []string
+	for _, r := range results {
+		if r.Status == notify.CheckFail {
+			failed = append(failed, fmt.Sprintf("sink[%d] (%s): %s", r.Index, r.Kind, r.Detail))
+			if r.Hint != "" {
+				hints = append(hints, r.Hint)
+			}
+			continue
+		}
+		okDetails = append(okDetails, fmt.Sprintf("%s: %s", r.Kind, r.Detail))
+	}
+	if len(failed) > 0 {
+		return toolcli.CheckResult{
+			Name:   "notify",
+			Status: toolcli.StatusFail,
+			Detail: strings.Join(failed, "; "),
+			Hint:   strings.Join(hints, "; "),
+		}, true
+	}
+	return toolcli.CheckResult{
+		Name:   "notify",
+		Status: toolcli.StatusOK,
+		Detail: fmt.Sprintf("%d sink(s) ready (%s)", len(results), strings.Join(okDetails, "; ")),
+	}, true
 }
 
 func checkSourcesDoctor(ctx context.Context, cfg *config.Config, cfgErr error, offline bool) toolcli.CheckResult {

@@ -34,6 +34,7 @@ import (
 // v16 adds the approvals table and items.content_hash for content-hash
 // pinning on untrusted-author issues.
 // v17 adds items.effort, a plain string for item effort (such as Low, Medium, High).
+// v18 adds notify_episodes for anti-spam deduplication of persistent alerts.
 var migrations = []string{
 	`CREATE TABLE items(source TEXT, id TEXT, title TEXT, url TEXT, type TEXT, state TEXT,
     done INTEGER, parent TEXT, labels_json TEXT, assignee TEXT, priority INTEGER,
@@ -79,6 +80,10 @@ var migrations = []string{
     content_hash TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY(source,item_id));
   ALTER TABLE items ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE items ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+	`CREATE TABLE notify_episodes(episode_key TEXT PRIMARY KEY, kind TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+    seen_count INTEGER NOT NULL DEFAULT 1, last_notified_at TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '')`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

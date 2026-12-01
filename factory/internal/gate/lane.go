@@ -36,6 +36,11 @@ type LaneResult struct {
 	Note string
 	// LeaseGate is the configured [lease] gate mode that applied.
 	LeaseGate string
+	// CheckoutReasons records checkout/lease-blocking reasons on local lanes.
+	CheckoutReasons []string
+	// HasWorkingAgent is true when a counted working agent or active lease
+	// holder is present in the lane checkout.
+	HasWorkingAgent bool
 }
 
 // CheckGlobal evaluates the checks that do not depend on a lane: hold
@@ -68,16 +73,24 @@ func CheckLane(ctx context.Context, in Inputs, lane Lane) LaneResult {
 	held, leaseNote := laneLeaseHolder(ctx, in, lane)
 	running, active := CountLane(in.ActiveClaims, lane.Name, in.Tabs, true, held)
 	var reasons []string
+	var ckReasons []string
+	hasWorking := false
 	note := ""
 	if lane.Machine == "" {
 		lease := leaseCheck(ctx, in, lane.Checkout)
-		workReasons, workNotes := singleWorkingReasons(in, lane.Checkout, lease)
+		hasWorking = leaseHasHolder(lease)
+		workReasons, workNotes, working := singleWorkingState(in, lane.Checkout, lease)
+		hasWorking = hasWorking || working
 		reasons = append(reasons, workReasons...)
 		if !lease.skipCheckout {
-			reasons = append(reasons, checkoutReasons(ctx, in, lane.Checkout)...)
+			ckReasons = checkoutReasons(ctx, in, lane.Checkout)
+			reasons = append(reasons, ckReasons...)
 		}
 		if lease.reason != "" {
 			reasons = append(reasons, lease.reason)
+			if leaseIsStuckState(lease) {
+				ckReasons = append(ckReasons, lease.reason)
+			}
 		}
 		notes := append([]string(nil), lease.notes...)
 		notes = append(notes, workNotes...)
@@ -86,6 +99,7 @@ func CheckLane(ctx context.Context, in Inputs, lane Lane) LaneResult {
 		}
 	} else {
 		reasons = workingReasons(in, lane.Checkout)
+		hasWorking = len(reasons) > 0
 		note = "checkout not checked on remote machine " + lane.Machine
 		switch in.LeaseGate {
 		case config.LeaseGateAuto, config.LeaseGateRequired, config.LeaseGateQueue, config.LeaseGateQueueRequired:
@@ -97,15 +111,17 @@ func CheckLane(ctx context.Context, in Inputs, lane Lane) LaneResult {
 	}
 	reasons = append(reasons, capReasons(lane, running, active)...)
 	return LaneResult{
-		Name:       lane.Name,
-		OK:         len(reasons) == 0,
-		Reasons:    reasons,
-		Workers:    running,
-		MaxWorkers: lane.MaxWorkers,
-		Active:     active,
-		MaxActive:  lane.MaxActive,
-		Note:       note,
-		LeaseGate:  in.LeaseGate,
+		Name:            lane.Name,
+		OK:              len(reasons) == 0,
+		Reasons:         reasons,
+		Workers:         running,
+		MaxWorkers:      lane.MaxWorkers,
+		Active:          active,
+		MaxActive:       lane.MaxActive,
+		Note:            note,
+		LeaseGate:       in.LeaseGate,
+		CheckoutReasons: ckReasons,
+		HasWorkingAgent: hasWorking,
 	}
 }
 

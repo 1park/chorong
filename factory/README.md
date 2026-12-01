@@ -144,6 +144,7 @@ factory run --interval 15m --apply
 | `owner` | Print the machine and tab of an item's latest claim (`--json`, `null` when never claimed). |
 | `settle` | Finish merged work without starting an agent. |
 | `run` | Repeat `tick` on an interval. |
+| `service` | Manage a background `factory` service (`install`, `uninstall`, `start`, `stop`, `restart`, `status`) via `launchd`, `systemd`, or `cron`. |
 | `release ID` | Undo a claim. |
 | `link` / `unlink` | Record or remove a "blocker blocks blocked" link. |
 | `file` | File a follow-up into the item's own source (`FACTORY_ITEM_SOURCE`, or `--source` for a coordinator) and print its new id. A Jira source takes `--project KEY` when no parent, `create_project`, or linked key gives the project. |

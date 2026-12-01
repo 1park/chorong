@@ -7,7 +7,9 @@ go_library(
         "claim.go",
         "config.go",
         "lanes.go",
+        "notify.go",
         "output.go",
+        "service.go",
         "trust.go",
         "validate.go",
         "workdir.go",
@@ -17,6 +19,8 @@ go_library(
     visibility = ["//factory:__subpackages__"],
     deps = [
         "//factory/internal/rank:go_default_library",
+        "//pkg/notify:go_default_library",
+        "//pkg/service:go_default_library",
         "@com_github_pelletier_go_toml_v2//:go_default_library",
     ],
 )
@@ -33,7 +37,9 @@ go_test(
         "lanes_test.go",
         "lease_test.go",
         "maxactive_test.go",
+        "notify_test.go",
         "output_test.go",
+        "service_test.go",
         "start_prompt_append_test.go",
         "trust_test.go",
         "wake_test.go",
@@ -46,6 +52,10 @@ go_test(
         "//factory/examples:jira-monorepo.toml",
     ],
     embed = [":go_default_library"],
+    deps = [
+        "//pkg/notify:go_default_library",
+        "//pkg/service:go_default_library",
+    ],
 )
 
 filegroup(

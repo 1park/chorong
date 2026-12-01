@@ -29,14 +29,21 @@ type candidate struct {
 	score rank.Score
 }
 
-func (e *Engine) pick(ctx context.Context, at time.Time, ranked []candidate, panes []herdr.Pane, open []gh.PR) error {
+func (e *Engine) pick(ctx context.Context, at time.Time, ranked []candidate, tabs []herdr.Tab, workspaces []herdr.Workspace, panes []herdr.Pane, open []gh.PR) error {
 	if len(ranked) == 0 {
+		e.checkStuck(ctx, at, tabs, workspaces, nil, nil)
 		return e.finish(ctx, at, outcomeIdle, "no ready items")
 	}
 	res, err := e.gate(ctx, at, ranked[0], panes, open)
 	if err != nil {
+		e.emitError(ctx, at, "gate", ranked[0].item.ID, err)
 		return err
 	}
+	e.checkStuck(ctx, at, tabs, workspaces, nil, []checkoutObservation{{
+		Checkout: ranked[0].cfg.Cwd,
+		Blocked:  !res.OK && !res.HasWorkingAgent && len(res.CheckoutReasons) > 0,
+		Reasons:  res.CheckoutReasons,
+	}})
 	if !res.OK {
 		if !e.Apply {
 			if err := e.writeBlocked(ranked[0]); err != nil {
@@ -138,7 +145,9 @@ func (e *Engine) startUpTo(ctx context.Context, at time.Time, ranked []candidate
 			lost = append(lost, cand.item.ID)
 			continue
 		}
-		return fmt.Errorf("tick: %w", err)
+		err = fmt.Errorf("tick: %w", err)
+		e.emitError(ctx, at, "start", cand.item.ID, err)
+		return err
 	}
 	if started > 0 {
 		return nil
@@ -223,7 +232,13 @@ func (e *Engine) afterStartOn(ctx context.Context, at time.Time, cand candidate,
 	if lane != "" {
 		line += " (lane " + lane + ")"
 	}
-	return e.finish(ctx, at, outcome, line)
+	if err := e.finish(ctx, at, outcome, line); err != nil {
+		return err
+	}
+	if e.Apply {
+		e.emitStarted(ctx, at, cand, lane, line)
+	}
+	return nil
 }
 
 func (e *Engine) ready(ctx context.Context, open []gh.PR, tabs []herdr.Tab, workspaces []herdr.Workspace, closed map[string]struct{}) ([]candidate, error) {

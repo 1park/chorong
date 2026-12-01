@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/chorong-sh/chorong/pkg/notify"
 )
 
 // DefaultPRTitlePattern is the default pull request title pattern for Jira
@@ -34,22 +36,25 @@ const (
 
 // Config is a loaded factory.toml.
 type Config struct {
-	Defaults   Defaults    `toml:"defaults"`
-	Worker     Worker      `toml:"worker"`
-	Sync       Sync        `toml:"sync"`
-	Gate       Gate        `toml:"gate"`
-	Lease      Lease       `toml:"lease"`
-	Output     Output      `toml:"output"`
-	Claim      Claim       `toml:"claim"`
-	AgentRules []AgentRule `toml:"agent_rule"` // First matching rule replaces Defaults.AgentArgs.
-	Sources    []Source    `toml:"source"`
+	Defaults   Defaults            `toml:"defaults"`
+	Worker     Worker              `toml:"worker"`
+	Sync       Sync                `toml:"sync"`
+	Gate       Gate                `toml:"gate"`
+	Lease      Lease               `toml:"lease"`
+	Output     Output              `toml:"output"`
+	Claim      Claim               `toml:"claim"`
+	Service    Service             `toml:"service"`
+	Notify     []notify.SinkConfig `toml:"notify"`
+	AgentRules []AgentRule         `toml:"agent_rule"` // First matching rule replaces Defaults.AgentArgs.
+	Sources    []Source            `toml:"source"`
 	// Lanes are the [[lane]] entries. Empty means one implicit local lane:
 	// every command then behaves as it did before lanes existed.
 	Lanes []Lane `toml:"lane"`
 	// LaneOrder is the [lanes] table.
-	LaneOrder    LaneOrder `toml:"lanes"`
-	Path         string    `toml:"-"` // File actually loaded.
-	CallerPaneID string    `toml:"-"` // HERDR_PANE_ID, read once by Load.
+	LaneOrder         LaneOrder `toml:"lanes"`
+	Path              string    `toml:"-"` // File actually loaded.
+	CallerPaneID      string    `toml:"-"` // HERDR_PANE_ID, read once by Load.
+	ServiceConfigured bool      `toml:"-"` // True when [service] was present in factory.toml.
 	// ItemSource is FACTORY_ITEM_SOURCE, the kind:name source of the item
 	// the calling worker was started on. Empty when unset. factory file
 	// files only into it.
@@ -340,6 +345,8 @@ type Defaults struct {
 	MinStartInterval time.Duration `toml:"min_start_interval"` // Default 10m.
 	FullSyncEvery    time.Duration `toml:"full_sync_every"`    // Default 24h.
 	StallAfter       time.Duration `toml:"stall_after"`        // Default 2h.
+	StuckAfter       time.Duration `toml:"stuck_after"`        // Default 30m. How long a blocked checkout persists before stuck notification.
+	NotifyCooldown   time.Duration `toml:"notify_cooldown"`    // Default 0 (notify once per episode until cleared).
 	ExcludeLabels    []string      `toml:"exclude_labels"`     // Default needs-human, blocked-external.
 	HumanLabels      []string      `toml:"human_labels"`       // Default needs-human. Not every exclude label.
 	SkipTypes        []string      `toml:"skip_types"`         // Default Epic.
@@ -885,18 +892,20 @@ func regularFile(path string, env Env) (bool, error) {
 // zero value. A nil pointer means the key was absent. A nil slice means the
 // key was absent; an empty slice means the key was set to an empty list.
 type rawConfig struct {
-	GHBin      *string     `toml:"gh_bin"`
-	Defaults   rawDefaults `toml:"defaults"`
-	Worker     rawWorker   `toml:"worker"`
-	Sync       rawSync     `toml:"sync"`
-	Gate       rawGate     `toml:"gate"`
-	Lease      rawLease    `toml:"lease"`
-	Output     rawOutput   `toml:"output"`
-	Claim      rawClaim    `toml:"claim"`
-	AgentRules []AgentRule `toml:"agent_rule"`
-	Sources    []rawSource `toml:"source"`
-	Lanes      []rawLane   `toml:"lane"`
-	LaneOrder  *rawLanes   `toml:"lanes"`
+	GHBin      *string             `toml:"gh_bin"`
+	Defaults   rawDefaults         `toml:"defaults"`
+	Worker     rawWorker           `toml:"worker"`
+	Sync       rawSync             `toml:"sync"`
+	Gate       rawGate             `toml:"gate"`
+	Lease      rawLease            `toml:"lease"`
+	Output     rawOutput           `toml:"output"`
+	Claim      rawClaim            `toml:"claim"`
+	Service    *rawService         `toml:"service"`
+	Notify     []notify.SinkConfig `toml:"notify"`
+	AgentRules []AgentRule         `toml:"agent_rule"`
+	Sources    []rawSource         `toml:"source"`
+	Lanes      []rawLane           `toml:"lane"`
+	LaneOrder  *rawLanes           `toml:"lanes"`
 }
 
 type rawLane struct {
@@ -980,6 +989,8 @@ type rawDefaults struct {
 	MinStartInterval *string  `toml:"min_start_interval"`
 	FullSyncEvery    *string  `toml:"full_sync_every"`
 	StallAfter       *string  `toml:"stall_after"`
+	StuckAfter       *string  `toml:"stuck_after"`
+	NotifyCooldown   *string  `toml:"notify_cooldown"`
 	ExcludeLabels    []string `toml:"exclude_labels"`
 	HumanLabels      []string `toml:"human_labels"`
 	SkipTypes        []string `toml:"skip_types"`
@@ -1106,6 +1117,10 @@ func (raw rawConfig) toConfig() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	serviceCfg, err := raw.Service.toService()
+	if err != nil {
+		return nil, err
+	}
 	cfg := &Config{
 		Defaults: defaults,
 		Worker:   workerCfg,
@@ -1119,13 +1134,16 @@ func (raw rawConfig) toConfig() (*Config, error) {
 			HoldTabs:    copyStrings(raw.Gate.HoldTabs),
 			HoldTTL:     holdTTL,
 		},
-		Lease:          raw.Lease.toLease(),
-		Output:         outputCfg,
-		Claim:          raw.Claim.toClaim(),
-		AgentRules:     copyAgentRules(raw.AgentRules),
-		Sources:        make([]Source, len(raw.Sources)),
-		workerAgentSet: raw.Worker.Agent != nil,
-		workerArgsSet:  raw.Worker.AgentArgs != nil,
+		Lease:             raw.Lease.toLease(),
+		Output:            outputCfg,
+		Claim:             raw.Claim.toClaim(),
+		Service:           serviceCfg,
+		ServiceConfigured: raw.Service != nil,
+		Notify:            copyNotifyConfigs(raw.Notify),
+		AgentRules:        copyAgentRules(raw.AgentRules),
+		Sources:           make([]Source, len(raw.Sources)),
+		workerAgentSet:    raw.Worker.Agent != nil,
+		workerArgsSet:     raw.Worker.AgentArgs != nil,
 	}
 	lanes, order, err := raw.toLanes()
 	if err != nil {
@@ -1291,6 +1309,14 @@ func (raw rawDefaults) toDefaults() (Defaults, error) {
 		return Defaults{}, err
 	}
 	d.StallAfter, err = parseDurationField("stall_after", raw.StallAfter, 2*time.Hour)
+	if err != nil {
+		return Defaults{}, err
+	}
+	d.StuckAfter, err = parseDurationField("stuck_after", raw.StuckAfter, 30*time.Minute)
+	if err != nil {
+		return Defaults{}, err
+	}
+	d.NotifyCooldown, err = parseDurationField("notify_cooldown", raw.NotifyCooldown, 0)
 	if err != nil {
 		return Defaults{}, err
 	}
@@ -1617,6 +1643,9 @@ func applyGitHubDefaults(src *Source, raw rawSource) {
 
 func expand(cfg *Config, env Env) error {
 	if err := expandGate(&cfg.Gate, env); err != nil {
+		return err
+	}
+	if err := expandNotify(cfg.Notify, env); err != nil {
 		return err
 	}
 	if cfg.Defaults.startPromptAppendFile {

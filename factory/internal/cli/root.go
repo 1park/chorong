@@ -72,6 +72,7 @@ func newRoot(ctx context.Context, stderr io.Writer) *cobra.Command {
 	root.AddCommand(newFileCmd(ctx))
 	root.AddCommand(newCloseCmd(ctx))
 	root.AddCommand(newDoctorCmd(ctx))
+	root.AddCommand(newServiceCmd(ctx))
 	root.AddCommand(newLogsCmd(ctx))
 	root.AddCommand(newStatsCmd(ctx))
 	return root

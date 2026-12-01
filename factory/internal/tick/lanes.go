@@ -76,8 +76,9 @@ func (e *Engine) claimLane(name string) (config.Lane, error) {
 // pickLanes checks the global gate once, then each lane in order, and
 // starts at most one item per lane that passes, while max_in_flight has room.
 // Each lane writes one line and one run row that names it.
-func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate, tabs []herdr.Tab, panes []herdr.Pane, open []gh.PR) error {
+func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate, tabs []herdr.Tab, workspaces []herdr.Workspace, panes []herdr.Pane, open []gh.PR) error {
 	if len(ranked) == 0 {
+		e.checkStuck(ctx, at, tabs, workspaces, nil, nil)
 		return e.finish(ctx, at, outcomeIdle, "no ready items")
 	}
 	claims, err := e.Store.ActiveClaims(ctx)
@@ -100,6 +101,7 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 		Now:            at,
 	}, e.Config.Defaults)
 	if !global.OK {
+		e.checkStuck(ctx, at, tabs, workspaces, nil, nil)
 		if len(global.Reasons) == 0 {
 			return errors.New("gate: expected reasons for a refusal, found none")
 		}
@@ -107,6 +109,8 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 	}
 	room := global.MaxInFlight - global.InFlight
 	taken := map[string]struct{}{}
+	snaps := machineSnaps{}
+	var observations []checkoutObservation
 	for _, lane := range e.Config.OrderedLanes() {
 		if room <= 0 {
 			line := fmt.Sprintf("lane %s: gate: max_in_flight %d reached by this tick's starts", lane.Name, global.MaxInFlight)
@@ -115,44 +119,62 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 			}
 			continue
 		}
-		didStart, err := e.tickLane(ctx, at, lane, ranked, claims, tabs, panes, global, taken)
+		didStart, obs, err := e.tickLane(ctx, at, lane, ranked, claims, tabs, panes, global, taken, snaps)
+		if obs != nil {
+			observations = append(observations, *obs)
+		}
 		if err != nil {
+			e.checkStuck(ctx, at, tabs, workspaces, snaps, observations)
 			return err
 		}
 		if didStart {
 			room--
 		}
 	}
+	e.checkStuck(ctx, at, tabs, workspaces, snaps, observations)
 	return nil
 }
 
 // tickLane checks one lane and starts the top ready item routed to it.
 // It reports whether an item was started (or would be, in a dry run).
 func (e *Engine) tickLane(ctx context.Context, at time.Time, lane config.Lane, ranked []candidate, claims []store.Claim,
-	tabs []herdr.Tab, panes []herdr.Pane, global gate.Result, taken map[string]struct{},
-) (bool, error) {
+	tabs []herdr.Tab, panes []herdr.Pane, global gate.Result, taken map[string]struct{}, snaps machineSnaps,
+) (bool, *checkoutObservation, error) {
 	view, err := e.checkLane(ctx, lane, claims, tabs, panes)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	res := view.result
+	var obs *checkoutObservation
+	if res.Skipped == "" && !lane.Remote() {
+		obs = &checkoutObservation{
+			Checkout: lane.Checkout,
+			Lane:     lane.Name,
+			Blocked:  !res.OK && !res.HasWorkingAgent && len(res.CheckoutReasons) > 0,
+			Reasons:  res.CheckoutReasons,
+		}
+	}
+	if res.Skipped == "" && lane.Remote() {
+		snaps[lane.Machine] = tabSnap{tabs: view.tabs}
+	}
 	switch {
 	case res.Skipped != "":
-		return false, e.finish(ctx, at, outcomeSkipped, fmt.Sprintf("lane %s: skipped: %s", lane.Name, res.Skipped))
+		return false, obs, e.finish(ctx, at, outcomeSkipped, fmt.Sprintf("lane %s: skipped: %s", lane.Name, res.Skipped))
 	case !res.OK:
-		return false, e.finish(ctx, at, outcomeGated, fmt.Sprintf("lane %s: gate: %s", lane.Name, joinParts(res.Reasons)))
+		return false, obs, e.finish(ctx, at, outcomeGated, fmt.Sprintf("lane %s: gate: %s", lane.Name, joinParts(res.Reasons)))
 	}
 	if res.Note != "" {
 		slog.Info("lane note", "lane", lane.Name, "note", res.Note)
 	}
 	cands, err := routedTo(e.Config, ranked, lane, taken)
 	if err != nil {
-		return false, err
+		return false, obs, err
 	}
 	if len(cands) == 0 {
-		return false, e.finish(ctx, at, outcomeIdle, fmt.Sprintf("lane %s: no ready items", lane.Name))
+		return false, obs, e.finish(ctx, at, outcomeIdle, fmt.Sprintf("lane %s: no ready items", lane.Name))
 	}
-	return e.startOnLane(ctx, at, view, cands, global, taken)
+	started, err := e.startOnLane(ctx, at, view, cands, global, taken)
+	return started, obs, err
 }
 
 // routedTo returns the ranked candidates that may start on lane and that
@@ -196,7 +218,9 @@ func (e *Engine) startOnLane(ctx context.Context, at time.Time, view laneCheck, 
 			lost = append(lost, cand.item.ID)
 			continue
 		}
-		return false, fmt.Errorf("tick: lane %s: %w", view.lane.Name, err)
+		err = fmt.Errorf("tick: lane %s: %w", view.lane.Name, err)
+		e.emitError(ctx, at, "start", cand.item.ID, err)
+		return false, err
 	}
 	line := fmt.Sprintf("lane %s: lost the claim race for %s", view.lane.Name, strings.Join(lost, ", "))
 	return false, e.finish(ctx, at, outcomeLost, line)

@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "go_default_test",
     srcs = [
+        "checkout_state_test.go",
         "flight_test.go",
         "gate_test.go",
         "hold_test.go",

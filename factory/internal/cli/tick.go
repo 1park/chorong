@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"time"
@@ -21,7 +22,11 @@ import (
 	"github.com/chorong-sh/chorong/factory/internal/store"
 	"github.com/chorong-sh/chorong/factory/internal/tick"
 	"github.com/chorong-sh/chorong/factory/internal/verify"
+	"github.com/chorong-sh/chorong/pkg/notify"
 )
+
+// testNotifyRunner overrides external command execution for notify sinks in tests.
+var testNotifyRunner notify.Runner
 
 func newTickCmd(ctx context.Context) *cobra.Command {
 	var apply, enqueue bool
@@ -116,6 +121,12 @@ func runTick(ctx context.Context, cmd *cobra.Command, apply, enqueue bool, scope
 			eng.Apply = false
 			eng.Jobs = cmd.OutOrStdout()
 			eng.Out = cmd.ErrOrStderr()
+		} else {
+			notifier, err := buildNotifier(eng.Config, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			eng.Notifier = notifier
 		}
 		return eng.Tick(ctx)
 	})
@@ -133,7 +144,22 @@ func runLoop(ctx context.Context, cmd *cobra.Command, interval time.Duration, ap
 	ctx, stop := signal.NotifyContext(ctx, unix.SIGINT, unix.SIGTERM)
 	defer stop()
 	return runEngine(ctx, cmd, apply, scope, func(ctx context.Context, eng *tick.Engine) error {
+		notifier, err := buildNotifier(eng.Config, cmd.ErrOrStderr())
+		if err != nil {
+			return err
+		}
+		eng.Notifier = notifier
 		return eng.Run(ctx, interval)
+	})
+}
+
+func buildNotifier(cfg *config.Config, stderr io.Writer) (notify.Notifier, error) {
+	if cfg == nil || len(cfg.Notify) == 0 {
+		return nil, nil
+	}
+	return notify.Build(cfg.Notify, notify.BuildOptions{ //nolint:wrapcheck // pkg/notify error already includes sink index
+		Runner: testNotifyRunner,
+		Stderr: stderr,
 	})
 }
 

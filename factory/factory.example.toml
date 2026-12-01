@@ -21,6 +21,8 @@ dry_run            = true # tick/start need --apply unless false
 # agent_busy_timeout  = "20s" # retry herdr agent start while the new pane shell is busy
 # agent_ready_timeout = "60s" # wait for the new agent to be idle before the prompt
 # agent_ready_settle  = "1s"  # pause after that idle
+# stuck_after         = "30m" # how long a blocked checkout persists before a stuck notification
+# notify_cooldown     = "0s"  # re-notify interval for persistent stuck alerts (0 = notify once until cleared)
 
 # [sync]
 # max_age = "15m" # 0, the default, never auto-syncs. A source max_age overrides this.
@@ -63,6 +65,32 @@ dry_run            = true # tick/start need --apply unless false
 
 # [output]
 # mode = "pr" # "pr" (default: create pull request) or "merge" (rebase onto base and push linear history); may also go in [source.output] or [lane.output]
+
+# [service]
+# backend  = "auto"     # "auto" (default), "launchd", "systemd", or "cron"
+# mode     = "schedule" # "schedule" (default: periodic `factory tick --apply`) or "daemon" (`factory run --apply`)
+# interval = "10m"      # duration >= 1m (mutually exclusive with cron in schedule mode)
+# # cron   = "*/10 * * * *" # optional 5-field cron expression for schedule mode
+# # source = "github:experimental" # optional source filter
+# # all    = false      # set true to pass --all instead of cwd-scoping
+
+# [[notify]]
+# kind   = "agentbus"
+# to     = "coordinator"
+# events = ["stuck", "error"]
+#
+# [[notify]]
+# kind   = "decide"
+# events = ["stuck"]
+#
+# [[notify]]
+# kind = "command"
+# argv = ["my-alert-hook", "--channel", "ops"]
+#
+# [[notify]]
+# kind   = "file"
+# path   = "~/.local/state/factory/notify.jsonl"
+# format = "jsonl"
 
 # [claim]
 # # Safety checks on factory start (closed/done items are always refused):

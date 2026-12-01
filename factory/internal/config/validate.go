@@ -44,12 +44,24 @@ func validate(cfg *Config, env Env) error {
 			return err
 		}
 	}
-	return validateLaneOverrides(cfg)
+	if err := validateLaneOverrides(cfg); err != nil {
+		return err
+	}
+	return validateService(cfg)
 }
 
 func validateTop(cfg *Config) error {
 	if cfg.Sync.MaxAge < 0 {
 		return fmt.Errorf("sync.max_age: expected a non-negative duration, found %s", cfg.Sync.MaxAge)
+	}
+	if cfg.Defaults.StuckAfter < 0 {
+		return fmt.Errorf("defaults.stuck_after: expected a non-negative duration, found %s", cfg.Defaults.StuckAfter)
+	}
+	if cfg.Defaults.NotifyCooldown < 0 {
+		return fmt.Errorf("defaults.notify_cooldown: expected a non-negative duration, found %s", cfg.Defaults.NotifyCooldown)
+	}
+	if err := validateNotify(cfg.Notify); err != nil {
+		return err
 	}
 	if err := validateGate(cfg.Gate); err != nil {
 		return err

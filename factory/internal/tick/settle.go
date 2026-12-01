@@ -338,6 +338,9 @@ func (e *Engine) settleOne(ctx context.Context, target settleTarget, snaps machi
 			return err
 		}
 	}
+	if at, err := e.clock(); err == nil {
+		e.emitSettled(ctx, at, target, lane)
+	}
 	return nil
 }
 

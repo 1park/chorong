@@ -117,6 +117,13 @@ type Result struct {
 	Notes []string `json:"notes,omitempty"`
 	// LeaseGate is the configured [lease] gate mode that applied.
 	LeaseGate string `json:"leaseGate,omitempty"`
+	// CheckoutReasons records checkout/lease-blocking reasons (dirty tree,
+	// branch mismatch, unpushed commits, paused/needs-adopt lease) for stuck
+	// detection without changing JSON output.
+	CheckoutReasons []string `json:"-"`
+	// HasWorkingAgent is true when a counted working agent or active lease
+	// holder is present in the target checkout.
+	HasWorkingAgent bool `json:"-"`
 }
 
 // Check reports whether it is safe to start another agent in cwd.
@@ -128,28 +135,39 @@ func Check(ctx context.Context, in Inputs, cwd string, d config.Defaults) Result
 	reasons = append(reasons, holdTabReasons(in)...)
 	lease := leaseCheck(ctx, in, cwd)
 	notes := slices.Clone(lease.notes)
+	hasWorking := leaseHasHolder(lease)
 	if in.MaxWorkers > 1 {
-		reasons = append(reasons, parallelWorkingReasons(in, cwd)...)
+		workReasons, working := parallelWorkingState(in, cwd)
+		reasons = append(reasons, workReasons...)
+		hasWorking = hasWorking || working
 	} else {
-		workReasons, workNotes := singleWorkingReasons(in, cwd, lease)
+		workReasons, workNotes, working := singleWorkingState(in, cwd, lease)
 		reasons = append(reasons, workReasons...)
 		notes = append(notes, workNotes...)
+		hasWorking = hasWorking || working
 	}
+	var ckReasons []string
 	if !lease.skipCheckout {
-		reasons = append(reasons, checkoutReasons(ctx, in, cwd)...)
+		ckReasons = checkoutReasons(ctx, in, cwd)
+		reasons = append(reasons, ckReasons...)
 	}
 	if lease.reason != "" {
 		reasons = append(reasons, lease.reason)
+		if leaseIsStuckState(lease) {
+			ckReasons = append(ckReasons, lease.reason)
+		}
 	}
 	reasons, flight, counted := applyFlight(reasons, in, d)
 	if elapsed := in.Now.Sub(in.LastStartedAt); elapsed < d.MinStartInterval {
 		reasons = append(reasons, fmt.Sprintf("last start %s ago (min %s)", elapsed, d.MinStartInterval))
 	}
 	return finishFlight(Result{
-		OK:        len(reasons) == 0,
-		Reasons:   reasons,
-		Notes:     notes,
-		LeaseGate: in.LeaseGate,
+		OK:              len(reasons) == 0,
+		Reasons:         reasons,
+		Notes:           notes,
+		LeaseGate:       in.LeaseGate,
+		CheckoutReasons: ckReasons,
+		HasWorkingAgent: hasWorking,
 	}, flight, counted, d.MaxInFlight)
 }
 
@@ -192,49 +210,65 @@ func workingReasons(in Inputs, cwd string) []string {
 }
 
 func singleWorkingReasons(in Inputs, cwd string, lease leaseOutcome) ([]string, []string) {
+	reasons, notes, _ := singleWorkingState(in, cwd, lease)
+	return reasons, notes
+}
+
+func singleWorkingState(in Inputs, cwd string, lease leaseOutcome) ([]string, []string, bool) {
 	if reason := validateWorkingInputs(in); reason != "" {
-		return []string{reason}, nil
+		return []string{reason}, nil, false
 	}
 	byID, reason := tabIndex(in.Tabs)
 	if reason != "" {
-		return []string{reason}, nil
+		return []string{reason}, nil, false
 	}
 	roots, reason := checkoutRoots(in, cwd)
 	if reason != "" {
-		return []string{reason}, nil
+		return []string{reason}, nil, false
 	}
 	ignoredPanes := stringSet(in.IgnorePanes)
 	missing := missingPaneTabs(in, byID, ignoredPanes)
 	tabReasons := countedWorkingTabs(in, byID, roots, ignoredPanes)
+	hasWorking := len(tabReasons) > 0
 	if lease.guarded {
 		if len(tabReasons) > 0 {
-			return missing, []string{skipWorkingNote(cwd, in.LeaseGate, lease.status)}
+			return missing, []string{skipWorkingNote(cwd, in.LeaseGate, lease.status)}, true
 		}
-		return missing, nil
+		return missing, nil, false
 	}
-	return append(tabReasons, missing...), nil
+	return append(tabReasons, missing...), nil, hasWorking
 }
 
-func parallelWorkingReasons(in Inputs, cwd string) []string {
+func parallelWorkingState(in Inputs, cwd string) ([]string, bool) {
 	if reason := validateWorkingInputs(in); reason != "" {
-		return []string{reason}
+		return []string{reason}, false
 	}
 	byID, reason := tabIndex(in.Tabs)
 	if reason != "" {
-		return []string{reason}
+		return []string{reason}, false
 	}
 	roots, reason := checkoutRoots(in, cwd)
 	if reason != "" {
-		return []string{reason}
+		return []string{reason}, false
 	}
 	if missing := missingPaneTabs(in, byID, stringSet(in.IgnorePanes)); len(missing) > 0 {
-		return missing
+		return missing, false
 	}
+	ignoredPanes := stringSet(in.IgnorePanes)
+	hasWorking := len(countedWorkingTabs(in, byID, roots, ignoredPanes)) > 0
 	running := countRunningWorkers(in, byID, roots)
 	if running >= in.MaxWorkers {
-		return []string{fmt.Sprintf("%d running workers (max_workers %d)", running, in.MaxWorkers)}
+		return []string{fmt.Sprintf("%d running workers (max_workers %d)", running, in.MaxWorkers)}, hasWorking
 	}
-	return nil
+	return nil, hasWorking
+}
+
+func leaseHasHolder(lease leaseOutcome) bool {
+	return lease.guarded && (lease.status.State == agentbus.StateHeld || lease.status.State == agentbus.StateReleasing)
+}
+
+func leaseIsStuckState(lease leaseOutcome) bool {
+	return lease.guarded && (lease.status.State == agentbus.StatePaused || lease.status.State == agentbus.StateNeedsAdopt)
 }
 
 func countRunningWorkers(in Inputs, byID map[string]herdr.Tab, roots []string) int {
