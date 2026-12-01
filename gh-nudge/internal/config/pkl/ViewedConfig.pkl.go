@@ -19,6 +19,10 @@ type ViewedConfig struct {
 	// only UNVIEWED files.
 	RemarkDismissed bool `pkl:"remark_dismissed"`
 
+	// When true, dry runs (without --apply) still apply viewed file marks for
+	// real while keeping approvals and hand-offs as dry runs.
+	ApplyInDryRun bool `pkl:"apply_in_dry_run"`
+
 	// Rules. A file is marked when any rule selects it and never_mark does not.
 	Rules []ViewedRule `pkl:"rules"`
 }

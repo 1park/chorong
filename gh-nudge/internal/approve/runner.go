@@ -54,6 +54,9 @@ type Client interface {
 type Options struct {
 	// Apply approves and hands off for real. Without it, the run is a dry run.
 	Apply bool
+	// ApplyViewedOnly marks files viewed for real while keeping approvals and
+	// hand-offs as dry runs. Cannot be combined with Apply.
+	ApplyViewedOnly bool
 	// Explain prints every condition of every rule with the value it saw.
 	Explain bool
 	// PR evaluates one pull request, owner/repo#N or a URL, instead of searching.
@@ -174,6 +177,9 @@ func clientGraphQLCalls(c Client) int {
 // Run evaluates the pull requests and returns an error when any of them had
 // an error. A failed pull request does not stop the others.
 func (r *Runner) Run(opts Options) error {
+	if opts.Apply && opts.ApplyViewedOnly {
+		return errors.New("--apply and --apply-viewed-only cannot be used together")
+	}
 	started := r.now()
 	startCalls := clientGraphQLCalls(r.Client)
 	viewer, err := r.Client.ViewerLogin()
@@ -924,7 +930,8 @@ func (r *Runner) applyOutcome(res *evalOutcome, viewer string, opts Options, sin
 		res.entry.Reason = "requested only through " + res.viaTeam + "; no requested_via_team rule matched"
 		return !single && !opts.Explain
 	}
-	r.markViewed(&res.entry, res.pr, viewer, opts.Apply, res.st, nil)
+	applyViewed := opts.Apply || opts.ApplyViewedOnly || r.Viewed.ApplyInDryRun
+	r.markViewed(&res.entry, res.pr, viewer, applyViewed, res.st, nil)
 	return false
 }
 
@@ -1146,21 +1153,35 @@ func leftForHuman(entry LogEntry) bool {
 	}
 }
 
+// viewedVerb returns the display verb for entry's viewed paths, or "".
+func viewedVerb(entry LogEntry) string {
+	if len(entry.Paths) == 0 {
+		return ""
+	}
+	switch entry.Action {
+	case ActionMarkViewed:
+		return ActionMarkViewed
+	case ActionWouldMarkViewed:
+		return ActionWouldMarkViewed
+	case ActionApproved, ActionHandoff, ActionWouldApprove, ActionWouldHandoff:
+		for _, extra := range entry.ExtraLogs {
+			if extra.Action == ActionMarkViewed || extra.Action == ActionWouldMarkViewed {
+				return extra.Action
+			}
+		}
+		if entry.Action == ActionApproved || entry.Action == ActionHandoff {
+			return ActionMarkViewed
+		}
+		return ActionWouldMarkViewed
+	default:
+		return ""
+	}
+}
+
 // writeViewed writes how many files were marked, and with explain their paths.
 func writeViewed(out *strings.Builder, entry LogEntry, explain bool) {
-	var verb string
-	switch entry.Action {
-	case ActionWouldMarkViewed, ActionWouldApprove, ActionWouldHandoff:
-		if len(entry.Paths) == 0 {
-			return
-		}
-		verb = ActionWouldMarkViewed
-	case ActionMarkViewed, ActionApproved, ActionHandoff:
-		if len(entry.Paths) == 0 {
-			return
-		}
-		verb = ActionMarkViewed
-	default:
+	verb := viewedVerb(entry)
+	if verb == "" {
 		return
 	}
 	fmt.Fprintf(out, "    %s: %d files\n", verb, len(entry.Paths))

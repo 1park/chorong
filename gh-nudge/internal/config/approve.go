@@ -98,6 +98,9 @@ type ViewedConfig struct {
 	// RemarkDismissed re-marks DISMISSED files matched by viewed rules.
 	// Defaults to true; set to false to only mark UNVIEWED files.
 	RemarkDismissed bool
+	// ApplyInDryRun applies viewed marks for real during dry runs (without --apply),
+	// while keeping approvals and hand-offs as dry runs.
+	ApplyInDryRun bool
 	// Rules select the files. A file is marked when any rule selects it
 	// and NeverMark does not.
 	Rules []ViewedRule
@@ -313,6 +316,7 @@ func convertViewed(src pklconfig.ViewedConfig) ViewedConfig {
 		MaxMarksPerRun:  src.MaxMarksPerRun,
 		NeverMark:       cloneStrings(src.NeverMark),
 		RemarkDismissed: src.RemarkDismissed,
+		ApplyInDryRun:   src.ApplyInDryRun,
 	}
 	for _, rule := range src.Rules {
 		out.Rules = append(out.Rules, ViewedRule{

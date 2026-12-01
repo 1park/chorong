@@ -188,6 +188,7 @@ approve {
 viewed {
   enabled = true
   // remark_dismissed = false
+  // apply_in_dry_run = true
   never_mark { "**/*.go"; "**/*.py"; "**/*.proto" }
   rules {
     new { name = "locks"; paths_match { "**/*.lock"; "**/go.sum"; "**/pnpm-lock.yaml" } }

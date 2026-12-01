@@ -114,3 +114,53 @@ func TestRunOpenExitCodes(t *testing.T) {
 		}
 	})
 }
+
+func TestRunMainFlags(t *testing.T) {
+	t.Run("apply-viewed-only with apply exits 2", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		called := false
+		code := runMainWith("gh-approve", []string{"--apply", "--apply-viewed-only"}, &out, &errOut, "", func(string, approve.Options, bool, bool) error {
+			called = true
+			return nil
+		})
+		if code != 2 {
+			t.Fatalf("exit code = %d, want 2 (stderr=%q)", code, errOut.String())
+		}
+		if called {
+			t.Fatal("runFn was called on conflicting flags")
+		}
+		if !strings.Contains(errOut.String(), "--apply-viewed-only") || !strings.Contains(errOut.String(), "Usage:") {
+			t.Fatalf("stderr = %q", errOut.String())
+		}
+	})
+
+	t.Run("apply-viewed-only passes option with and without pr", func(t *testing.T) {
+		var gotOpts approve.Options
+		var out, errOut bytes.Buffer
+		code := runMainWith("gh-approve", []string{"--apply-viewed-only", "--pr", "acme/widgets#12"}, &out, &errOut, "", func(_ string, opts approve.Options, _, _ bool) error {
+			gotOpts = opts
+			return nil
+		})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, errOut.String())
+		}
+		if !gotOpts.ApplyViewedOnly || gotOpts.Apply || gotOpts.PR != "acme/widgets#12" {
+			t.Fatalf("opts = %+v", gotOpts)
+		}
+	})
+
+	t.Run("default dry run leaves apply flags false", func(t *testing.T) {
+		var gotOpts approve.Options
+		var out, errOut bytes.Buffer
+		code := runMainWith("gh-approve", nil, &out, &errOut, "", func(_ string, opts approve.Options, _, _ bool) error {
+			gotOpts = opts
+			return nil
+		})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if gotOpts.Apply || gotOpts.ApplyViewedOnly {
+			t.Fatalf("opts = %+v", gotOpts)
+		}
+	})
+}

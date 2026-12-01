@@ -194,8 +194,23 @@ func TestLoadPklApproveDefaults(t *testing.T) {
 		cfg.Approve.PatchMaxAddedLines != DefaultPatchMaxAddedLines || DefaultPatchMaxAddedLines != 5000 {
 		t.Fatalf("approve patch cap = %d %d", cfg.Approve.PatchMaxFiles, cfg.Approve.PatchMaxAddedLines)
 	}
-	if cfg.Viewed.Enabled || cfg.Viewed.MaxMarksPerRun != DefaultMaxMarksPerRun || DefaultMaxMarksPerRun != 200 || !cfg.Viewed.RemarkDismissed || !DefaultRemarkDismissed || len(cfg.Viewed.Rules) != 0 {
+	if cfg.Viewed.Enabled || cfg.Viewed.MaxMarksPerRun != DefaultMaxMarksPerRun || DefaultMaxMarksPerRun != 200 || !cfg.Viewed.RemarkDismissed || !DefaultRemarkDismissed || cfg.Viewed.ApplyInDryRun || len(cfg.Viewed.Rules) != 0 {
 		t.Fatalf("viewed = %+v", cfg.Viewed)
+	}
+}
+
+func TestLoadPklViewedApplyInDryRun(t *testing.T) {
+	cfg, err := LoadConfig(writeApprovePkl(t, `
+viewed {
+  enabled = true
+  apply_in_dry_run = true
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Viewed.Enabled || !cfg.Viewed.ApplyInDryRun {
+		t.Fatalf("viewed = %+v, want Enabled=true ApplyInDryRun=true", cfg.Viewed)
 	}
 }
 

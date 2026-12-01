@@ -21,6 +21,9 @@ request that requests only a team you belong to, unless a rule sets
   # Approve for real
   gh-approve --apply
 
+  # Apply viewed file marks for real while keeping approvals and hand-offs as dry runs
+  gh-approve --apply-viewed-only
+
   # Evaluate one pull request and print every condition with the value it saw
   gh-approve --pr acme/widgets#12 --explain
   gh-approve --pr https://github.com/acme/widgets/pull/12
@@ -400,7 +403,8 @@ When `mark_viewed_on_pass` is `true` (the default), any file whose check returns
 the pull request as a whole is left for a human). `DISMISSED` files (changed
 since last viewed) are re-marked when they pass on the new diff, and logged
 with `re-mark after change`. `VIEWED` files are skipped, `viewed.never_mark`
-still wins, marking happens only with `--apply` (dry run reports
+still wins, marking happens with `--apply`, `--apply-viewed-only`, or
+`viewed.apply_in_dry_run = true` (a plain dry run reports
 `would_mark_viewed`), it shares `viewed.max_marks_per_run`, and each mark is
 logged as `mark_viewed` with the passing `file_checks` pattern.
 
@@ -574,13 +578,16 @@ ago)~, `agent: defer (cached)`, or `agent: approve (fresh)`. `--explain` adds
 
 ## Safety
 
-- **Dry run by default.** Only `--apply` approves, hands off, or marks files
-  viewed. A dry run makes no writes.
-- **Head pinning.** gh-approve evaluates one head SHA. With `--apply`, it reads
-  the head again just before it approves. If the head moved, it skips the pull
-  request and says so. The approval is posted with `gh api` to the pull
-  request reviews endpoint, with `event=APPROVE` and `commit_id` set to the
-  evaluated head SHA.
+- **Dry run by default.** Only `--apply` approves or hands off. Viewed file
+  marks are written with `--apply`, `--apply-viewed-only`, or
+  `viewed.apply_in_dry_run = true` in config (`--apply` and
+  `--apply-viewed-only` cannot be combined). Without them, a dry run makes no
+  writes.
+- **Head pinning.** gh-approve evaluates one head SHA. Before approving,
+  handing off, or marking files viewed for real, it reads the head again. If
+  the head moved, it skips the pull request and says so. The approval is posted
+  with `gh api` to the pull request reviews endpoint, with `event=APPROVE` and
+  `commit_id` set to the evaluated head SHA.
 - **Fail loud.**
   - A `gh` error stops that pull request with a clear error. The other pull
     requests still run, and gh-approve exits non-zero.
@@ -748,7 +755,13 @@ rule marks nothing. With `--explain`, each file matched through the list prints
   or hand-off rule took is not marked.
 - CODEOWNERS and team members are read the same way as a hand-off coverage
   check. If either cannot be read, that pull request is not marked.
-- With `--apply`, gh-approve re-reads the head and skips the pull request if
-  it moved, then runs one `markFileAsViewed` mutation per file through `gh`.
-  A dry run prints `would_mark_viewed: N files` and, with `--explain`, the
-  paths. The audit action is `mark_viewed` or `would_mark_viewed`.
+- With `--apply`, `--apply-viewed-only`, or `viewed.apply_in_dry_run = true`,
+  gh-approve re-reads the head and skips the pull request if it moved, then
+  runs one `markFileAsViewed` mutation per file through `gh`. With
+  `--apply-viewed-only` (or `viewed.apply_in_dry_run = true` without
+  `--apply`), approvals and hand-offs stay `would_approve` / `would_handoff`
+  while viewed marks (both `viewed` rules and `mark_viewed_on_pass`
+  `file_checks`) are applied and logged as `mark_viewed` so
+  `gh-approve history --action mark_viewed` lists them. A plain dry run prints
+  `would_mark_viewed: N files` and, with `--explain`, the paths. The audit
+  action is `mark_viewed` or `would_mark_viewed`.

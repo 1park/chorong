@@ -42,6 +42,7 @@ type fakeClient struct {
 	approveErr    error
 	approvals     []approval
 	markErr       error
+	markErrByPR   map[int]error
 	marks         []viewedMark
 	diffErr       error
 	diffReads     int
@@ -389,6 +390,9 @@ func (f *fakeClient) MarkFileAsViewed(ref github.PullRef, id, path string) error
 	defer f.mu.Unlock()
 	if f.markErr != nil {
 		return f.markErr
+	}
+	if err := f.markErrByPR[ref.Number]; err != nil {
+		return err
 	}
 	f.marks = append(f.marks, viewedMark{ref: ref, id: id, path: path})
 	if pr, ok := f.prs[ref.Number]; ok && len(pr.Files) > 0 {

@@ -48,7 +48,7 @@ func (r *Runner) markViewed(entry *LogEntry, pr github.ApprovalPullRequest, view
 		err    error
 	)
 	if apply {
-		if entry.Action == ActionManual && !r.pinHead(entry, pr) {
+		if entry.Action != ActionApproved && entry.Action != ActionHandoff && !r.pinHead(entry, pr) {
 			return
 		}
 		marked, err = r.markPaths(pr, paths)
@@ -64,7 +64,7 @@ func (r *Runner) markViewed(entry *LogEntry, pr github.ApprovalPullRequest, view
 func (r *Runner) recordMarkedViewed(entry *LogEntry, marked []string, fcPatterns, notes map[string]string, apply, capped bool, markErr error) {
 	patterns := filterPatterns(fcPatterns, marked)
 	if markErr != nil {
-		if entry.Action == ActionManual {
+		if entry.Action != ActionApproved && entry.Action != ActionHandoff {
 			entry.Paths = marked
 			entry.FileCheckPatterns = patterns
 			entry.PathNotes = notes

@@ -18,6 +18,9 @@
 //	# Approve for real
 //	gh-approve --apply
 //
+//	# Apply viewed file marks for real, without approving or handing off
+//	gh-approve --apply-viewed-only
+//
 //	# Evaluate one pull request and print every condition
 //	gh-approve --pr acme/widgets#12 --explain
 //
@@ -113,6 +116,12 @@ func main() {
 			os.Exit(runOpen(os.Args[2:]))
 		}
 	}
+	os.Exit(runMainWith(os.Args[0], os.Args[1:], os.Stdout, os.Stderr, os.Getenv("NO_COLOR"), run))
+}
+
+func runMainWith(prog string, args []string, out, errOut io.Writer, noColor string, runFn func(string, approve.Options, bool, bool) error) int {
+	fs := flag.NewFlagSet(prog, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	var (
 		configPath      string
 		opts            approve.Options
@@ -122,42 +131,58 @@ func main() {
 		noCache         bool
 		color           string
 	)
-	flag.StringVar(&configPath, "config", "", "Path to config file (default ~/.config/gh-nudge/config.pkl)")
-	flag.DurationVar(&maxDuration, "max-duration", 0, "Stop starting pull requests after this duration (also configurable as approve.max_duration)")
-	flag.IntVar(&loadConcurrency, "load-concurrency", 0, "Maximum concurrent uncached PR loads (default from approve.load_concurrency, 4)")
-	flag.BoolVar(&opts.Apply, "apply", false, "Approve, hand off, and mark files viewed for real. Without it, gh-approve is a dry run")
-	flag.StringVar(&opts.PR, "pr", "", "Evaluate one pull request: owner/repo#N or a URL")
-	flag.BoolVar(&opts.Explain, "explain", false, "Print every condition of every rule with the value it saw")
-	flag.BoolVar(&noAgentCache, "no-agent-cache", false, "Run agent commands without reading or writing the decision cache")
-	flag.BoolVar(&noCache, "no-cache", false, "Bypass the per-commit PR facts cache")
-	flag.StringVar(&color, "color", approve.ColorAuto, "Color the status markers: auto (only on a terminal), always, or never. NO_COLOR turns color off")
-	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: %s [--apply] [--pr <owner/repo#N | URL>] [--explain] [--no-cache] [--no-agent-cache] [--load-concurrency N] [--color auto|always|never] [--config <path>]\n       %s history [--days N] [--action approved|handoff|mark_viewed|all] [--rule NAME] [--json] [--no-state] [--no-links]\n       %s open [--print] [--config <path>] <number | owner/repo#N | URL>\n\n", os.Args[0], os.Args[0], os.Args[0])
-		flag.PrintDefaults()
+	fs.StringVar(&configPath, "config", "", "Path to config file (default ~/.config/gh-nudge/config.pkl)")
+	fs.DurationVar(&maxDuration, "max-duration", 0, "Stop starting pull requests after this duration (also configurable as approve.max_duration)")
+	fs.IntVar(&loadConcurrency, "load-concurrency", 0, "Maximum concurrent uncached PR loads (default from approve.load_concurrency, 4)")
+	fs.BoolVar(&opts.Apply, "apply", false, "Approve, hand off, and mark files viewed for real. Without it, gh-approve is a dry run")
+	fs.BoolVar(&opts.ApplyViewedOnly, "apply-viewed-only", false, "Mark files viewed for real while keeping approvals and hand-offs as dry runs. Cannot be combined with --apply")
+	fs.StringVar(&opts.PR, "pr", "", "Evaluate one pull request: owner/repo#N or a URL")
+	fs.BoolVar(&opts.Explain, "explain", false, "Print every condition of every rule with the value it saw")
+	fs.BoolVar(&noAgentCache, "no-agent-cache", false, "Run agent commands without reading or writing the decision cache")
+	fs.BoolVar(&noCache, "no-cache", false, "Bypass the per-commit PR facts cache")
+	fs.StringVar(&color, "color", approve.ColorAuto, "Color the status markers: auto (only on a terminal), always, or never. NO_COLOR turns color off")
+	fs.Usage = func() {
+		fmt.Fprintf(errOut, "Usage: %s [--apply | --apply-viewed-only] [--pr <owner/repo#N | URL>] [--explain] [--no-cache] [--no-agent-cache] [--load-concurrency N] [--color auto|always|never] [--config <path>]\n       %s history [--days N] [--action approved|handoff|mark_viewed|all] [--rule NAME] [--json] [--no-state] [--no-links]\n       %s open [--print] [--config <path>] <number | owner/repo#N | URL>\n\n", prog, prog, prog)
+		fs.SetOutput(errOut)
+		fs.PrintDefaults()
 	}
-	flag.Parse()
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.Usage()
+			return 0
+		}
+		fmt.Fprintf(errOut, "gh-approve: %v\n", err)
+		fs.Usage()
+		return 2
+	}
+	if opts.Apply && opts.ApplyViewedOnly {
+		fmt.Fprintf(errOut, "gh-approve: --apply and --apply-viewed-only cannot be used together\n")
+		fs.Usage()
+		return 2
+	}
 	if loadConcurrency < 0 {
-		fmt.Fprintf(os.Stderr, "gh-approve: --load-concurrency must be >= 0\n")
-		flag.Usage()
-		os.Exit(2)
+		fmt.Fprintf(errOut, "gh-approve: --load-concurrency must be >= 0\n")
+		fs.Usage()
+		return 2
 	}
 	opts.MaxDuration = maxDuration
 	opts.LoadConcurrency = loadConcurrency
-	if flag.NArg() > 0 {
-		flag.Usage()
-		os.Exit(2)
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return 2
 	}
-	useColor, err := approve.UseColor(color, os.Stdout, os.Getenv("NO_COLOR"))
+	useColor, err := approve.UseColor(color, out, noColor)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gh-approve: %v\n", err)
-		flag.Usage()
-		os.Exit(2)
+		fmt.Fprintf(errOut, "gh-approve: %v\n", err)
+		fs.Usage()
+		return 2
 	}
 	opts.Color = useColor
-	if err = run(configPath, opts, noAgentCache, noCache); err != nil {
-		fmt.Fprintf(os.Stderr, "gh-approve: %v\n", err)
-		os.Exit(1)
+	if err = runFn(configPath, opts, noAgentCache, noCache); err != nil {
+		fmt.Fprintf(errOut, "gh-approve: %v\n", err)
+		return 1
 	}
+	return 0
 }
 
 func run(configPath string, opts approve.Options, noAgentCache, noCache bool) (err error) {

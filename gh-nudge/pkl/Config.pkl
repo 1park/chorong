@@ -282,6 +282,9 @@ class ViewedConfig {
   /// (files that changed since you last viewed them). Set to false to mark
   /// only UNVIEWED files.
   remark_dismissed: Boolean = true
+  /// When true, dry runs (without --apply) still apply viewed file marks for
+  /// real while keeping approvals and hand-offs as dry runs.
+  apply_in_dry_run: Boolean = false
   /// Rules. A file is marked when any rule selects it and never_mark does not.
   rules: Listing<ViewedRule> = new {}
 }
