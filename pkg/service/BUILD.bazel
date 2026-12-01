@@ -1,0 +1,40 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "go_default_library",
+    srcs = [
+        "cron.go",
+        "cronexpr.go",
+        "doc.go",
+        "env.go",
+        "launchd.go",
+        "resolve.go",
+        "service.go",
+        "system.go",
+        "systemd.go",
+    ],
+    importpath = "github.com/chorong-sh/chorong/pkg/service",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "go_default_test",
+    srcs = [
+        "cron_test.go",
+        "fake_test.go",
+        "launchd_test.go",
+        "resolve_test.go",
+        "service_test.go",
+        "systemd_test.go",
+    ],
+    embed = [":go_default_library"],
+)
+
+filegroup(
+    name = "go_srcs",
+    srcs = glob(
+        ["**/*.go"],
+        exclude = ["**/*_test.go"],
+    ),
+    visibility = ["//tools/lint:__pkg__"],
+)
