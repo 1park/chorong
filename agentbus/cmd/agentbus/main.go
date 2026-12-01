@@ -68,6 +68,7 @@ type cmdHooks struct {
 	listDoctorProcs  func(context.Context) ([]doctorProc, error)
 	daemonLockHolder func(string) (int, bool, error)
 	daemonShow       func(context.Context) (string, error)
+	wakeExec         func(cwd string, argv, env []string) error
 }
 
 func hooksFrom(ctx context.Context) cmdHooks {
@@ -140,6 +141,9 @@ func mergeHibAndDoctorHooks(h, cur cmdHooks) cmdHooks {
 	if h.daemonShow == nil {
 		h.daemonShow = cur.daemonShow
 	}
+	if h.wakeExec == nil {
+		h.wakeExec = cur.wakeExec
+	}
 	return h
 }
 
@@ -197,6 +201,13 @@ func daemonShowFn(ctx context.Context) func(context.Context) (string, error) {
 		return fn
 	}
 	return daemonShow
+}
+
+func wakeExecFn(ctx context.Context) func(cwd string, argv, env []string) error {
+	if fn := hooksFrom(ctx).wakeExec; fn != nil {
+		return fn
+	}
+	return execInPlace
 }
 
 func dialDaemonFn(ctx context.Context) func(context.Context, string, daemon.Request) (daemon.Response, error) {

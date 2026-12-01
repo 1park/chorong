@@ -47,6 +47,23 @@ type ModelWaker interface {
 	WakeWithModel(ctx context.Context, rec hibernate.Record, model string) error
 }
 
+// InPlaceWaker is an optional Waker extension for resuming a hibernated
+// agent from inside its own pane: CheckInPlace verifies no other agent
+// occupies the pane, and WaitReady waits for the CLI's in-place exec to
+// bring the recorded agent back to ready.
+type InPlaceWaker interface {
+	CheckInPlace(ctx context.Context, rec hibernate.Record) error
+	WaitReady(ctx context.Context, rec hibernate.Record) error
+}
+
+// WakeResult is the outcome of WakeForCaller. InPlace is non-nil when
+// the caller runs inside the target's own pane and must exec the resume
+// command itself while the daemon waits for readiness in the background.
+type WakeResult struct {
+	Handle  string
+	InPlace *hibernate.WakeExec
+}
+
 // Errors of a Wake that starts no relaunch: the target names no agent,
 // or its agent is not hibernated. Send and Reply also return
 // ErrUnknownTarget when the target names no agent.
@@ -87,27 +104,114 @@ func (m *Mailbox) Wake(ctx context.Context, target string) (string, error) {
 
 // WakeWithModel is Wake with an optional per-call model override.
 func (m *Mailbox) WakeWithModel(ctx context.Context, target, model string) (string, error) {
-	handle, err := m.reg.Resolve(target)
+	res, err := m.WakeForCaller(ctx, target, model, "", "")
+	return res.Handle, err
+}
+
+// WakeForCaller is WakeWithModel aware of the caller's machine and pane.
+// When the target's hibernation record belongs to the caller's own pane,
+// it marks the wake in progress and returns the resume command to exec
+// in place instead of asking the waker to type into the pane.
+func (m *Mailbox) WakeForCaller(ctx context.Context, target, model, callerMachine, callerPane string) (WakeResult, error) {
+	handle, rec, err := m.wakeTarget(target)
 	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w: %w", target, ErrUnknownTarget, err)
+		return WakeResult{Handle: handle}, err
 	}
-	rec, ok := m.reg.Hibernation(handle)
-	switch {
-	case !ok:
-		return handle, fmt.Errorf("%s is %w", target, ErrNotHibernated)
-	case rec.Status == hibernate.StatusStopFailed:
-		return handle, fmt.Errorf("%s is %w: its record is %s", target, ErrNotHibernated, rec.Status)
-	case !hibernate.Asleep(rec.Status):
-		return handle, fmt.Errorf("%s is still %s; wake it once it is hibernated", target, rec.Status)
-	case m.waker == nil:
-		return handle, errors.New("this daemon has no waker")
+	if rec.SamePane(callerMachine, callerPane) {
+		return m.wakeInPlace(ctx, target, rec, model)
 	}
 	call := m.startWake(ctx, rec, model)
 	select {
 	case <-call.done:
-		return handle, call.err
+		return WakeResult{Handle: handle}, call.err
 	case <-ctx.Done():
-		return handle, fmt.Errorf("wake %s: %w", target, ctx.Err())
+		return WakeResult{Handle: handle}, fmt.Errorf("wake %s: %w", target, ctx.Err())
+	}
+}
+
+func (m *Mailbox) wakeTarget(target string) (string, hibernate.Record, error) {
+	handle, err := m.reg.Resolve(target)
+	if err != nil {
+		return "", hibernate.Record{}, fmt.Errorf("resolve %s: %w: %w", target, ErrUnknownTarget, err)
+	}
+	rec, ok := m.reg.Hibernation(handle)
+	switch {
+	case !ok:
+		return handle, hibernate.Record{}, fmt.Errorf("%s is %w", target, ErrNotHibernated)
+	case rec.Status == hibernate.StatusStopFailed:
+		return handle, hibernate.Record{}, fmt.Errorf("%s is %w: its record is %s", target, ErrNotHibernated, rec.Status)
+	case !hibernate.Asleep(rec.Status):
+		return handle, hibernate.Record{}, fmt.Errorf("%s is still %s; wake it once it is hibernated", target, rec.Status)
+	case m.waker == nil:
+		return handle, hibernate.Record{}, errors.New("this daemon has no waker")
+	}
+	return handle, rec, nil
+}
+
+func (m *Mailbox) wakeInPlace(ctx context.Context, target string, rec hibernate.Record, override string) (WakeResult, error) {
+	handle := rec.Handle
+	for {
+		m.mu.Lock()
+		existing, inFlight := m.waking[handle]
+		m.mu.Unlock()
+		if inFlight {
+			select {
+			case <-existing.done:
+				if existing.err == nil {
+					return WakeResult{Handle: handle}, nil
+				}
+				var err error
+				handle, rec, err = m.wakeTarget(handle)
+				if err != nil {
+					return WakeResult{Handle: handle}, err
+				}
+				continue
+			case <-ctx.Done():
+				return WakeResult{Handle: handle}, fmt.Errorf("wake %s: %w", target, ctx.Err())
+			}
+		}
+
+		name := m.agentName(handle)
+		resolved, usedModel, origModel := m.prepareWakeModel(rec, name, override)
+		spec, err := hibernate.WakeExecWithModel(rec, resolved)
+		if err != nil {
+			return WakeResult{Handle: handle}, err
+		}
+		ipw, ok := m.waker.(InPlaceWaker)
+		if !ok {
+			cmd, _ := hibernate.WakeCommandWithModel(rec, resolved)
+			return WakeResult{Handle: handle}, fmt.Errorf("cannot wake %s from its own pane; run from another pane, or run: %s", name, cmd)
+		}
+		if err := ipw.CheckInPlace(ctx, rec); err != nil {
+			return WakeResult{Handle: handle}, m.finishWake(ctx, rec, name, usedModel, origModel, err)
+		}
+
+		m.mu.Lock()
+		if _, raced := m.waking[handle]; raced {
+			m.mu.Unlock()
+			continue
+		}
+		call := &wakeCall{done: make(chan struct{})}
+		m.waking[handle] = call
+		m.mu.Unlock()
+
+		m.wakes.Go(func() {
+			waitErr := ipw.WaitReady(ctx, rec)
+			call.err = m.finishWake(ctx, rec, name, usedModel, origModel, waitErr)
+			m.mu.Lock()
+			delete(m.waking, handle)
+			m.mu.Unlock()
+			close(call.done)
+			if flushErr := m.flushHandle(ctx, handle); flushErr != nil {
+				_ = m.logEvent(eventlog.Event{
+					Event:  eventlog.EventAdapterError,
+					Actor:  wakeActor,
+					Detail: "queue flush after a wake failed",
+					Reason: flushErr.Error(),
+				})
+			}
+		})
+		return WakeResult{Handle: handle, InPlace: &spec}, nil
 	}
 }
 
@@ -171,10 +275,14 @@ func (m *Mailbox) startWake(ctx context.Context, rec hibernate.Record, override 
 // wake-failed with a backoff. The senders of queued messages hear of a
 // failure or a reused pane.
 func (m *Mailbox) runWake(ctx context.Context, rec hibernate.Record, override string) error {
-	handle := rec.Handle
-	name := m.agentName(handle)
+	name := m.agentName(rec.Handle)
 	resolved, usedModel, origModel := m.prepareWakeModel(rec, name, override)
 	err := m.invokeWaker(ctx, rec, resolved)
+	return m.finishWake(ctx, rec, name, usedModel, origModel, err)
+}
+
+func (m *Mailbox) finishWake(ctx context.Context, rec hibernate.Record, name, usedModel, origModel string, err error) error {
+	handle := rec.Handle
 	if err != nil && ctx.Err() != nil {
 		// Shutdown cut the wake short; the record stays as it was.
 		return fmt.Errorf("wake %s: %w", name, err)

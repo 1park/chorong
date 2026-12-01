@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
+	"github.com/chorong-sh/chorong/pkg/hubcall"
+	"github.com/chorong-sh/chorong/pkg/procinfo"
 )
 
 // DefaultWakeTimeout is how long a relaunched agent has to get ready,
@@ -53,6 +56,45 @@ func (e *PaneReusedError) Error() string {
 	return fmt.Sprintf("the pane of %s now runs %s, not its shell", e.Handle, e.Command)
 }
 
+// PaneBusyError is a wake refused temporarily because the pane's foreground
+// is an agentbus process (for example `agentbus wake`). Unlike
+// PaneReusedError, the pane was not reused by another program and the
+// hibernation record stays for retry.
+type PaneBusyError struct {
+	Handle  string
+	Command string
+}
+
+func (e *PaneBusyError) Error() string {
+	return fmt.Sprintf("pane busy: the pane of %s runs %s", e.Handle, e.Command)
+}
+
+// WakeExec is the working directory and argv for resuming a hibernated
+// agent in place from inside its own pane.
+type WakeExec struct {
+	Cwd  string   `json:"cwd"`
+	Argv []string `json:"argv"`
+}
+
+// SamePane reports whether r belongs to pane on machine (empty machine
+// means local).
+func (r Record) SamePane(machine, pane string) bool {
+	if pane == "" {
+		return false
+	}
+	if machine == "" {
+		machine = hubcall.LocalMachine
+	}
+	recMachine, _, recPane, err := hubcall.ParseHandle(r.Handle)
+	if err != nil {
+		recMachine, recPane = hubcall.LocalMachine, r.Pane
+	}
+	if recPane == "" {
+		recPane = r.Pane
+	}
+	return recMachine == machine && recPane == pane
+}
+
 // PaneGoneError is a wake into a pane herdr no longer has. It cannot
 // succeed, so it is not retried.
 type PaneGoneError struct {
@@ -89,6 +131,28 @@ func (w *Waker) WakeWithModel(ctx context.Context, rec Record, model string) err
 	if err != nil {
 		return err
 	}
+	if err := w.CheckInPlace(ctx, rec); err != nil {
+		return err
+	}
+	info, err := w.Panes.PaneProcessInfo(ctx, rec.Handle)
+	if err != nil {
+		return fmt.Errorf("read the pane's processes: %w", paneGone(rec.Handle, err))
+	}
+	if !info.AtShell() {
+		if isAgentbusForeground(info) {
+			return &PaneBusyError{Handle: rec.Handle, Command: foreground(info)}
+		}
+		return &PaneReusedError{Handle: rec.Handle, Command: foreground(info)}
+	}
+	if err := w.Panes.PaneRun(ctx, rec.Handle, command); err != nil {
+		return fmt.Errorf("relaunch: %w", err)
+	}
+	return w.WaitReady(ctx, rec)
+}
+
+// CheckInPlace verifies that rec's pane still exists and does not
+// already run an agent session.
+func (w *Waker) CheckInPlace(ctx context.Context, rec Record) error {
 	a, listed, err := w.Panes.PaneAgent(ctx, rec.Handle)
 	if err != nil {
 		return fmt.Errorf("read the pane's agent: %w", paneGone(rec.Handle, err))
@@ -99,16 +163,12 @@ func (w *Waker) WakeWithModel(ctx context.Context, rec Record, model string) err
 			Reason: fmt.Sprintf("pane runs another session; not waking %s", rec.Handle),
 		}
 	}
-	info, err := w.Panes.PaneProcessInfo(ctx, rec.Handle)
-	if err != nil {
-		return fmt.Errorf("read the pane's processes: %w", paneGone(rec.Handle, err))
-	}
-	if !info.AtShell() {
-		return &PaneReusedError{Handle: rec.Handle, Command: foreground(info)}
-	}
-	if err := w.Panes.PaneRun(ctx, rec.Handle, command); err != nil {
-		return fmt.Errorf("relaunch: %w", err)
-	}
+	return nil
+}
+
+// WaitReady polls the pane until rec's relaunched agent is ready, for
+// up to the timeout.
+func (w *Waker) WaitReady(ctx context.Context, rec Record) error {
 	return w.waitReady(ctx, rec)
 }
 
@@ -161,7 +221,21 @@ func (w *Waker) ready(ctx context.Context, rec Record) (bool, string) {
 	if info.AtShell() {
 		return false, "the pane's shell still has the foreground"
 	}
+	if isAgentbusForeground(info) {
+		return false, "agentbus still has the foreground"
+	}
 	return true, ""
+}
+
+func isAgentbusForeground(info herdr.ProcessInfo) bool {
+	return slices.ContainsFunc(info.ForegroundProcesses, isAgentbusProcess)
+}
+
+func isAgentbusProcess(p herdr.ForegroundProcess) bool {
+	if p.Name == "agentbus" {
+		return true
+	}
+	return procinfo.Argv0Base(procinfo.Process{Argv: p.Argv}) == "agentbus"
 }
 
 func foreground(info herdr.ProcessInfo) string {
@@ -176,6 +250,20 @@ func foreground(info herdr.ProcessInfo) string {
 	}
 }
 
+// WakeExecWithModel returns the working directory and resume argv for
+// rec with an optional model override (empty or "keep" preserves rec's
+// original model).
+func WakeExecWithModel(rec Record, model string) (WakeExec, error) {
+	argv, err := ResumeArgv(rec.Kind, rec.Argv, rec.Session, model)
+	if err != nil {
+		return WakeExec{}, err
+	}
+	if rec.Cwd == "" {
+		return WakeExec{}, errors.New("the record has no cwd")
+	}
+	return WakeExec{Cwd: rec.Cwd, Argv: argv}, nil
+}
+
 // WakeCommand is the shell line that starts rec's agent again: cd to
 // its cwd, then its argv in resume form.
 func WakeCommand(rec Record) (string, error) {
@@ -185,18 +273,15 @@ func WakeCommand(rec Record) (string, error) {
 // WakeCommandWithModel is WakeCommand with an optional model override
 // (empty or "keep" preserves rec's original model).
 func WakeCommandWithModel(rec Record, model string) (string, error) {
-	argv, err := ResumeArgv(rec.Kind, rec.Argv, rec.Session, model)
+	spec, err := WakeExecWithModel(rec, model)
 	if err != nil {
 		return "", err
 	}
-	if rec.Cwd == "" {
-		return "", errors.New("the record has no cwd")
-	}
-	quoted := make([]string, len(argv))
-	for i, arg := range argv {
+	quoted := make([]string, len(spec.Argv))
+	for i, arg := range spec.Argv {
 		quoted[i] = shellQuote(arg)
 	}
-	return "cd " + shellQuote(rec.Cwd) + " && " + strings.Join(quoted, " "), nil
+	return "cd " + shellQuote(spec.Cwd) + " && " + strings.Join(quoted, " "), nil
 }
 
 // SupportsWakeModel reports whether kind's resume form supports a

@@ -193,15 +193,24 @@ record is not hibernated.
 |    1 | the wake failed or timed out, or the target is not hibernated |
 |    2 | unknown name or handle, or bad usage                       |
 
-1. It reads the pane's processes. When the pane's foreground is not
-   its shell, someone reused the pane: nothing is launched, the record
-   is dropped (so the names are active again), the daemon logs
-   `agent_wake_skipped`, and the senders of queued messages are told.
-2. It runs `cd <cwd> && <argv>` from the record through ~herdr pane
-   run~, in resume form. For Claude Code that is ~--resume <session
-   id>~ right after the program, in place of any `--resume [id]`,
-   `-r [id]`, `--continue`, or `-c`; every other argument is kept.
-   Other agent kinds have no resume form and fail to wake.
+1. It reads the pane's processes. When the pane's foreground is an
+   `agentbus` process (such as `agentbus wake`), the pane is reported as
+   busy (retryable) and the record is kept. When the foreground is any
+   other non-shell process, someone reused the pane: nothing is
+   launched, the record is dropped (so the names are active again), the
+   daemon logs `agent_wake_skipped`, and the senders of queued messages
+   are told.
+2. When `agentbus wake` runs from inside the hibernated target's own
+   pane (`HERDR_PANE_ID` matches the record's pane on the same machine),
+   the daemon marks the wake in progress and the CLI resumes the agent
+   in place (execing the resume command in the recorded cwd) while the
+   daemon waits for readiness (step 3) and clears the record once the
+   agent is up. Otherwise it runs `cd <cwd> && <argv>` from the record
+   through `herdr pane run`, in resume form. For Claude Code that is
+   `--resume <session id>` right after the program, in place of any
+   `--resume [id]`, `-r [id]`, `--continue`, or `-c`; every other
+   argument is kept. Other agent kinds have no resume form and fail to
+   wake.
 3. It waits until herdr reports an agent in the pane `idle` or `done`,
    with the recorded session id when herdr reports one, and the agent
    process owns the pane's foreground again. `wake_timeout` in the

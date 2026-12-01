@@ -143,12 +143,19 @@ func (s *server) logHibernate(ev eventlog.Event) error {
 // A Name with a Machine is a pane id there, and a pane with no
 // hibernation record is not hibernated. A failed wake's State says why
 // when the agent was not relaunched: WakeNotHibernated or WakeUnknown.
+// When CallerPane matches the target's pane on the caller's machine,
+// the daemon marks the wake in progress and returns WakeInPlace with
+// the resume command for the CLI to exec in place.
 func (s *server) wakeAgent(req Request) Response {
 	target := req.Name
+	callerMachine := hubcall.LocalMachine
+	if caller, remote := s.remoteCaller(req.Env); remote {
+		callerMachine = handleMachine(caller)
+	}
 	if req.Machine != "" {
 		machine := req.Machine
-		if caller, remote := s.remoteCaller(req.Env); remote && machine == hubcall.LocalMachine {
-			machine = handleMachine(caller)
+		if machine == hubcall.LocalMachine {
+			machine = callerMachine
 		}
 		handle, ok := s.reg.HibernationOfPane(machine, req.Name)
 		if !ok {
@@ -161,16 +168,19 @@ func (s *server) wakeAgent(req Request) Response {
 			return Response{Error: err.Error()}
 		}
 	}
-	handle, err := s.box.WakeWithModel(s.ctx, target, req.Model)
+	res, err := s.box.WakeForCaller(s.ctx, target, req.Model, callerMachine, req.CallerPane)
 	switch {
 	case errors.Is(err, mailbox.ErrUnknownTarget):
 		return Response{Error: err.Error(), State: WakeUnknown}
 	case errors.Is(err, mailbox.ErrNotHibernated):
-		return Response{Error: err.Error(), Handle: handle, State: WakeNotHibernated}
+		return Response{Error: err.Error(), Handle: res.Handle, State: WakeNotHibernated}
 	case err != nil:
-		return Response{Error: err.Error(), Handle: handle}
+		return Response{Error: err.Error(), Handle: res.Handle}
 	}
-	return Response{OK: true, Name: req.Name, Handle: handle}
+	if res.InPlace != nil {
+		return Response{OK: true, Name: req.Name, Handle: res.Handle, State: WakeInPlace, Wake: res.InPlace}
+	}
+	return Response{OK: true, Name: req.Name, Handle: res.Handle}
 }
 
 // forgetAgent drops a dead hibernation record by hand, refusing a live holder.
@@ -189,10 +199,11 @@ func (s *server) forgetAgent(req Request) Response {
 	return Response{OK: true, Name: req.Name, Handle: handle, Text: strings.Join(hints, "\n")}
 }
 
-// The States of a wake that relaunched nothing.
+// The States of a wake that did not complete through the daemon waker.
 const (
 	WakeNotHibernated = "not-hibernated"
 	WakeUnknown       = UnknownTarget
+	WakeInPlace       = "in-place"
 )
 
 // UnknownTarget is the State of a refused wake, send or reply whose

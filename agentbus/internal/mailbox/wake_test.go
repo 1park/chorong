@@ -631,3 +631,185 @@ func TestANewSessionInTheParkedPaneGetsTheQueueInSendOrder(t *testing.T) {
 		t.Fatalf("pastes = %q, want one then two", w.ad.Texts)
 	}
 }
+
+// inPlaceFakeWaker implements both Waker and InPlaceWaker for testing
+// in-pane resume.
+type inPlaceFakeWaker struct {
+	fakeWaker
+	checkErr    error
+	waitErr     error
+	waitHold    bool
+	waitStarted chan struct{}
+	waitRelease chan struct{}
+	checkCalls  int
+	waitCalls   int
+}
+
+func (w *inPlaceFakeWaker) CheckInPlace(_ context.Context, _ hibernate.Record) error {
+	w.mu.Lock()
+	w.checkCalls++
+	err := w.checkErr
+	w.mu.Unlock()
+	return err
+}
+
+func (w *inPlaceFakeWaker) WaitReady(ctx context.Context, _ hibernate.Record) error {
+	w.mu.Lock()
+	w.waitCalls++
+	hold, err := w.waitHold, w.waitErr
+	w.mu.Unlock()
+	if hold {
+		w.waitStarted <- struct{}{}
+		select {
+		case <-w.waitRelease:
+		case <-ctx.Done():
+			return context.Cause(ctx) //nolint:wrapcheck // the fake passes cancellation through
+		}
+	}
+	if err != nil {
+		return err
+	}
+	w.ad.Reach[sleeper] = adapter.StateIdle
+	return nil
+}
+
+func TestAPaneBusyWakeKeepsTheRecordForRetry(t *testing.T) {
+	w := newWakeWorld(t)
+	w.waker.err = &hibernate.PaneBusyError{Handle: sleeper, Command: "agentbus wake ops/x"}
+	res := w.send(t, "wake up")
+	w.box.wakes.Wait()
+
+	rec, ok := w.reg.Hibernation(sleeper)
+	if !ok || rec.Status != hibernate.StatusWakeFailed {
+		t.Fatalf("record = %+v, %v; want record kept as wake-failed", rec, ok)
+	}
+	if evs := w.events(t, eventlog.EventWakeSkipped); len(evs) != 0 {
+		t.Fatalf("agent_wake_skipped events = %+v, want none", evs)
+	}
+	if evs := w.events(t, eventlog.EventWakeFailed); len(evs) != 1 || !strings.Contains(evs[0].Reason, "pane busy") {
+		t.Fatalf("agent_wake_failed events = %+v, want one naming pane busy", evs)
+	}
+	if got := w.state(t, res.ID); got != "held: "+HoldWakeFailed {
+		t.Fatalf("state = %q, want held: %s", got, HoldWakeFailed)
+	}
+
+	// Once the busy foreground exits, a retry wakes and delivers.
+	w.waker.mu.Lock()
+	w.waker.err = nil
+	w.waker.mu.Unlock()
+	w.clock.add(2 * time.Minute)
+	if err := w.box.flushHandle(context.Background(), sleeper); err != nil {
+		t.Fatal(err)
+	}
+	w.box.wakes.Wait()
+	if got := w.state(t, res.ID); got != stateDelivered {
+		t.Fatalf("state after retry = %q, want delivered", got)
+	}
+	if _, ok := w.reg.Hibernation(sleeper); ok {
+		t.Fatal("record still present after retry wake succeeded")
+	}
+}
+
+func TestWakeInPlaceMarksInProgressKeepsRecordUntilReadyAndDelivers(t *testing.T) {
+	w := newWakeWorld(t)
+	ipw := &inPlaceFakeWaker{
+		fakeWaker:   fakeWaker{ad: w.ad, started: make(chan struct{}, 1), release: make(chan struct{})},
+		waitHold:    true,
+		waitStarted: make(chan struct{}, 1),
+		waitRelease: make(chan struct{}),
+	}
+	w.box.SetWaker(ipw)
+
+	got, err := w.box.WakeForCaller(context.Background(), "ops/x", "sonnet", "local", "w1:p1")
+	if err != nil {
+		t.Fatalf("WakeForCaller() = %v", err)
+	}
+	if got.Handle != sleeper || got.InPlace == nil {
+		t.Fatalf("WakeForCaller() = %+v, want InPlace spec for %s", got, sleeper)
+	}
+	wantArgv := []string{"claude", "--resume", "s1", "--model", "sonnet"}
+	if got.InPlace.Cwd != "/src" || !slices.Equal(got.InPlace.Argv, wantArgv) {
+		t.Fatalf("InPlace = %+v, want cwd=/src argv=%q", got.InPlace, wantArgv)
+	}
+	if ipw.calls() != 0 {
+		t.Fatalf("normal Wake called %d times, want 0", ipw.calls())
+	}
+
+	<-ipw.waitStarted
+	// Record stays until the in-place agent is up.
+	if _, ok := w.reg.Hibernation(sleeper); !ok {
+		t.Fatal("hibernation record was dropped before in-place agent came up")
+	}
+	// Messages sent while in-place wake is in progress queue as waking
+	// and do not launch a second wake.
+	msg := w.send(t, "hello after resume")
+	if msg.State != "held: "+HoldWaking {
+		t.Fatalf("send during in-place wake = %q, want held: %s", msg.State, HoldWaking)
+	}
+	if ipw.calls() != 0 {
+		t.Fatalf("send started a second wake (%d calls)", ipw.calls())
+	}
+
+	// Once the agent is up, the record clears and queued messages deliver.
+	close(ipw.waitRelease)
+	w.box.wakes.Wait()
+	if _, ok := w.reg.Hibernation(sleeper); ok {
+		t.Fatal("hibernation record still present after agent became ready")
+	}
+	if state := w.state(t, msg.ID); state != stateDelivered {
+		t.Fatalf("queued message state = %q, want delivered", state)
+	}
+	if evs := w.events(t, eventlog.EventWake); len(evs) != 1 || evs[0].Name != "ops/x" {
+		t.Fatalf("agent_wake events = %+v", evs)
+	}
+}
+
+func TestWakeInPlaceWaitFailureKeepsRecord(t *testing.T) {
+	w := newWakeWorld(t)
+	ipw := &inPlaceFakeWaker{
+		fakeWaker: fakeWaker{ad: w.ad},
+		waitErr:   errors.New("relaunched agent not ready within 60s: no agent in the pane"),
+	}
+	w.box.SetWaker(ipw)
+
+	got, err := w.box.WakeForCaller(context.Background(), "ops/x", "", "local", "w1:p1")
+	if err != nil || got.InPlace == nil {
+		t.Fatalf("WakeForCaller() = %+v, %v", got, err)
+	}
+	w.box.wakes.Wait()
+	rec, ok := w.reg.Hibernation(sleeper)
+	if !ok || rec.Status != hibernate.StatusWakeFailed {
+		t.Fatalf("record = %+v, %v; want record kept as wake-failed", rec, ok)
+	}
+}
+
+func TestWakeInPlaceRefusesWhenAnotherAgentOccupiesPane(t *testing.T) {
+	w := newWakeWorld(t)
+	ipw := &inPlaceFakeWaker{
+		fakeWaker: fakeWaker{ad: w.ad},
+		checkErr:  &hibernate.PaneReusedError{Handle: sleeper, Reason: "pane runs another session; not waking " + sleeper},
+	}
+	w.box.SetWaker(ipw)
+
+	got, err := w.box.WakeForCaller(context.Background(), "ops/x", "", "local", "w1:p1")
+	if err == nil || got.InPlace != nil {
+		t.Fatalf("WakeForCaller() = %+v, %v; want refusal", got, err)
+	}
+	if _, ok := w.reg.Hibernation(sleeper); ok {
+		t.Fatal("stale record kept even though another agent occupies the pane")
+	}
+}
+
+func TestWakeInPlaceNonInPlaceWakerRefusesAndKeepsRecord(t *testing.T) {
+	w := newWakeWorld(t)
+	got, err := w.box.WakeForCaller(context.Background(), "ops/x", "", "local", "w1:p1")
+	if err == nil || got.InPlace != nil || !strings.Contains(err.Error(), "run from another pane, or run:") {
+		t.Fatalf("WakeForCaller() = %+v, %v; want refusal with resume command", got, err)
+	}
+	if _, ok := w.reg.Hibernation(sleeper); !ok {
+		t.Fatal("hibernation record was dropped")
+	}
+	if w.waker.calls() != 0 {
+		t.Fatalf("waker called %d times, want 0", w.waker.calls())
+	}
+}

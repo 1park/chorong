@@ -199,3 +199,124 @@ func TestWakeIntoAGonePaneIsAPaneGoneError(t *testing.T) {
 		t.Fatalf("Wake() = %v, want a *PaneGoneError", err)
 	}
 }
+
+func TestWakeTreatsAgentbusForegroundAsBusyNotReused(t *testing.T) {
+	tests := []struct {
+		name string
+		info herdr.ProcessInfo
+	}{
+		{
+			name: "agentbus wake command",
+			info: herdr.ProcessInfo{
+				ShellPID:                 1,
+				ForegroundProcessGroupID: 400,
+				ForegroundProcesses: []herdr.ForegroundProcess{
+					{PID: 400, Name: "agentbus", Argv: []string{"agentbus", "wake", alice}},
+				},
+			},
+		},
+		{
+			name: "agentbus by full path",
+			info: herdr.ProcessInfo{
+				ShellPID:                 1,
+				ForegroundProcessGroupID: 401,
+				ForegroundProcesses: []herdr.ForegroundProcess{
+					{PID: 401, Name: "", Argv: []string{"/opt/homebrew/bin/agentbus", "wake", "ops/x"}},
+				},
+			},
+		},
+		{
+			name: "agentbus with child ssh in foreground group",
+			info: herdr.ProcessInfo{
+				ShellPID:                 1,
+				ForegroundProcessGroupID: 402,
+				ForegroundProcesses: []herdr.ForegroundProcess{
+					{PID: 402, Name: "agentbus", Argv: []string{"agentbus", "wake", "ops/x"}},
+					{PID: 403, Name: "ssh", Argv: []string{"ssh", "me@hub", "agentbus", "wake", "ops/x"}},
+				},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			panes := &wakePanes{info: tc.info}
+			w := &Waker{Panes: panes, Clock: &fakeClock{now: t0()}}
+			err := w.Wake(context.Background(), sleepingRecord())
+			var reused *PaneReusedError
+			if errors.As(err, &reused) {
+				t.Fatalf("Wake() returned PaneReusedError: %v", err)
+			}
+			var busy *PaneBusyError
+			if !errors.As(err, &busy) || busy.Handle != alice || !strings.Contains(err.Error(), "pane busy") {
+				t.Fatalf("Wake() = %v, want *PaneBusyError mentioning pane busy", err)
+			}
+			if len(panes.ran) != 0 {
+				t.Fatalf("launched into a busy pane: %q", panes.ran)
+			}
+		})
+	}
+}
+
+func TestWakeRefusesRealForeignForegroundIncludingAgentbusArg(t *testing.T) {
+	tests := []struct {
+		name string
+		proc herdr.ForegroundProcess
+		want string
+	}{
+		{
+			name: "vim editing file named agentbus",
+			proc: herdr.ForegroundProcess{PID: 300, Name: "vim", Argv: []string{"vim", "agentbus"}},
+			want: "vim agentbus",
+		},
+		{
+			name: "python script",
+			proc: herdr.ForegroundProcess{PID: 301, Name: "python3", Argv: []string{"python3", "script.py"}},
+			want: "python3 script.py",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			panes := &wakePanes{info: herdr.ProcessInfo{
+				ShellPID:                 1,
+				ForegroundProcessGroupID: tc.proc.PID,
+				ForegroundProcesses:      []herdr.ForegroundProcess{tc.proc},
+			}}
+			w := &Waker{Panes: panes, Clock: &fakeClock{now: t0()}}
+			err := w.Wake(context.Background(), sleepingRecord())
+			var busy *PaneBusyError
+			if errors.As(err, &busy) {
+				t.Fatalf("Wake() returned PaneBusyError for foreign foreground: %v", err)
+			}
+			var reused *PaneReusedError
+			if !errors.As(err, &reused) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Wake() = %v, want *PaneReusedError naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordSamePane(t *testing.T) {
+	localRec := sleepingRecord()
+	remoteRec := Record{Handle: "herdr:mac/s1/w1:p1", Pane: "w1:p1"}
+	tests := []struct {
+		name    string
+		rec     Record
+		machine string
+		pane    string
+		want    bool
+	}{
+		{name: "same local pane", rec: localRec, machine: "local", pane: "w1:p1", want: true},
+		{name: "empty machine defaults to local", rec: localRec, machine: "", pane: "w1:p1", want: true},
+		{name: "different pane", rec: localRec, machine: "local", pane: "w1:p2", want: false},
+		{name: "empty caller pane", rec: localRec, machine: "local", pane: "", want: false},
+		{name: "same pane id different machine", rec: remoteRec, machine: "local", pane: "w1:p1", want: false},
+		{name: "same remote machine and pane", rec: remoteRec, machine: "mac", pane: "w1:p1", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.rec.SamePane(tc.machine, tc.pane); got != tc.want {
+				t.Errorf("Record.SamePane(%q, %q) = %v, want %v", tc.machine, tc.pane, got, tc.want)
+			}
+		})
+	}
+}

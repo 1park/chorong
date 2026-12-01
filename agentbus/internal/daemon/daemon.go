@@ -180,6 +180,9 @@ type Request struct {
 	Machine string `json:"machine,omitempty"`
 	// Model overrides wake_model for a single wake.
 	Model string `json:"model,omitempty"`
+	// CallerPane is the herdr pane id of the CLI running wake, so the
+	// daemon detects an in-pane wake instead of typing into it.
+	CallerPane string `json:"callerPane,omitempty"`
 	// ClientID is the caller's retry key for send and reply.
 	ClientID string `json:"clientId,omitempty"`
 	// IDs are the message or client ids of op status-report.
@@ -265,6 +268,8 @@ type Response struct {
 	Jobs *jobs.Reply `json:"jobs,omitempty"`
 	// Hibernate is the answer to a hibernate-* op.
 	Hibernate *hibernate.Reply `json:"hibernate,omitempty"`
+	// Wake is the resume command for an in-place wake (State == WakeInPlace).
+	Wake *hibernate.WakeExec `json:"wake,omitempty"`
 	// Unreachable is set when a stored send is held because the transport
 	// cannot be reached. The CLI exits 3.
 	Unreachable bool `json:"unreachable,omitempty"`

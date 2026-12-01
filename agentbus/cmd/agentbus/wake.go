@@ -6,10 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
+	"golang.org/x/sys/unix"
 )
 
 // wakeUsage is the usage line of agentbus wake.
@@ -37,7 +41,13 @@ func cmdWake(ctx context.Context, args, env []string, stdout, stderr io.Writer) 
 		fmt.Fprintln(stderr, "agentbus wake: usage: "+wakeUsage)
 		return 2
 	}
-	resp, code := callDaemon(ctx, env, daemon.Request{Op: "wake", Name: w.target, Machine: w.machine, Model: w.model}, stderr)
+	resp, code := callDaemon(ctx, env, daemon.Request{
+		Op:         "wake",
+		Name:       w.target,
+		Machine:    w.machine,
+		Model:      w.model,
+		CallerPane: envGet(env, "HERDR_PANE_ID"),
+	}, stderr)
 	if code != 0 {
 		return code
 	}
@@ -51,8 +61,92 @@ func cmdWake(ctx context.Context, args, env []string, stdout, stderr io.Writer) 
 		}
 		return 1
 	}
+	if resp.State == daemon.WakeInPlace && resp.Wake != nil {
+		if err := wakeExecFn(ctx)(resp.Wake.Cwd, resp.Wake.Argv, env); err != nil {
+			fmt.Fprintf(stderr, "agentbus wake: %s\n", err)
+			return 1
+		}
+		return 0
+	}
 	fmt.Fprintf(stdout, "woke %s (%s)\n", w.target, resp.Handle)
 	return 0
+}
+
+// execInPlace replaces the current CLI process with the resumed agent
+// in cwd so an in-pane `agentbus wake` does not ask the daemon to type
+// into the CLI's own waiting terminal.
+func execInPlace(cwd string, argv, env []string) error {
+	if len(argv) == 0 || argv[0] == "" {
+		return errors.New("in-place wake: empty resume command")
+	}
+	if err := os.Chdir(cwd); err != nil {
+		return fmt.Errorf("chdir %s: %w", cwd, err)
+	}
+	bin, err := lookPathEnv(argv[0], env)
+	if err != nil {
+		return fmt.Errorf("find %s: %w", argv[0], err)
+	}
+	if err := unix.Exec(bin, argv, setEnv(env, "PWD", cwd)); err != nil {
+		return fmt.Errorf("exec %s: %w", bin, err)
+	}
+	return nil
+}
+
+func lookPathEnv(file string, env []string) (string, error) {
+	if strings.ContainsRune(file, os.PathSeparator) {
+		if err := findExecutable(file); err != nil {
+			return "", err
+		}
+		return file, nil
+	}
+	pathVal := envGet(env, "PATH")
+	if pathVal == "" {
+		return exec.LookPath(file) //nolint:wrapcheck // caller adds context
+	}
+	for _, dir := range filepath.SplitList(pathVal) {
+		if dir == "" {
+			dir = "."
+		}
+		candidate := filepath.Join(dir, file)
+		if err := findExecutable(candidate); err == nil {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("%q: executable file not found in $PATH", file)
+}
+
+func findExecutable(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%s is a directory", path)
+	}
+	if info.Mode()&0o111 == 0 {
+		return fmt.Errorf("%s is not executable", path)
+	}
+	return nil
+}
+
+func setEnv(env []string, key, val string) []string {
+	out := make([]string, 0, len(env)+1)
+	prefix := key + "="
+	replaced := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			if !replaced {
+				out = append(out, prefix+val)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !replaced {
+		out = append(out, prefix+val)
+	}
+	return out
 }
 
 // notHibernated reports whether a failed wake found its agent running.

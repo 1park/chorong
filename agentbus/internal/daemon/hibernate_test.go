@@ -279,3 +279,82 @@ func TestHibernatingRightAfterADeliveryLogsOneWarning(t *testing.T) {
 		t.Fatalf("agent_hibernate_warning events = %+v, want one naming %s", evs, sent.ID)
 	}
 }
+
+type inPlaceRecordingWaker struct {
+	recordingWaker
+	waitStarted chan struct{}
+	waitRelease chan struct{}
+}
+
+func (w *inPlaceRecordingWaker) CheckInPlace(context.Context, hibernate.Record) error { return nil }
+
+func (w *inPlaceRecordingWaker) WaitReady(ctx context.Context, _ hibernate.Record) error {
+	w.waitStarted <- struct{}{}
+	select {
+	case <-w.waitRelease:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err() //nolint:wrapcheck // test helper
+	}
+}
+
+func TestWakeOpInPlaceReturnsResumeExecAndClearsWhenReady(t *testing.T) {
+	srv, _ := newHibernateServer(t)
+	waker := &inPlaceRecordingWaker{
+		waitStarted: make(chan struct{}, 1),
+		waitRelease: make(chan struct{}),
+	}
+	srv.box.SetWaker(waker)
+	rec := hibernate.Record{
+		Handle: hibAlice, Pane: "w1:p1", Kind: "claude", Session: "s1",
+		Cwd: "/src", Argv: []string{"claude"},
+	}
+	srv.dispatch(Request{Op: "hibernate-begin", Hibernate: &hibernate.Args{Record: &rec}}, 0)
+	srv.dispatch(Request{Op: "hibernate-end", Hibernate: &hibernate.Args{Handle: hibAlice, Status: hibernate.StatusHibernated}}, 0)
+
+	resp := srv.dispatch(Request{Op: "wake", Name: "ops/x", CallerPane: "w1:p1"}, 0)
+	if !resp.OK || resp.State != WakeInPlace || resp.Wake == nil {
+		t.Fatalf("in-place wake = %+v, want OK with WakeInPlace and Wake spec", resp)
+	}
+	if resp.Wake.Cwd != "/src" || strings.Join(resp.Wake.Argv, " ") != "claude --resume s1" {
+		t.Fatalf("wake spec = %+v", resp.Wake)
+	}
+	if len(waker.recs) != 0 {
+		t.Fatalf("normal Wake called %d times, want 0", len(waker.recs))
+	}
+	<-waker.waitStarted
+	if recs := srv.reg.Hibernations(); len(recs) != 1 {
+		t.Fatalf("records while waiting = %+v, want record kept", recs)
+	}
+	close(waker.waitRelease)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(srv.reg.Hibernations()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("record still present after WaitReady: %+v", srv.reg.Hibernations())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestWakeOpDifferentPaneUsesNormalWaker(t *testing.T) {
+	srv, _ := newHibernateServer(t)
+	waker := &inPlaceRecordingWaker{
+		waitStarted: make(chan struct{}, 1),
+		waitRelease: make(chan struct{}),
+	}
+	srv.box.SetWaker(waker)
+	rec := hibernate.Record{
+		Handle: hibAlice, Pane: "w1:p1", Kind: "claude", Session: "s1",
+		Cwd: "/src", Argv: []string{"claude"},
+	}
+	srv.dispatch(Request{Op: "hibernate-begin", Hibernate: &hibernate.Args{Record: &rec}}, 0)
+	srv.dispatch(Request{Op: "hibernate-end", Hibernate: &hibernate.Args{Handle: hibAlice, Status: hibernate.StatusHibernated}}, 0)
+
+	resp := srv.dispatch(Request{Op: "wake", Name: "ops/x", CallerPane: "w1:p2"}, 0)
+	if !resp.OK || resp.State != "" || resp.Wake != nil {
+		t.Fatalf("wake from another pane = %+v, want normal OK", resp)
+	}
+	if len(waker.recs) != 1 {
+		t.Fatalf("normal Wake called %d times, want 1", len(waker.recs))
+	}
+}
