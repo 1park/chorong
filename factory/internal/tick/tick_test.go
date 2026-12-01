@@ -1271,3 +1271,44 @@ func (f *fakeHerd) closedTabs() []string {
 	defer f.mu.Unlock()
 	return append([]string(nil), f.closed...)
 }
+
+func TestTickCrossRepoWorkingAgentDoesNotBlock(t *testing.T) {
+	env := newTickEnv(t, nil, true, false)
+	cubCwd := t.TempDir()
+	cubItem := readyItem("CUB-1", "Ship cub")
+	cubItem.Source = "jira:cub"
+	cubSrc := newMemSource(cubItem)
+	cubSrc.name = "jira:cub"
+	env.eng.Sources["jira:cub"] = cubSrc
+	env.eng.Config.Sources = append(env.eng.Config.Sources, config.Source{
+		Name:              "cub",
+		Kind:              "jira",
+		Cwd:               cubCwd,
+		Workspace:         "factory",
+		StartPrompt:       "Implement {id}",
+		AssigneeOK:        "me",
+		ParentBlocksChild: config.ParentBlocksIgnore,
+		ClaimStatus:       "In Progress",
+		PRTitlePattern:    `\[{id}\]`,
+		Base:              "main",
+	})
+	env.eng.Only = "jira:cub"
+	env.herd.tabs = []herdr.Tab{{
+		ID: "w1:t9", WorkspaceID: "w1", Label: "ACME-9",
+		AgentStatus: herdr.AgentStatusWorking, PaneCount: 1,
+	}}
+	env.herd.panes = []herdr.Pane{{
+		ID: "w1:p9", TabID: "w1:t9", WorkspaceID: "w1",
+		AgentStatus: herdr.AgentStatusWorking, Cwd: env.eng.Config.Sources[0].Cwd,
+	}}
+
+	if err := env.eng.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env.out.String(), "started CUB-1 in factory/CUB-1\n") {
+		t.Fatalf("stdout = %q", env.out.String())
+	}
+	if got := cubSrc.claimIDs(); !slices.Equal(got, []string{"CUB-1"}) {
+		t.Fatalf("cub claims = %v, want [CUB-1]", got)
+	}
+}

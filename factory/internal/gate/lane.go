@@ -65,22 +65,27 @@ func CheckGlobal(in Inputs, d config.Defaults) Result {
 func CheckLane(ctx context.Context, in Inputs, lane Lane) LaneResult {
 	in.Checkouts = []string{lane.Checkout}
 	in.Lease = onceLease(in.Lease)
-	reasons := workingReasons(in, lane.Checkout)
 	held, leaseNote := laneLeaseHolder(ctx, in, lane)
 	running, active := CountLane(in.ActiveClaims, lane.Name, in.Tabs, true, held)
+	var reasons []string
 	note := ""
 	if lane.Machine == "" {
 		lease := leaseCheck(ctx, in, lane.Checkout)
+		workReasons, workNotes := singleWorkingReasons(in, lane.Checkout, lease)
+		reasons = append(reasons, workReasons...)
 		if !lease.skipCheckout {
 			reasons = append(reasons, checkoutReasons(ctx, in, lane.Checkout)...)
 		}
 		if lease.reason != "" {
 			reasons = append(reasons, lease.reason)
 		}
-		if len(lease.notes) > 0 {
-			note = strings.Join(lease.notes, "; ")
+		notes := append([]string(nil), lease.notes...)
+		notes = append(notes, workNotes...)
+		if len(notes) > 0 {
+			note = strings.Join(notes, "; ")
 		}
 	} else {
+		reasons = workingReasons(in, lane.Checkout)
 		note = "checkout not checked on remote machine " + lane.Machine
 		switch in.LeaseGate {
 		case config.LeaseGateAuto, config.LeaseGateRequired, config.LeaseGateQueue, config.LeaseGateQueueRequired:

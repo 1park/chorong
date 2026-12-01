@@ -12,6 +12,7 @@ import (
 
 	"github.com/chorong-sh/chorong/factory/internal/agentbus"
 	"github.com/chorong-sh/chorong/factory/internal/config"
+	"github.com/chorong-sh/chorong/factory/internal/herdr"
 	"github.com/chorong-sh/chorong/factory/internal/source"
 )
 
@@ -286,5 +287,88 @@ func TestTickLeaseAutoHeldDirtyTreeRefuses(t *testing.T) {
 	}
 	if run := tickRun(t, env.st); run.Outcome != outcomeGated {
 		t.Fatalf("outcome = %s, want %s", run.Outcome, outcomeGated)
+	}
+}
+
+func TestTickLeaseQueueHeldWithWorkingHolderProceeds(t *testing.T) {
+	deadline := "2026-10-31T14:20:00Z"
+	for _, mode := range []string{config.LeaseGateQueue, config.LeaseGateQueueRequired} {
+		t.Run(mode, func(t *testing.T) {
+			env := newTickEnv(t, []source.Item{readyItem("PRJ-123", "Ship it")}, true, false)
+			env.eng.Config.Lease.Gate = mode
+			cwd := env.eng.Config.Sources[0].Cwd
+			env.herd.tabs = []herdr.Tab{{
+				ID: "w1:t9", WorkspaceID: "w1", Label: "PRJ-9",
+				AgentStatus: herdr.AgentStatusWorking, PaneCount: 1,
+			}}
+			env.herd.panes = []herdr.Pane{{
+				ID: "w1:p9", TabID: "w1:t9", WorkspaceID: "w1",
+				AgentStatus: herdr.AgentStatusWorking, Cwd: cwd,
+			}}
+			env.eng.Git = func(context.Context, string) (string, error) {
+				env.gitCalls++
+				return " M dirty.go\n", nil
+			}
+			env.eng.Lease = func(context.Context, string) (agentbus.Reading, error) {
+				return agentbus.Reading{
+					Guarded: true,
+					Status: agentbus.Status{
+						Checkout: "local:/repo",
+						State:    agentbus.StateHeld,
+						Holder:   &agentbus.Holder{Handle: "herdr:local/default/w1:p9", Name: "pm/foo", Deadline: deadline, Why: "PRJ-9 other"},
+					},
+				}, nil
+			}
+			var logs bytes.Buffer
+			restore := captureLog(t, &logs)
+			t.Cleanup(restore)
+
+			if err := env.eng.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if env.gitCalls != 0 {
+				t.Fatalf("gitCalls = %d, want 0", env.gitCalls)
+			}
+			wantSkipWorking := cwd + ": working-agent check skipped: lease held by pm/foo (lease gate: " + mode + ")"
+			if !strings.Contains(env.out.String(), "note     "+wantSkipWorking+"\n") {
+				t.Fatalf("stdout missing working-agent skip note %q:\n%s", wantSkipWorking, env.out.String())
+			}
+			if !strings.Contains(env.out.String(), "started PRJ-123 in factory/PRJ-123\n") {
+				t.Fatalf("stdout missing started line:\n%s", env.out.String())
+			}
+			if !strings.Contains(logs.String(), wantSkipWorking) {
+				t.Fatalf("logs missing working-agent skip note:\n%s", logs.String())
+			}
+			run := tickRun(t, env.st)
+			if run.Outcome != outcomeStarted || !strings.Contains(run.DetailJSON, `"lease_gate":"`+mode+`"`) {
+				t.Fatalf("run = %+v", run)
+			}
+		})
+	}
+}
+
+func TestTickLeaseAutoUnguardedWorkingAgentRefuses(t *testing.T) {
+	env := newTickEnv(t, []source.Item{readyItem("PRJ-123", "Ship it")}, true, false)
+	env.eng.Config.Lease.Gate = config.LeaseGateAuto
+	cwd := env.eng.Config.Sources[0].Cwd
+	env.herd.tabs = []herdr.Tab{{
+		ID: "w1:t9", WorkspaceID: "w1", Label: "PRJ-9",
+		AgentStatus: herdr.AgentStatusWorking, PaneCount: 1,
+	}}
+	env.herd.panes = []herdr.Pane{{
+		ID: "w1:p9", TabID: "w1:t9", WorkspaceID: "w1",
+		AgentStatus: herdr.AgentStatusWorking, Cwd: cwd,
+	}}
+	env.eng.Lease = func(context.Context, string) (agentbus.Reading, error) {
+		return agentbus.Reading{Guarded: false}, nil
+	}
+	if err := env.eng.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if env.out.String() != "gate: agent PRJ-9 (w1:t9) is working\n" {
+		t.Fatalf("stdout = %q", env.out.String())
+	}
+	if run := tickRun(t, env.st); run.Outcome != outcomeGated {
+		t.Fatalf("outcome = %s", run.Outcome)
 	}
 }

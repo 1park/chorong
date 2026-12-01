@@ -303,6 +303,50 @@ min_start_interval = "10m"
 	assertGateCalls(t, mock, cwds["jira:cub"])
 }
 
+func TestGateCrossRepoWorkingAgentDoesNotBlock(t *testing.T) {
+	cfgPath, cwds := writeGateConfig(t, `
+[defaults]
+max_in_flight = 2
+`, gateSrc{name: "acme"}, gateSrc{name: "cub"})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	tabs := tabsJSON(tabSpec{id: "w1:t9", label: "ACME-9", status: "working"})
+	panes := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwds["jira:acme"]})
+	mock := gateMockPanes(t, tabs, panes, "", "", nil)
+	stdout, stderr, code := runCmd(t, "gate", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" || stdout != "OK: 0 in flight (max 2)\n" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	assertGateCalls(t, mock, cwds["jira:cub"])
+
+	// A working agent in the target checkout still blocks.
+	panesCub := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwds["jira:cub"]})
+	mock = gateMockPanes(t, tabs, panesCub, "", "", nil)
+	stdout, stderr, code = runCmd(t, "gate", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" || stdout != "agent ACME-9 (w1:t9) is working\n" {
+		t.Fatalf("target working exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	assertGateCalls(t, mock, cwds["jira:cub"])
+
+	// Global max_in_flight still counts claims from another source.
+	old := time.Now().UTC().Add(-2 * time.Hour)
+	seedDB(t, dbPath, func(st *store.Store) {
+		for _, id := range []string{"ACME-1", "ACME-2"} {
+			if err := st.InsertClaim(context.Background(), store.Claim{
+				Source: "jira:acme", ID: id, ClaimedAt: old,
+				Machine: "laptop", State: store.Started, UpdatedAt: old,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	mock = gateMockPanes(t, tabs, panes, "", "", nil)
+	stdout, stderr, code = runCmd(t, "gate", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" || stdout != "in flight: 2 (claims 2, PRs 0, overlap 0) of max 2\n" {
+		t.Fatalf("max_in_flight exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	assertGateCalls(t, mock, cwds["jira:cub"])
+}
+
 func TestGateSharedCheckout(t *testing.T) {
 	shared := t.TempDir()
 	cfgPath, cwds := writeGateConfig(t, "", gateSrc{name: "acme", cwd: shared}, gateSrc{name: "cub", cwd: shared})

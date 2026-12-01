@@ -10,6 +10,8 @@ import (
 
 	"github.com/chorong-sh/chorong/factory/internal/agentbus"
 	"github.com/chorong-sh/chorong/factory/internal/config"
+	"github.com/chorong-sh/chorong/factory/internal/herdr"
+	"github.com/chorong-sh/chorong/factory/internal/store"
 )
 
 // fakeLease returns one reading and counts its calls.
@@ -581,5 +583,190 @@ func TestCheckLaneLeaseRemote(t *testing.T) {
 		if got.Line() != want || len(lease.dirs) != 0 {
 			t.Fatalf("mode %s: line = %q, reads = %q", mode, got.Line(), lease.dirs)
 		}
+	}
+}
+
+func TestCheckLeaseGovernsWorkingAgent(t *testing.T) {
+	workingTab := []herdr.Tab{{ID: "w1:t2", Label: "PRJ-9", AgentStatus: herdr.AgentStatusWorking}}
+	workingPane := []herdr.Pane{{ID: "w1:p2", TabID: "w1:t2", WorkspaceID: "w1", AgentStatus: herdr.AgentStatusWorking, Cwd: "/repo"}}
+	missing := fmt.Errorf("%w: executable not found", agentbus.ErrMissing)
+
+	tests := []struct {
+		name        string
+		mode        string
+		reading     agentbus.Reading
+		err         error
+		owner       agentbus.Owner
+		maxWorkers  int
+		claims      []store.Claim
+		maxInFlight int
+		holdFiles   []string
+		dirty       bool
+		wantOK      bool
+		wantReasons []string
+		wantNotes   []string
+	}{
+		{
+			name:      "auto free guarded lease skips working-agent refusal with note",
+			mode:      config.LeaseGateAuto,
+			reading:   guarded(agentbus.Status{State: agentbus.StateFree}),
+			wantOK:    true,
+			wantNotes: []string{"/repo: working-agent check skipped: lease free (lease gate: auto)"},
+		},
+		{
+			name:      "required held by owner guarded lease skips working-agent refusal with note",
+			mode:      config.LeaseGateRequired,
+			reading:   guarded(heldBy("prj-1", "PRJ-1 Fix it", 0)),
+			owner:     agentbus.Owner{ItemID: "PRJ-1", Agent: "prj-1"},
+			wantOK:    true,
+			wantNotes: []string{"/repo: working-agent check skipped: lease held by prj-1 (lease gate: required)"},
+		},
+		{
+			name:    "auto held by another refuses via lease rather than working-agent",
+			mode:    config.LeaseGateAuto,
+			reading: guarded(heldBy("pm/foo", "PRJ-9 other", 1)),
+			wantOK:  false,
+			wantReasons: []string{
+				"/repo: lease held by pm/foo until " + localClock(leaseDeadline) + " (1 queued)",
+			},
+			wantNotes: []string{
+				"/repo: working-agent check skipped: lease held by pm/foo (lease gate: auto)",
+			},
+		},
+		{
+			name:    "queue held by working holder skips both checkout and working-agent refusals",
+			mode:    config.LeaseGateQueue,
+			reading: guarded(heldBy("pm/foo", "PRJ-9 other", 1)),
+			dirty:   true,
+			wantOK:  true,
+			wantNotes: []string{
+				"/repo: lease held by pm/foo until " + localClock(leaseDeadline) + " (1 queued); start will queue behind holder (lease gate: queue)",
+				"/repo: checkout checks skipped: lease held by pm/foo",
+				"/repo: working-agent check skipped: lease held by pm/foo (lease gate: queue)",
+			},
+		},
+		{
+			name:    "queue-required releasing by working holder skips both checkout and working-agent refusals",
+			mode:    config.LeaseGateQueueRequired,
+			reading: guarded(agentbus.Status{State: agentbus.StateReleasing, Holder: &agentbus.Holder{Handle: "h1", Name: "pm/foo", Deadline: leaseDeadline}}),
+			dirty:   true,
+			wantOK:  true,
+			wantNotes: []string{
+				"/repo: lease releasing by pm/foo until " + localClock(leaseDeadline) + " (0 queued); start will queue behind holder (lease gate: queue-required)",
+				"/repo: checkout checks skipped: lease releasing by pm/foo",
+				"/repo: working-agent check skipped: lease releasing by pm/foo (lease gate: queue-required)",
+			},
+		},
+		{
+			name:    "queue paused still refuses without working-agent refusal",
+			mode:    config.LeaseGateQueue,
+			reading: guarded(agentbus.Status{State: agentbus.StatePaused, Holder: &agentbus.Holder{Handle: "user"}}),
+			wantOK:  false,
+			wantReasons: []string{
+				"/repo: lease paused by user (0 queued)",
+			},
+			wantNotes: []string{
+				"/repo: working-agent check skipped: lease paused by user (lease gate: queue)",
+			},
+		},
+		{
+			name:        "off falls back to standalone working-agent check",
+			mode:        config.LeaseGateOff,
+			reading:     guarded(agentbus.Status{State: agentbus.StateFree}),
+			wantOK:      false,
+			wantReasons: []string{"agent PRJ-9 (w1:t2) is working"},
+		},
+		{
+			name:        "auto missing agentbus falls back to working-agent check with note",
+			mode:        config.LeaseGateAuto,
+			err:         missing,
+			wantOK:      false,
+			wantReasons: []string{"agent PRJ-9 (w1:t2) is working"},
+			wantNotes:   []string{"/repo: lease not read (agentbus not installed: executable not found); used the herdr and git checks only"},
+		},
+		{
+			name:        "queue unguarded checkout falls back to working-agent check with note",
+			mode:        config.LeaseGateQueue,
+			reading:     agentbus.Reading{Guarded: false},
+			wantOK:      false,
+			wantReasons: []string{"agent PRJ-9 (w1:t2) is working"},
+			wantNotes:   []string{"/repo: lease not read (not a guarded checkout in agentbus lease_checkouts); used the herdr and git checks only (lease gate: queue)"},
+		},
+		{
+			name:        "global max_in_flight still refuses under guarded queue lease",
+			mode:        config.LeaseGateQueue,
+			reading:     guarded(heldBy("pm/foo", "PRJ-9 other", 0)),
+			claims:      []store.Claim{{Source: "jira:acme", ID: "PRJ-9", State: store.Started, TabID: "w1:t2"}},
+			maxInFlight: 1,
+			wantOK:      false,
+			wantReasons: []string{"in flight: 1 (claims 1, PRs 0, overlap 0) of max 1"},
+			wantNotes: []string{
+				"/repo: lease held by pm/foo until " + localClock(leaseDeadline) + " (0 queued); start will queue behind holder (lease gate: queue)",
+				"/repo: checkout checks skipped: lease held by pm/foo",
+				"/repo: working-agent check skipped: lease held by pm/foo (lease gate: queue)",
+			},
+		},
+		{
+			name:       "global max_workers still refuses under guarded queue lease",
+			mode:       config.LeaseGateQueue,
+			reading:    guarded(heldBy("pm/foo", "PRJ-9 other", 0)),
+			maxWorkers: 2,
+			claims: []store.Claim{
+				{Source: "jira:acme", ID: "PRJ-9", State: store.Started, TabID: "w1:t2"},
+				{Source: "jira:acme", ID: "PRJ-10", State: store.Claimed},
+			},
+			wantOK:      false,
+			wantReasons: []string{"2 running workers (max_workers 2)"},
+			wantNotes: []string{
+				"/repo: lease held by pm/foo until " + localClock(leaseDeadline) + " (0 queued); start will queue behind holder (lease gate: queue)",
+				"/repo: checkout checks skipped: lease held by pm/foo",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lease := &fakeLease{reading: tc.reading, err: tc.err}
+			in := leaseInputs(tc.mode, lease)
+			in.Checkouts = nil
+			in.Tabs = workingTab
+			in.Panes = workingPane
+			in.LeaseOwner = tc.owner
+			in.MaxWorkers = tc.maxWorkers
+			in.ActiveClaims = tc.claims
+			in.HoldFiles = tc.holdFiles
+			if tc.dirty {
+				in.GitStatus = func(context.Context, string) (string, error) { return " M dirty.go\n", nil }
+			}
+			d := leaseDefaults
+			if tc.maxInFlight > 0 {
+				d.MaxInFlight = tc.maxInFlight
+			}
+			res := Check(context.Background(), in, "/repo", d)
+			if res.OK != tc.wantOK {
+				t.Fatalf("ok = %t, want %t (reasons=%q, notes=%q)", res.OK, tc.wantOK, res.Reasons, res.Notes)
+			}
+			if !slices.Equal(res.Reasons, tc.wantReasons) {
+				t.Fatalf("reasons = %q, want %q", res.Reasons, tc.wantReasons)
+			}
+			if !slices.Equal(res.Notes, tc.wantNotes) {
+				t.Fatalf("notes = %q, want %q", res.Notes, tc.wantNotes)
+			}
+		})
+	}
+}
+
+func TestCheckLaneLocalLeaseGovernsWorkingAgent(t *testing.T) {
+	workingTab := []herdr.Tab{{ID: "w1:t2", Label: "PRJ-9", AgentStatus: herdr.AgentStatusWorking}}
+	workingPane := []herdr.Pane{{ID: "w1:p2", TabID: "w1:t2", WorkspaceID: "w1", AgentStatus: herdr.AgentStatusWorking, Cwd: "/repo"}}
+
+	lease := &fakeLease{reading: guarded(heldBy("pm/foo", "PRJ-9", 0))}
+	in := leaseInputs(config.LeaseGateQueue, lease)
+	in.Tabs = workingTab
+	in.Panes = workingPane
+	got := CheckLane(context.Background(), in, Lane{Name: "linux", Checkout: "/repo", MaxWorkers: 2})
+	want := "linux: OK workers 0/2 (running), active 0 (/repo: lease held by pm/foo until " + localClock(leaseDeadline) + " (0 queued); start will queue behind holder (lease gate: queue); /repo: checkout checks skipped: lease held by pm/foo; /repo: working-agent check skipped: lease held by pm/foo (lease gate: queue))"
+	if !got.OK || got.Line() != want {
+		t.Fatalf("line = %q\nwant = %q", got.Line(), want)
 	}
 }

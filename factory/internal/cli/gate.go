@@ -89,7 +89,7 @@ func runGate(ctx context.Context, cmd *cobra.Command, scope scopeFlags, asJSON b
 }
 
 // gateInputs loads the global claims, the last start, and every herdr tab and pane.
-// --source selects the checkout before this runs. It does not filter these inputs.
+// Check scopes working-agent checks to the target checkout cwd.
 func gateInputs(ctx context.Context, st *store.Store, cfg *config.Config) (gate.Inputs, error) {
 	if cfg == nil {
 		return gate.Inputs{}, errors.New("gate: expected a config, found nil")
@@ -123,17 +123,12 @@ func gateInputs(ctx context.Context, st *store.Store, cfg *config.Config) (gate.
 	if err != nil {
 		return gate.Inputs{}, fmt.Errorf("gh open prs: %w", err)
 	}
-	checkouts, err := cfg.SourceCheckouts()
-	if err != nil {
-		return gate.Inputs{}, err //nolint:wrapcheck // internal factory error already carries context
-	}
 	return gate.Inputs{
 		Tabs:           tabs,
 		Panes:          panes,
 		CallerPaneID:   cfg.CallerPaneID,
 		IgnorePanes:    cfg.Gate.IgnorePanes,
 		IgnoreTabs:     cfg.Gate.IgnoreTabs,
-		Checkouts:      checkouts,
 		HoldFiles:      cfg.Gate.ActiveHoldFiles(),
 		HoldTabs:       cfg.Gate.HoldTabs,
 		HoldTTL:        cfg.Gate.HoldTTL,

@@ -223,17 +223,12 @@ func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, cwd st
 	if err != nil {
 		return gate.Result{}, err //nolint:wrapcheck // propagate context cancellation
 	}
-	checkouts, err := cfg.SourceCheckouts()
-	if err != nil {
-		return gate.Result{}, err //nolint:wrapcheck // internal factory error already carries context
-	}
 	return gate.Check(ctx, gate.Inputs{
 		Tabs:           snap.Tabs,
 		Panes:          panes,
 		CallerPaneID:   cfg.CallerPaneID,
 		IgnorePanes:    cfg.Gate.IgnorePanes,
 		IgnoreTabs:     cfg.Gate.IgnoreTabs,
-		Checkouts:      checkouts,
 		HoldFiles:      cfg.Gate.ActiveHoldFiles(),
 		HoldTabs:       cfg.Gate.HoldTabs,
 		HoldTTL:        cfg.Gate.HoldTTL,

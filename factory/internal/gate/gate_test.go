@@ -1000,6 +1000,37 @@ func TestWorkingAgentCheckout(t *testing.T) {
 		}
 	})
 
+	t.Run("nil checkouts scopes to cwd and its worktrees", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			paneCwd  string
+			wantStop bool
+		}{
+			{name: "unrelated repo outside", paneCwd: "/other/repo", wantStop: false},
+			{name: "unrelated repo worktree outside", paneCwd: "/.other-worktrees/slot-1", wantStop: false},
+			{name: "target cwd inside", paneCwd: "/src", wantStop: true},
+			{name: "target subdir inside", paneCwd: "/src/pkg", wantStop: true},
+			{name: "target worktree inside", paneCwd: "/.src-worktrees/slot-1", wantStop: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tab, pane := working("w1:p2", "w1:t2", "PRJ-2", tc.paneCwd, "")
+				got := check(t, Inputs{
+					Tabs:  []herdr.Tab{tab},
+					Panes: []herdr.Pane{pane},
+				})
+				if tc.wantStop {
+					if got.OK || len(got.Reasons) != 1 || got.Reasons[0] != "agent PRJ-2 (w1:t2) is working" {
+						t.Fatalf("Check() = %+v, want working refusal", got)
+					}
+					return
+				}
+				if !got.OK || got.Reasons != nil {
+					t.Fatalf("Check() = %+v, want OK", got)
+				}
+			})
+		}
+	})
+
 	t.Run("empty checkout", func(t *testing.T) {
 		got := check(t, Inputs{Checkouts: []string{""}})
 		if got.OK || len(got.Reasons) != 1 || got.Reasons[0] != "checkouts: expected a non-empty path, found empty" {

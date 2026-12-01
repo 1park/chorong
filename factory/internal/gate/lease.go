@@ -13,18 +13,21 @@ type leaseOutcome struct {
 	reason       string
 	notes        []string
 	skipCheckout bool
+	guarded      bool
+	status       agentbus.Status
 }
 
 // leaseCheck reads the agentbus lease of dir under in.LeaseGate.
-// The lease adds to the herdr and git checks; it does not replace them, except
-// under queue and queue-required while another agent holds (or is releasing)
-// the lease, where the shared checkout's git state belongs to the holder.
+// When dir is guarded by agentbus and readable, the lease governs checkout
+// exclusivity instead of the single-worker herdr working-agent check.
+// Under queue and queue-required while another agent holds (or is releasing)
+// the lease, the shared checkout's git state belongs to the holder, so git
+// checkout checks are also skipped.
 // A free lease, or one held by in.LeaseOwner, passes and keeps checkout checks.
 // Under queue and queue-required, a lease held (or releasing) by another agent
 // passes with notes so the started agent can queue behind the holder without
-// taking the lease and checkout checks are skipped, while paused and
-// needs-adopt still refuse. Any other state is a reason that names the holder,
-// the deadline, and the queue length.
+// taking the lease, while paused and needs-adopt still refuse. Any other
+// state is a reason that names the holder, the deadline, and the queue length.
 // A lease that cannot be read, including a checkout agentbus does not
 // guard, is a note under auto/queue and a reason under required/queue-required.
 func leaseCheck(ctx context.Context, in Inputs, dir string) leaseOutcome {
@@ -56,7 +59,7 @@ func leaseCheck(ctx context.Context, in Inputs, dir string) leaseOutcome {
 	}
 	st := reading.Status
 	if st.State == agentbus.StateFree || st.HeldBy(in.LeaseOwner) {
-		return leaseOutcome{}
+		return leaseOutcome{guarded: true, status: st}
 	}
 	if isQueueLeaseGate(in.LeaseGate) && (st.State == agentbus.StateHeld || st.State == agentbus.StateReleasing) {
 		return leaseOutcome{
@@ -65,9 +68,15 @@ func leaseCheck(ctx context.Context, in Inputs, dir string) leaseOutcome {
 				skipCheckoutNote(dir, st),
 			},
 			skipCheckout: true,
+			guarded:      true,
+			status:       st,
 		}
 	}
-	return leaseOutcome{reason: fmt.Sprintf("%s: lease %s", dir, st.Summary(nil))}
+	return leaseOutcome{
+		reason:  fmt.Sprintf("%s: lease %s", dir, st.Summary(nil)),
+		guarded: true,
+		status:  st,
+	}
 }
 
 func leaseOutcomeWithNote(reason, note string) leaseOutcome {
@@ -83,6 +92,14 @@ func skipCheckoutNote(dir string, st agentbus.Status) string {
 		return fmt.Sprintf("%s: checkout checks skipped: lease %s", dir, st.State)
 	}
 	return fmt.Sprintf("%s: checkout checks skipped: lease %s by %s", dir, st.State, who)
+}
+
+func skipWorkingNote(dir, mode string, st agentbus.Status) string {
+	who := st.Who()
+	if who == "" {
+		return fmt.Sprintf("%s: working-agent check skipped: lease %s (lease gate: %s)", dir, st.State, mode)
+	}
+	return fmt.Sprintf("%s: working-agent check skipped: lease %s by %s (lease gate: %s)", dir, st.State, who, mode)
 }
 
 func isQueueLeaseGate(mode string) bool {

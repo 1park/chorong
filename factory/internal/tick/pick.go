@@ -57,17 +57,12 @@ func (e *Engine) gate(ctx context.Context, at time.Time, first candidate, panes 
 	if err != nil {
 		return gate.Result{}, err //nolint:wrapcheck // propagate context cancellation
 	}
-	checkouts, err := e.Config.SourceCheckouts()
-	if err != nil {
-		return gate.Result{}, err //nolint:wrapcheck // internal factory error already carries context
-	}
 	res := gate.Check(ctx, gate.Inputs{
 		Tabs:           first.snap.Tabs,
 		Panes:          panes,
 		CallerPaneID:   e.Config.CallerPaneID,
 		IgnorePanes:    e.Config.Gate.IgnorePanes,
 		IgnoreTabs:     e.Config.Gate.IgnoreTabs,
-		Checkouts:      checkouts,
 		HoldFiles:      e.Config.Gate.ActiveHoldFiles(),
 		HoldTabs:       e.Config.Gate.HoldTabs,
 		HoldTTL:        e.Config.Gate.HoldTTL,

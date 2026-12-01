@@ -620,3 +620,136 @@ func TestGateLanesLeaseQueueJSONReportsNote(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGateLeaseGovernsWorkingAgent(t *testing.T) {
+	workingTab := tabsJSON(tabSpec{id: "w1:t9", label: "PRJ-9", status: "working"})
+
+	t.Run("auto free guarded passes with skipped working-agent note", func(t *testing.T) {
+		cfgPath, cwds := writeGateConfig(t, "[lease]\ngate = \"auto\"\n", gateSrc{name: "acme"})
+		cwd := cwds["jira:acme"]
+		dbPath := filepath.Join(t.TempDir(), "factory.db")
+		panes := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwd})
+		mock := gateMockPanes(t, workingTab, panes, "", "", nil)
+		expectLease(mock, cwd, leaseFreeJSON)
+		stdout, stderr, code := runCmd(t, "gate", "--config", cfgPath, "--db", dbPath)
+		want := "OK: 0 in flight (max 3)\nnote: " + cwd + ": working-agent check skipped: lease free (lease gate: auto)\n"
+		if code != ExitOK || stderr != "" || stdout != want {
+			t.Fatalf("exit = %d, stdout = %q, want = %q, stderr = %s", code, stdout, want, stderr)
+		}
+
+		mock = gateMockPanes(t, workingTab, panes, "", "", nil)
+		expectLease(mock, cwd, leaseFreeJSON)
+		stdout, stderr, code = runCmd(t, "gate", "--json", "--config", cfgPath, "--db", dbPath)
+		if code != ExitOK || stderr != "" {
+			t.Fatalf("json exit = %d, stderr = %s", code, stderr)
+		}
+		var got struct {
+			OK        bool     `json:"ok"`
+			LeaseGate string   `json:"leaseGate"`
+			Notes     []string `json:"notes"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+			t.Fatalf("json: %v\n%s", err, stdout)
+		}
+		wantNote := cwd + ": working-agent check skipped: lease free (lease gate: auto)"
+		if !got.OK || got.LeaseGate != "auto" || len(got.Notes) != 1 || got.Notes[0] != wantNote {
+			t.Fatalf("got = %+v, want ok=true leaseGate=auto note=%q", got, wantNote)
+		}
+	})
+
+	t.Run("auto held refuses via lease without working-agent refusal", func(t *testing.T) {
+		cfgPath, cwds := writeGateConfig(t, "[lease]\ngate = \"auto\"\n", gateSrc{name: "acme"})
+		cwd := cwds["jira:acme"]
+		dbPath := filepath.Join(t.TempDir(), "factory.db")
+		panes := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwd})
+		mock := gateMockPanes(t, workingTab, panes, "", "", nil)
+		expectLease(mock, cwd, leaseHeldJSON)
+		stdout, stderr, code := runCmd(t, "gate", "--config", cfgPath, "--db", dbPath)
+		want := cwd + ": lease held by pm/foo until " + heldUntil() + " (1 queued)\n" +
+			"note: " + cwd + ": working-agent check skipped: lease held by pm/foo (lease gate: auto)\n"
+		if code != ExitOK || stderr != "" || stdout != want {
+			t.Fatalf("exit = %d, stdout = %q, want = %q, stderr = %s", code, stdout, want, stderr)
+		}
+	})
+
+	t.Run("queue held with working holder passes and reports skipped checks", func(t *testing.T) {
+		cfgPath, cwds := writeGateConfig(t, "[lease]\ngate = \"queue\"\n[gate]\nbase_branch = \"main\"\nrequire = \"clean_against_base\"\n", gateSrc{name: "acme"})
+		cwd := cwds["jira:acme"]
+		dbPath := filepath.Join(t.TempDir(), "factory.db")
+		panes := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwd})
+		mock := executor.NewMockExecutor()
+		mock.SetDefaultBehavior(nil, errors.New("unexpected command"))
+		mock.ExpectCommandWithArgs("herdr", "tab", "list").WillSucceed(workingTab, 0).Once().Build()
+		mock.ExpectCommandWithArgs("herdr", "pane", "list").WillSucceed(panes, 0).Once().Build()
+		mock.ExpectCommand("gh").WillSucceed(emptyPRs, 0).Once().Build()
+		useExec(t, mock)
+		expectLease(mock, cwd, leaseHeldJSON)
+		stdout, stderr, code := runCmd(t, "gate", "--json", "--config", cfgPath, "--db", dbPath)
+		if code != ExitOK || stderr != "" {
+			t.Fatalf("exit = %d, stderr = %s", code, stderr)
+		}
+		var got struct {
+			OK        bool     `json:"ok"`
+			LeaseGate string   `json:"leaseGate"`
+			Notes     []string `json:"notes"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+			t.Fatalf("json: %v\n%s", err, stdout)
+		}
+		wantNotes := []string{
+			cwd + ": lease held by pm/foo until " + heldUntil() + " (1 queued); start will queue behind holder (lease gate: queue)",
+			cwd + ": checkout checks skipped: lease held by pm/foo",
+			cwd + ": working-agent check skipped: lease held by pm/foo (lease gate: queue)",
+		}
+		if !got.OK || got.LeaseGate != "queue" || len(got.Notes) != 3 || got.Notes[0] != wantNotes[0] || got.Notes[1] != wantNotes[1] || got.Notes[2] != wantNotes[2] {
+			t.Fatalf("got = %+v, want notes %q", got, wantNotes)
+		}
+	})
+
+	t.Run("unguarded checkout under auto falls back to working-agent check", func(t *testing.T) {
+		cfgPath, cwds := writeGateConfig(t, "[lease]\ngate = \"auto\"\n", gateSrc{name: "acme"})
+		cwd := cwds["jira:acme"]
+		dbPath := filepath.Join(t.TempDir(), "factory.db")
+		panes := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwd})
+		mock := gateMockPanes(t, workingTab, panes, "", "", nil)
+		mock.ExpectCommandWithArgs("agentbus", "lease", "status", "--guarded", "--json", "--path", cwd).
+			WillSucceed(`{"guarded": false}`, 0).Once().Build()
+		stdout, stderr, code := runCmd(t, "gate", "--config", cfgPath, "--db", dbPath)
+		want := "agent PRJ-9 (w1:t9) is working\n" +
+			"note: " + cwd + ": lease not read (not a guarded checkout in agentbus lease_checkouts); used the herdr and git checks only\n"
+		if code != ExitOK || stderr != "" || stdout != want {
+			t.Fatalf("exit = %d, stdout = %q, want = %q, stderr = %s", code, stdout, want, stderr)
+		}
+	})
+}
+
+func TestStartLeaseQueueHeldWithWorkingHolderProceeds(t *testing.T) {
+	cfgPath, cwd := writeStartConfig(t, "[lease]\ngate = \"queue\"\nmode = \"prompt\"\n", "")
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	seedStartItem(t, dbPath, "Fix it", true)
+	useSources(t, map[string]*fake.Source{"acme": startFake()})
+	rule := ruleFor(cwd, "45m")
+	workingTab := tabsJSON(tabSpec{id: "w1:t9", label: "PRJ-9", status: "working"})
+	workingPane := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwd})
+	mock := executor.NewMockExecutor()
+	mock.SetDefaultBehavior(nil, errors.New("unexpected command"))
+	mock.ExpectCommandWithArgs("herdr", "workspace", "list").WillSucceed(rankWorkspaces, 0).Once().Build()
+	mock.ExpectCommandWithArgs("herdr", "tab", "list").WillSucceed(workingTab, 0).Once().Build()
+	mock.ExpectCommand("gh").WillSucceed(emptyPRs, 0).Once().Build()
+	mock.ExpectCommandWithArgs("herdr", "pane", "list").WillSucceed(workingPane, 0).Once().Build()
+	expectLease(mock, cwd, leaseHeldJSON)
+	useExec(t, mock)
+	stdout, stderr, code := runCmd(t, "start", "PRJ-1", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	wantNotes := "note     " + cwd + ": lease held by pm/foo until " + heldUntil() + " (1 queued); start will queue behind holder (lease gate: queue)\n" +
+		"note     " + cwd + ": checkout checks skipped: lease held by pm/foo\n" +
+		"note     " + cwd + ": working-agent check skipped: lease held by pm/foo (lease gate: queue)\n"
+	if stdout != leasePlan(cwd, "prompt", rule)+wantNotes {
+		t.Fatalf("stdout =\n%s", stdout)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}

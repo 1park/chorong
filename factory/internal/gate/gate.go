@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,12 +126,15 @@ type Result struct {
 func Check(ctx context.Context, in Inputs, cwd string, d config.Defaults) Result {
 	reasons := holdFileReasons(in)
 	reasons = append(reasons, holdTabReasons(in)...)
+	lease := leaseCheck(ctx, in, cwd)
+	notes := slices.Clone(lease.notes)
 	if in.MaxWorkers > 1 {
 		reasons = append(reasons, parallelWorkingReasons(in, cwd)...)
 	} else {
-		reasons = append(reasons, workingReasons(in, cwd)...)
+		workReasons, workNotes := singleWorkingReasons(in, cwd, lease)
+		reasons = append(reasons, workReasons...)
+		notes = append(notes, workNotes...)
 	}
-	lease := leaseCheck(ctx, in, cwd)
 	if !lease.skipCheckout {
 		reasons = append(reasons, checkoutReasons(ctx, in, cwd)...)
 	}
@@ -144,7 +148,7 @@ func Check(ctx context.Context, in Inputs, cwd string, d config.Defaults) Result
 	return finishFlight(Result{
 		OK:        len(reasons) == 0,
 		Reasons:   reasons,
-		Notes:     lease.notes,
+		Notes:     notes,
 		LeaseGate: in.LeaseGate,
 	}, flight, counted, d.MaxInFlight)
 }
@@ -172,35 +176,47 @@ func finishFlight(res Result, flight Flight, counted bool, limit int) Result {
 	return res
 }
 
-func workingReasons(in Inputs, cwd string) []string {
+func validateWorkingInputs(in Inputs) string {
 	if reason := paneShape(in.Panes); reason != "" {
-		return []string{reason}
+		return reason
 	}
 	if reason := listShape("gate.ignore_panes", "pane id", in.IgnorePanes); reason != "" {
-		return []string{reason}
+		return reason
 	}
-	if reason := listShape("gate.ignore_tabs", "tab label", in.IgnoreTabs); reason != "" {
-		return []string{reason}
+	return listShape("gate.ignore_tabs", "tab label", in.IgnoreTabs)
+}
+
+func workingReasons(in Inputs, cwd string) []string {
+	reasons, _ := singleWorkingReasons(in, cwd, leaseOutcome{})
+	return reasons
+}
+
+func singleWorkingReasons(in Inputs, cwd string, lease leaseOutcome) ([]string, []string) {
+	if reason := validateWorkingInputs(in); reason != "" {
+		return []string{reason}, nil
 	}
 	byID, reason := tabIndex(in.Tabs)
 	if reason != "" {
-		return []string{reason}
+		return []string{reason}, nil
 	}
 	roots, reason := checkoutRoots(in, cwd)
 	if reason != "" {
-		return []string{reason}
+		return []string{reason}, nil
 	}
-	return countedTabs(in, byID, roots)
+	ignoredPanes := stringSet(in.IgnorePanes)
+	missing := missingPaneTabs(in, byID, ignoredPanes)
+	tabReasons := countedWorkingTabs(in, byID, roots, ignoredPanes)
+	if lease.guarded {
+		if len(tabReasons) > 0 {
+			return missing, []string{skipWorkingNote(cwd, in.LeaseGate, lease.status)}
+		}
+		return missing, nil
+	}
+	return append(tabReasons, missing...), nil
 }
 
 func parallelWorkingReasons(in Inputs, cwd string) []string {
-	if reason := paneShape(in.Panes); reason != "" {
-		return []string{reason}
-	}
-	if reason := listShape("gate.ignore_panes", "pane id", in.IgnorePanes); reason != "" {
-		return []string{reason}
-	}
-	if reason := listShape("gate.ignore_tabs", "tab label", in.IgnoreTabs); reason != "" {
+	if reason := validateWorkingInputs(in); reason != "" {
 		return []string{reason}
 	}
 	byID, reason := tabIndex(in.Tabs)
@@ -262,12 +278,26 @@ func checkoutRoots(in Inputs, cwd string) ([]string, string) {
 		}
 		roots = []string{cwd}
 	}
+	expanded := make([]string, 0, len(roots)*2)
 	for _, root := range roots {
 		if root == "" {
 			return nil, "checkouts: expected a non-empty path, found empty"
 		}
+		expanded = append(expanded, root)
+		if wt := worktreesRoot(root); wt != "" {
+			expanded = append(expanded, wt)
+		}
 	}
-	return roots, ""
+	return expanded, ""
+}
+
+func worktreesRoot(dir string) string {
+	clean := filepath.Clean(dir)
+	base := filepath.Base(clean)
+	if clean == "" || clean == "." || base == "" || base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(clean), "."+base+"-worktrees")
 }
 
 func paneShape(panes []herdr.Pane) string {
@@ -322,8 +352,7 @@ func tabIndex(tabs []herdr.Tab) (map[string]herdr.Tab, string) {
 	return byID, ""
 }
 
-func countedTabs(in Inputs, byID map[string]herdr.Tab, roots []string) []string {
-	ignoredPanes := stringSet(in.IgnorePanes)
+func countedWorkingTabs(in Inputs, byID map[string]herdr.Tab, roots []string, ignoredPanes map[string]struct{}) []string {
 	ignoredTabs := stringSet(in.IgnoreTabs)
 	callerTab := tabOfPane(in.Panes, in.CallerPaneID)
 	var reasons []string
@@ -336,7 +365,7 @@ func countedTabs(in Inputs, byID map[string]herdr.Tab, roots []string) []string 
 		}
 		reasons = append(reasons, workingLine(tab, callerTab))
 	}
-	return append(reasons, missingPaneTabs(in, byID, ignoredPanes)...)
+	return reasons
 }
 
 func tabCounts(tab herdr.Tab, panes []herdr.Pane, caller string, ignored map[string]struct{}, roots []string) bool {

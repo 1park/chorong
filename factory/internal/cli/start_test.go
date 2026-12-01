@@ -1071,3 +1071,45 @@ func TestStartSubagentAndShowCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStartCrossRepoWorkingAgentDoesNotBlock(t *testing.T) {
+	cfgPath, cwds := writeGateConfig(t, "", gateSrc{name: "acme"}, gateSrc{name: "cub"})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	seedDB(t, dbPath, func(st *store.Store) {
+		ctx := context.Background()
+		it := source.Item{
+			Source: "jira:cub", ID: "CUB-1", Title: "Fix cub",
+			URL: "https://example.test/browse/CUB-1", Type: "Task", State: "To Do",
+		}
+		if err := st.UpsertItems(ctx, "jira:cub", []source.Item{it}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetSyncState(ctx, "jira:cub", day1, day1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetMe(ctx, "jira:cub", "ada"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	cubSrc := &fake.Source{
+		SourceName: "jira:cub",
+		Account:    "ada",
+		Items: map[string]source.Item{
+			"CUB-1": {Source: "jira:cub", ID: "CUB-1", Title: "Fix cub", State: "To Do"},
+		},
+	}
+	useSources(t, map[string]*fake.Source{"acme": startFake(), "cub": cubSrc})
+	tabs := tabsJSON(tabSpec{id: "w1:t9", label: "ACME-9", status: "working"})
+	panes := panesJSON(paneSpec{id: "w1:p9", tab: "w1:t9", status: "working", cwd: cwds["jira:acme"]})
+	mock := startMockFull(t, rankWorkspaces, tabs, panes, false, cwds["jira:cub"], nil)
+	stdout, stderr, code := runCmd(t, "start", "CUB-1", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "claim    CUB-1") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}
