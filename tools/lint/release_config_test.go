@@ -3,6 +3,7 @@ package lint_test
 import (
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -135,6 +136,89 @@ func TestGoReleaserConfigValidYAML(t *testing.T) {
 		if br.Repository.Owner != "chorong-sh" || br.Repository.Name != "homebrew-tap" {
 			t.Errorf("brew %s targets %s/%s, want chorong-sh/homebrew-tap",
 				br.Name, br.Repository.Owner, br.Repository.Name)
+		}
+	}
+}
+
+type goreleaserFile struct {
+	Src         string `yaml:"src"`
+	Dst         string `yaml:"dst"`
+	StripParent bool   `yaml:"strip_parent"`
+}
+
+func (f *goreleaserFile) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		f.Src = value.Value
+		return nil
+	}
+	type rawFile goreleaserFile
+	return value.Decode((*rawFile)(f))
+}
+
+func (f goreleaserFile) archivePath() string {
+	src := path.Clean(f.Src)
+	if f.StripParent {
+		src = path.Base(src)
+	}
+	dst := strings.TrimPrefix(path.Clean(f.Dst), "./")
+	if f.Dst != "" && dst != "." {
+		return path.Join(dst, src)
+	}
+	return src
+}
+
+// TestGoReleaserArchivesNoBinaryDirCollision verifies that no archive includes
+// a nested file path whose top-level directory matches a binary produced by
+// that archive (which causes tar extraction to collide between dir and binary).
+func TestGoReleaserArchivesNoBinaryDirCollision(t *testing.T) {
+	var cfg struct {
+		Builds []struct {
+			ID     string `yaml:"id"`
+			Binary string `yaml:"binary"`
+		} `yaml:"builds"`
+		Archives []struct {
+			ID    string           `yaml:"id"`
+			IDs   []string         `yaml:"ids"`
+			Files []goreleaserFile `yaml:"files"`
+		} `yaml:"archives"`
+	}
+	if err := yaml.Unmarshal(readRepoFile(t, ".goreleaser.yaml"), &cfg); err != nil {
+		t.Fatalf("parse .goreleaser.yaml: %v", err)
+	}
+	if len(cfg.Archives) == 0 {
+		t.Fatal("goreleaser config has no archives")
+	}
+
+	buildBin := make(map[string]string, len(cfg.Builds))
+	for _, b := range cfg.Builds {
+		bin := b.Binary
+		if bin == "" {
+			bin = b.ID
+		}
+		buildBin[b.ID] = bin
+	}
+
+	for _, a := range cfg.Archives {
+		bins := make(map[string]bool)
+		if len(a.IDs) == 0 {
+			for _, bin := range buildBin {
+				bins[path.Base(bin)] = true
+			}
+		} else {
+			for _, id := range a.IDs {
+				if bin, ok := buildBin[id]; ok {
+					bins[path.Base(bin)] = true
+				}
+			}
+		}
+
+		for _, f := range a.Files {
+			archPath := strings.TrimPrefix(f.archivePath(), "./")
+			topDir, _, hasDir := strings.Cut(archPath, "/")
+			if hasDir && bins[topDir] {
+				t.Errorf("archive %q file %q (archive path %q) collides with binary %q",
+					a.ID, f.Src, archPath, topDir)
+			}
 		}
 	}
 }
