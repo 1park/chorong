@@ -259,7 +259,8 @@ func commands() []command {
 		{
 			name:    "install",
 			summary: "Install the supervisor and load it; in hub mode, the tunnel to the hub.",
-			usage:   "agentbus install",
+			usage:   "agentbus install [--backend <auto|launchd|systemd>]",
+			flags:   "--backend <name>  service backend: auto, launchd, or systemd (default: auto, or service_backend in config)",
 			example: "agentbus install",
 			run:     noStdin(cmdInstall),
 		},

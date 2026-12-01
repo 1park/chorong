@@ -330,11 +330,11 @@ func TestHubInstallWritesThePolicyUnitOnlyWhenThePolicyIsOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outboxPath, err := unitPath(runtime.GOOS, home, env, outboxLaunchdLabel, outboxUnitName)
+	outboxUnitPath, err := outboxPath(runtime.GOOS, home, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stdout != "wrote "+tunnel+"\nwrote "+outboxPath+"\nwrote "+policy+"\n" {
+	if stdout != "wrote "+tunnel+"\nwrote "+outboxUnitPath+"\nwrote "+policy+"\n" {
 		t.Fatalf("stdout = %q", stdout)
 	}
 	data, err := os.ReadFile(policy)

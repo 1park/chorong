@@ -14,16 +14,20 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/hibernate"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 	"github.com/chorong-sh/chorong/pkg/hubcall"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 )
 
 const (
+	tunnelServiceName  = "agentbus-tunnel"
 	tunnelLaunchdLabel = "com.agentbus.tunnel"
 	tunnelUnitName     = "agentbus-tunnel.service"
+	outboxServiceName  = "agentbus-outbox"
 	outboxLaunchdLabel = "com.agentbus.outbox"
 	outboxUnitName     = "agentbus-outbox.service"
 )
@@ -62,9 +66,9 @@ func (s tunnelSpec) sshArgs() []string {
 // carries hub-mode commands to the hub daemon. The daemon itself runs
 // on the hub.
 func cmdInstallTunnel(ctx context.Context, cfg config.Config, args, env []string, stdout, stderr io.Writer) int {
-	if len(args) != 0 {
-		fmt.Fprintf(stderr, "agentbus install: unexpected arguments\n")
-		return 2
+	flagBackend, code := parseInstallFlags(args, stderr)
+	if code != 0 {
+		return code
 	}
 	cfg, err := applyStableAgent(cfg, env, stderr)
 	if err != nil {
@@ -79,106 +83,111 @@ func cmdInstallTunnel(ctx context.Context, cfg config.Config, args, env []string
 		}
 		cfg.HubSocket = socket
 	}
-	path, err := installTunnel(cfg, env)
+	noLoad := envFlag(env, "AGENTBUS_INSTALL_NO_LOAD")
+	backend, err := resolveServiceBackend(ctx, runtime.GOOS, selectedBackend(flagBackend, cfg), noLoad, env)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
 		return 1
 	}
-	outboxPath, err := installOutbox(env)
+	tSpec, err := buildTunnelSpec(cfg, env)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", path, err)
+		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
 		return 1
 	}
-	units := [][2]string{{path, tunnelUnitName}, {outboxPath, outboxUnitName}}
-	// The hibernation policy is opt-in: its unit is written only while
-	// hibernate_policy is on or dry-run.
-	if cfg.Policy().Mode != hibernate.PolicyOff {
-		policy, err := installPolicy(env)
-		if err != nil {
-			fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", path, err)
-			return 1
-		}
-		units = append(units, [2]string{policy, policyUnitName})
+	oSpec, err := buildOutboxSpec(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		return 1
 	}
-	for _, u := range units {
-		if envFlag(env, "AGENTBUS_INSTALL_NO_LOAD") {
-			fmt.Fprintf(stdout, "wrote %s\n", u[0])
-			continue
-		}
-		if err := loadSupervisor(ctx, runtime.GOOS, u[0], u[1]); err != nil {
-			fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", u[0], err)
+	specs := []pkgservice.Spec{tSpec, oSpec}
+	if cfg.Policy().Mode != hibernate.PolicyOff {
+		pSpec, err := buildPolicySpec(backend.Name(), env)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus install: %s\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "installed %s\n", u[0])
+		specs = append(specs, pSpec)
+	}
+	var results []pkgservice.InstallResult
+	for _, spec := range specs {
+		res, wrotePath, err := installSpec(ctx, backend, spec, noLoad)
+		if err != nil {
+			if wrotePath != "" {
+				fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", wrotePath, err)
+			} else {
+				fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+			}
+			return 1
+		}
+		results = append(results, res)
+	}
+	for _, res := range results {
+		printInstallOutcome(stdout, res)
 	}
 	return 0
 }
 
 const (
+	policyServiceName  = "agentbus-hibernate-policy"
 	policyLaunchdLabel = "com.agentbus.hibernate-policy"
 	policyUnitName     = "agentbus-hibernate-policy.service"
 	// policyLogName is the launchd job's stderr, in the state directory.
 	policyLogName = "hibernate-policy.log"
 )
 
-// installPolicy writes the supervised `agentbus hibernate --policy` of
-// a hub-mode client. It gets PATH, where it finds herdr and ssh.
-func installPolicy(env []string) (string, error) {
-	home, err := homeFrom(env)
-	if err != nil {
-		return "", err
+func buildPolicySpec(backendName string, env []string) (pkgservice.Spec, error) {
+	if _, err := homeFrom(env); err != nil {
+		return pkgservice.Spec{}, err
 	}
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
-		return "", fmt.Errorf("cannot find this executable: %w", err)
+		return pkgservice.Spec{}, fmt.Errorf("cannot find this executable: %w", err)
 	}
 	state, err := paths.StateDir(env)
 	if err != nil {
-		return "", fmt.Errorf("locate the policy log: %w", err)
+		return pkgservice.Spec{}, fmt.Errorf("locate the policy log: %w", err)
 	}
 	if err := os.MkdirAll(state, 0o700); err != nil {
-		return "", fmt.Errorf("create the state dir: %w", err)
+		return pkgservice.Spec{}, fmt.Errorf("create the state dir: %w", err)
 	}
 	vars := supervisorEnv(env)
 	if p := envGet(env, "PATH"); p != "" {
-		vars = append(vars, [2]string{"PATH", p})
+		vars = pkgservice.WithPATH(vars, p)
 	}
-	path, err := policyPath(runtime.GOOS, home, env)
-	if err != nil {
-		return "", err
-	}
-	body, err := policyBody(runtime.GOOS, exe, filepath.Join(state, policyLogName), vars)
-	if err != nil {
-		return "", err
-	}
-	if err := writeAtomic(path, []byte(body), 0o644); err != nil {
-		return "", err
-	}
-	return path, nil
+	return policyUnitSpec(backendName, exe, filepath.Join(state, policyLogName), vars), nil
 }
 
 func policyPath(goos, home string, env []string) (string, error) {
-	return unitPath(goos, home, env, policyLaunchdLabel, policyUnitName)
+	return serviceUnitPath(goos, home, env, policyUnitSpec(pkgservice.BackendAuto, "/bin/agentbus", "", nil))
+}
+
+func policyUnitSpec(backendName, exe, logPath string, envVars [][2]string) pkgservice.Spec {
+	var stderrPath string
+	if backendName == pkgservice.BackendLaunchd {
+		stderrPath = logPath
+	}
+	return pkgservice.Spec{
+		Name:        policyServiceName,
+		Label:       policyLaunchdLabel,
+		Description: "agentbus hibernation policy for this hub-mode client",
+		Mode:        pkgservice.ModeDaemon,
+		Args:        []string{exe, "hibernate", "--policy"},
+		Env:         envVars,
+		StderrPath:  stderrPath,
+		Restart:     pkgservice.RestartOnFailure,
+		RestartSec:  30 * time.Second,
+	}
 }
 
 // policyBody is the unit that runs `agentbus hibernate --policy` and
 // restarts it when it fails. It exits 0 when hibernate_policy is off,
 // and stays stopped then.
 func policyBody(goos, exe, logPath string, envVars [][2]string) (string, error) {
-	args := []string{exe, "hibernate", "--policy"}
-	switch goos {
-	case "darwin":
-		return launchdJob{label: policyLaunchdLabel, args: args, env: envVars, onFailure: true, stderr: logPath}.plist()
-	case "linux":
-		return systemdUnit(systemdService{
-			description: "agentbus hibernation policy for this hub-mode client",
-			exec:        args,
-			restart:     "on-failure",
-			restartSec:  "30",
-		}, envVars), nil
-	default:
-		return "", fmt.Errorf("agentbus install supports systemd and launchd, not %s", goos)
+	backendName := ""
+	if goos == "darwin" {
+		backendName = pkgservice.BackendLaunchd
 	}
+	return renderSpecBody(goos, nil, policyUnitSpec(backendName, exe, logPath, envVars))
 }
 
 // pathReport is the JSON of `agentbus paths --json`.
@@ -298,56 +307,50 @@ func hubSocketMissing(cfg config.Config, env []string) error {
 	return fmt.Errorf("the daemon runs on the hub %s; to forward to it, set hub_socket = \"<path>\" in %s to the hub's $XDG_RUNTIME_DIR/agentbus/hub.sock\nOn the hub, run `agentbus paths --json`, or `echo $XDG_RUNTIME_DIR/agentbus/hub.sock`", cfg.Hub, cfgPath)
 }
 
-func installTunnel(cfg config.Config, env []string) (string, error) {
+func buildTunnelSpec(cfg config.Config, env []string) (pkgservice.Spec, error) {
 	if cfg.HubSocket == "" {
-		return "", hubSocketMissing(cfg, env)
+		return pkgservice.Spec{}, hubSocketMissing(cfg, env)
 	}
 	dirs, err := paths.FromEnv(env)
 	if err != nil {
-		return "", fmt.Errorf("locate the tunnel socket: %w", err)
+		return pkgservice.Spec{}, fmt.Errorf("locate the tunnel socket: %w", err)
 	}
 	if strings.Contains(dirs.TunnelSocketPath, ":") {
-		return "", fmt.Errorf("tunnel socket %s must not contain : for ssh -L", dirs.TunnelSocketPath)
+		return pkgservice.Spec{}, fmt.Errorf("tunnel socket %s must not contain : for ssh -L", dirs.TunnelSocketPath)
 	}
-	home, err := homeFrom(env)
-	if err != nil {
-		return "", err
+	if _, err := homeFrom(env); err != nil {
+		return pkgservice.Spec{}, err
 	}
 	ssh, err := exec.LookPath("ssh")
 	if err != nil {
-		return "", fmt.Errorf("find ssh: %w", err)
+		return pkgservice.Spec{}, fmt.Errorf("find ssh: %w", err)
 	}
 	if ssh, err = filepath.Abs(ssh); err != nil {
-		return "", fmt.Errorf("find ssh: %w", err)
+		return pkgservice.Spec{}, fmt.Errorf("find ssh: %w", err)
 	}
 	spec := tunnelSpec{
 		ssh: ssh, target: cfg.Hub, local: dirs.TunnelSocketPath, remote: cfg.HubSocket,
 		identityAgent: cfg.SSHIdentityAgent,
 	}
-	path, err := tunnelPath(runtime.GOOS, home, env)
-	if err != nil {
-		return "", err
-	}
 	vars := supervisorEnv(env)
 	if spec.identityAgent != "" {
 		vars = append(vars, [2]string{"SSH_AUTH_SOCK", spec.identityAgent})
 	}
-	body, err := tunnelBody(runtime.GOOS, spec, vars)
-	if err != nil {
-		return "", err
-	}
 	// ssh -L does not create the socket's directory.
 	if err := os.MkdirAll(filepath.Dir(spec.local), 0o700); err != nil {
-		return "", fmt.Errorf("create tunnel socket dir: %w", err)
+		return pkgservice.Spec{}, fmt.Errorf("create tunnel socket dir: %w", err)
 	}
-	if err := writeAtomic(path, []byte(body), 0o644); err != nil {
-		return "", err
-	}
-	return path, nil
+	return tunnelUnitSpec(spec, vars), nil
 }
 
 func tunnelPath(goos, home string, env []string) (string, error) {
-	return unitPath(goos, home, env, tunnelLaunchdLabel, tunnelUnitName)
+	return serviceUnitPath(goos, home, env, tunnelUnitSpec(tunnelSpec{
+		ssh: "/usr/bin/ssh", target: "hub", local: "/tmp/tunnel.sock", remote: "/tmp/hub.sock",
+	}, nil))
+}
+
+func outboxPath(goos, home string, env []string) (string, error) {
+	return serviceUnitPath(goos, home, env, outboxUnitSpec("/bin/agentbus", nil))
 }
 
 // applyStableAgent points a hub client with no ssh_identity_agent at
@@ -411,45 +414,41 @@ func writeIdentityAgent(env []string) error {
 	return nil
 }
 
-// installOutbox writes the supervised `agentbus outbox flush --watch`
-// of a hub-mode client. The client runs no agentbusd.
-func installOutbox(env []string) (string, error) {
-	home, err := homeFrom(env)
+func buildOutboxSpec(env []string) (pkgservice.Spec, error) {
+	if _, err := homeFrom(env); err != nil {
+		return pkgservice.Spec{}, err
+	}
+	exe, err := executable()
 	if err != nil {
-		return "", err
+		return pkgservice.Spec{}, fmt.Errorf("cannot find this executable: %w", err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("cannot find this executable: %w", err)
-	}
-	path, err := unitPath(runtime.GOOS, home, env, outboxLaunchdLabel, outboxUnitName)
-	if err != nil {
-		return "", err
-	}
-	body, err := outboxUnitBody(runtime.GOOS, exe, supervisorEnv(env))
-	if err != nil {
-		return "", err
-	}
-	if err := writeAtomic(path, []byte(body), 0o644); err != nil {
-		return "", err
-	}
-	return path, nil
+	return outboxUnitSpec(exe, supervisorEnv(env)), nil
 }
 
-func outboxUnitBody(goos, exe string, envVars [][2]string) (string, error) {
-	args := []string{exe, "outbox", "flush", "--watch"}
-	switch goos {
-	case "darwin":
-		return launchdPlist(outboxLaunchdLabel, args, envVars)
-	case "linux":
-		return systemdUnit(systemdService{
-			description: "agentbus outbox flush for this hub-mode client",
-			exec:        args,
-			restart:     "always",
-			restartSec:  "5",
-		}, envVars), nil
-	default:
-		return "", fmt.Errorf("agentbus install supports systemd and launchd, not %s", goos)
+func outboxUnitSpec(exe string, envVars [][2]string) pkgservice.Spec {
+	return pkgservice.Spec{
+		Name:        outboxServiceName,
+		Label:       outboxLaunchdLabel,
+		Description: "agentbus outbox flush for this hub-mode client",
+		Mode:        pkgservice.ModeDaemon,
+		Args:        []string{exe, "outbox", "flush", "--watch"},
+		Env:         envVars,
+		Restart:     pkgservice.RestartAlways,
+		RestartSec:  5 * time.Second,
+	}
+}
+
+func tunnelUnitSpec(spec tunnelSpec, envVars [][2]string) pkgservice.Spec {
+	return pkgservice.Spec{
+		Name:        tunnelServiceName,
+		Label:       tunnelLaunchdLabel,
+		Description: "agentbus tunnel to the hub daemon",
+		Mode:        pkgservice.ModeDaemon,
+		PreStart:    []string{"/bin/mkdir", "-p", filepath.Dir(spec.local)},
+		Args:        spec.sshArgs(),
+		Env:         envVars,
+		Restart:     pkgservice.RestartAlways,
+		RestartSec:  5 * time.Second,
 	}
 }
 
@@ -457,22 +456,5 @@ func outboxUnitBody(goos, exe string, envVars [][2]string) (string, error) {
 // exits. Each start first creates the socket's directory, which a
 // reboot may clear.
 func tunnelBody(goos string, spec tunnelSpec, envVars [][2]string) (string, error) {
-	dir := filepath.Dir(spec.local)
-	switch goos {
-	case "darwin":
-		// launchd has no pre-start step, so a fixed sh script makes the
-		// directory and execs ssh. Paths are arguments, never script text.
-		args := append([]string{"/bin/sh", "-c", `mkdir -p "$1" && shift && exec "$@"`, "sh", dir}, spec.sshArgs()...)
-		return launchdPlist(tunnelLaunchdLabel, args, envVars)
-	case "linux":
-		return systemdUnit(systemdService{
-			description: "agentbus tunnel to the hub daemon",
-			pre:         []string{"/bin/mkdir", "-p", dir},
-			exec:        spec.sshArgs(),
-			restart:     "always",
-			restartSec:  "5",
-		}, envVars), nil
-	default:
-		return "", fmt.Errorf("agentbus install supports systemd and launchd, not %s", goos)
-	}
+	return renderSpecBody(goos, nil, tunnelUnitSpec(spec, envVars))
 }

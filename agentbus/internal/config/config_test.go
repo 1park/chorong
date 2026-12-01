@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chorong-sh/chorong/pkg/notify"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 )
 
 func TestParse(t *testing.T) {
@@ -626,5 +629,136 @@ func TestParseExpectReplySenders(t *testing.T) {
 	want := []string{"ops/reviewer", "ask/*"}
 	if !reflect.DeepEqual(got.ExpectReplySenders, want) {
 		t.Fatalf("ExpectReplySenders = %v, want %v", got.ExpectReplySenders, want)
+	}
+}
+
+func TestParseServiceBackend(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{`service_backend = "auto"`, pkgservice.BackendAuto},
+		{`service_backend = "launchd"`, pkgservice.BackendLaunchd},
+		{`service_backend = "SYSTEMD"`, pkgservice.BackendSystemd},
+		{"[service]\nbackend = \"launchd\"\n", pkgservice.BackendLaunchd},
+		{"[service]\nbackend = \"systemd\"\n", pkgservice.BackendSystemd},
+	} {
+		got, err := Parse(tt.in)
+		if err != nil {
+			t.Fatalf("Parse(%q) unexpected error: %v", tt.in, err)
+		}
+		if got.Service.Backend != tt.want {
+			t.Errorf("Parse(%q).Service.Backend = %q, want %q", tt.in, got.Service.Backend, tt.want)
+		}
+	}
+
+	for _, bad := range []string{
+		`service_backend = ""`,
+		`service_backend = "cron"`,
+		`service_backend = "upstart"`,
+		"[service]\nbackend = \"cron\"\n",
+		"[service]\nunknown = \"x\"\n",
+		"service_backend = \"launchd\"\n[service]\nbackend = \"systemd\"\n",
+		"[service]\nbackend = \"launchd\"\n[service]\nbackend = \"systemd\"\n",
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestParseAndLoadNotify(t *testing.T) {
+	unset, err := Parse(`machines = ["linux2"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unset.Notify != nil {
+		t.Fatalf("unset Notify = %#v, want nil", unset.Notify)
+	}
+
+	empty, err := Parse("notify = []\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Notify == nil || len(empty.Notify) != 0 {
+		t.Fatalf("empty Notify = %#v, want non-nil empty slice", empty.Notify)
+	}
+
+	got, err := Parse(`machines = ["linux2"]
+
+[[notify]]
+kind = "file"
+path = "~/logs/agentbus-notify.jsonl"
+format = "jsonl"
+events = ["needs_adopt", "job_reconcile"]
+min_severity = "warn"
+timeout = "5s"
+
+[[notify]]
+kind = "command"
+argv = ["~/bin/notify-hook", "--flag"]
+
+[[notify]]
+kind = "decide"
+bin = "~/bin/decide"
+owner = "agentbus"
+`)
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if len(got.Notify) != 3 {
+		t.Fatalf("len(Notify) = %d, want 3", len(got.Notify))
+	}
+	if got.Notify[0].Kind != notify.KindFile || got.Notify[0].Format != notify.FormatJSONL || got.Notify[0].MinSeverity != notify.SeverityWarn || got.Notify[0].Timeout.Duration() != 5*time.Second {
+		t.Fatalf("Notify[0] = %+v", got.Notify[0])
+	}
+	if got.Notify[1].Kind != notify.KindCommand || !reflect.DeepEqual(got.Notify[1].Argv, []string{"~/bin/notify-hook", "--flag"}) {
+		t.Fatalf("Notify[1] = %+v", got.Notify[1])
+	}
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "agentbus")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `[[notify]]
+kind = "file"
+path = "~/logs/agentbus-notify.jsonl"
+[[notify]]
+kind = "command"
+argv = ["~/bin/notify-hook", "--flag"]
+[[notify]]
+kind = "decide"
+bin = "~/bin/decide"
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load([]string{"HOME=" + home})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.Notify[0].Path != filepath.Join(home, "logs", "agentbus-notify.jsonl") {
+		t.Errorf("Notify[0].Path = %q", loaded.Notify[0].Path)
+	}
+	if loaded.Notify[1].Argv[0] != filepath.Join(home, "bin", "notify-hook") {
+		t.Errorf("Notify[1].Argv[0] = %q", loaded.Notify[1].Argv[0])
+	}
+	if loaded.Notify[2].Bin != filepath.Join(home, "bin", "decide") {
+		t.Errorf("Notify[2].Bin = %q", loaded.Notify[2].Bin)
+	}
+
+	for _, bad := range []string{
+		"[[notify]]\nkind = \"slack\"\n",
+		"[[notify]]\nkind = \"file\"\n",
+		"[[notify]]\nkind = \"agentbus\"\n",
+		"[[notify]]\nkind = \"stderr\"\nunknown_field = \"x\"\n",
+		"[[notify]]\nkind = \"stderr\"\ntimeout = \"-1s\"\n",
+		"[[other]]\nkind = \"stderr\"\n",
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q) succeeded, want error", bad)
+		}
 	}
 }

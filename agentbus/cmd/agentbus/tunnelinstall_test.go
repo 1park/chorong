@@ -31,7 +31,7 @@ func TestTunnelUnitTexts(t *testing.T) {
 	for _, want := range []string{
 		"<string>" + tunnelLaunchdLabel + "</string>",
 		"<string>/bin/sh</string>",
-		"<string>/rt/agentbus</string>",
+		"/bin/mkdir -p /rt/agentbus",
 		"<string>/usr/bin/ssh</string>",
 		"<string>-N</string>",
 		"<string>BatchMode=yes</string>",
@@ -56,7 +56,7 @@ func TestTunnelUnitTexts(t *testing.T) {
 	for _, want := range []string{
 		"Description=agentbus tunnel to the hub daemon\n",
 		"ExecStartPre=/bin/mkdir -p /rt/agentbus\n",
-		`ExecStart=/usr/bin/ssh -N -o "BatchMode=yes" -o "ExitOnForwardFailure=yes" -o "StreamLocalBindUnlink=yes" -o "ServerAliveInterval=30" -L /rt/agentbus/tunnel.sock:/run/user/1000/agentbus/hub.sock -- me@hub` + "\n",
+		"ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o ServerAliveInterval=30 -L /rt/agentbus/tunnel.sock:/run/user/1000/agentbus/hub.sock -- me@hub\n",
 		"Restart=always\n",
 		"RestartSec=5\n",
 		"Environment=HOME=/Users/me\n",
@@ -98,7 +98,7 @@ func TestTunnelSSHArgsIncludeIdentityAgent(t *testing.T) {
 		t.Fatalf("plist = %s, %v", plist, err)
 	}
 	unit, err := tunnelBody("linux", spec, nil)
-	if err != nil || !strings.Contains(unit, `-o "IdentityAgent=/Users/me/.ssh/agent.sock"`) {
+	if err != nil || !strings.Contains(unit, `-o IdentityAgent=/Users/me/.ssh/agent.sock`) {
 		t.Fatalf("unit = %s, %v", unit, err)
 	}
 	plain := tunnelSpec{ssh: spec.ssh, target: spec.target, local: spec.local, remote: spec.remote}
@@ -155,14 +155,14 @@ func TestHubInstallWritesTunnelUnitWithoutLoading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outboxPath, err := unitPath(runtime.GOOS, home, env, outboxLaunchdLabel, outboxUnitName)
+	outboxUnitPath, err := outboxPath(runtime.GOOS, home, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stdout != "wrote "+path+"\nwrote "+outboxPath+"\n" {
+	if stdout != "wrote "+path+"\nwrote "+outboxUnitPath+"\n" {
 		t.Fatalf("stdout = %q", stdout)
 	}
-	outboxUnit, err := os.ReadFile(outboxPath)
+	outboxUnit, err := os.ReadFile(outboxUnitPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,5 +558,31 @@ func TestDoctorReportsAHubSocketMismatch(t *testing.T) {
 	code, stdout, stderr = h.run(t, "", "doctor")
 	if stderr != "" || code > 2 || strings.Contains(stdout, "but the hub reports") {
 		t.Fatalf("matching doctor = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestHubInstallBackendOverride(t *testing.T) {
+	t.Parallel()
+	h := startHub(t, `hub = "me@hub"`, `hub_socket = "/run/user/1000/agentbus/hub.sock"`,
+		`hibernate_policy = "dry-run"`, `hibernate_below = "1GiB"`)
+	env := append(append([]string{}, h.env...), "AGENTBUS_INSTALL_NO_LOAD=1")
+	xdgCfg := strings.TrimPrefix(env[1], "XDG_CONFIG_HOME=")
+
+	code, stdout, stderr := h.runEnv(t, env, "", "install", "--backend", "systemd")
+	if code != 0 {
+		t.Fatalf("install --backend systemd = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	wantTunnel := filepath.Join(xdgCfg, "systemd", "user", tunnelUnitName)
+	wantOutbox := filepath.Join(xdgCfg, "systemd", "user", outboxUnitName)
+	wantPolicy := filepath.Join(xdgCfg, "systemd", "user", policyUnitName)
+	if stdout != "wrote "+wantTunnel+"\nwrote "+wantOutbox+"\nwrote "+wantPolicy+"\n" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if data, err := os.ReadFile(wantTunnel); err != nil || !strings.Contains(string(data), "ExecStartPre=/bin/mkdir -p") {
+		t.Fatalf("tunnel unit = %s, %v", data, err)
+	}
+
+	if code, _, _ := h.runEnv(t, env, "", "install", "--backend", "cron"); code != 2 {
+		t.Fatalf("install --backend cron = %d, want 2", code)
 	}
 }

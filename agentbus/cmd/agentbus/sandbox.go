@@ -872,7 +872,7 @@ func outboxFlusherStatus(env []string) string {
 	if err != nil {
 		return "unknown (" + err.Error() + ")"
 	}
-	path, err := unitPath(runtime.GOOS, home, env, outboxLaunchdLabel, outboxUnitName)
+	path, err := outboxPath(runtime.GOOS, home, env)
 	if err != nil {
 		return "unknown (" + err.Error() + ")"
 	}

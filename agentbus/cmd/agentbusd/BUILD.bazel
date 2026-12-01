@@ -22,6 +22,7 @@ go_library(
         "//agentbus/internal/memreport:go_default_library",
         "//agentbus/internal/paths:go_default_library",
         "//decide:go_default_library",
+        "//pkg/notify:go_default_library",
         "//pkg/procinfo:go_default_library",
         "//pkg/version:go_default_library",
         "@org_golang_x_sys//unix:go_default_library",
@@ -50,6 +51,7 @@ go_test(
         "//agentbus/internal/jobs:go_default_library",
         "//agentbus/internal/lease:go_default_library",
         "//agentbus/internal/paths:go_default_library",
+        "//pkg/notify:go_default_library",
     ],
 )
 

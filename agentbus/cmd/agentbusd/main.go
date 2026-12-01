@@ -24,6 +24,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/lease"
 	"github.com/chorong-sh/chorong/agentbus/internal/memreport"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"github.com/chorong-sh/chorong/pkg/notify"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 	"github.com/chorong-sh/chorong/pkg/version"
 	"golang.org/x/sys/unix"
@@ -113,9 +114,11 @@ At start agentbusd prints the effective lease_takeover=<mode> to stderr
 and records it in the event log's start event. It also prints the
 effective hibernate_policy=<mode> and its thresholds.
 
-When decide is on PATH, a checkout that needs 'agentbus lease adopt' after a
-takeover, and a queued 'agentbus lease pause' that is granted, are put in the
-user's decide inbox (decide ask --owner agentbus).
+When [[notify]] is not configured and decide is on PATH, a checkout that needs
+'agentbus lease adopt' after a takeover, a queued 'agentbus lease pause' that
+is granted, and lost outward jobs go to the user's decide inbox (decide ask
+--owner agentbus). Configure [[notify]] entries in config.toml (kind = "decide",
+"agentbus", "command", "stderr", "file", or "none") to customize delivery.
 
 Jobs config ($XDG_CONFIG_HOME/agentbus/jobs.json, optional): per-kind
 behavior of 'agentbus jobs' and the heartbeat timeout. See the jobs doc.
@@ -210,7 +213,12 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "agentbusd: "+format+"\n", a...)
 		},
 	}
-	notify := decideNotifier(exec.LookPath, runQuiet, stderr)
+	notifier, err := buildDaemonNotifier(cfg.Notify, notify.BuildOptions{Stderr: stderr})
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbusd: %s\n", err)
+		return 1
+	}
+	notifyFn := notifyCallback(notifier, stderr)
 	if err := daemon.Serve(ctx, dirs, daemon.Config{
 		RetentionDays:      days,
 		Adapters:           []adapter.Adapter{ad},
@@ -221,7 +229,7 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 		ListLivenessMaxAge: cfg.ListLivenessMaxAge,
 		HubCaller:          herdr.HubCaller,
 		LeaseTiming:        leaseTiming(cfg, stderr),
-		Notify:             notify,
+		Notify:             notifyFn,
 		// The policy runs only in this daemon, so only on a machine that
 		// is not in hub mode: it measures and stops this machine's agents.
 		HibernatePolicy:      hibernatePolicy(cfg, stderr),
@@ -237,7 +245,7 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 		Jobs:                 jobsCfg,
 		JobHook:              jobs.ExecHook(reconcileTimeout, nil),
 		JobHold:              decideHold(exec.LookPath, runOutput),
-		JobPolicy:            jobsPolicy(env, cfg, stderr, notify),
+		JobPolicy:            jobsPolicy(env, cfg, stderr, notifyFn),
 		JobDecider:           gateDecider(exec.LookPath, runOutput),
 		JobStatus:            decideStatusSink(exec.LookPath, runOutput),
 		DialogRules:          cfg.DialogRules,

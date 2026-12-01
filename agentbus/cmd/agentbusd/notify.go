@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/lease"
+	"github.com/chorong-sh/chorong/pkg/notify"
 )
 
 // decideTimeout bounds one decide call, which runs on the lease watcher.
@@ -35,29 +36,176 @@ func decideArgv(decide, text string) []string {
 	return append(argv, text)
 }
 
+type osNotifyRunner struct{}
+
+func (osNotifyRunner) LookPath(file string) (string, error) {
+	return exec.LookPath(file)
+}
+
+func (osNotifyRunner) Run(ctx context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+	// argv[0] is decide from PATH; the note is its own argument, not a
+	// shell string.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: see above
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+type funcNotifyRunner struct {
+	lookPath func(string) (string, error)
+	run      func(ctx context.Context, argv []string) error
+}
+
+func (r funcNotifyRunner) LookPath(file string) (string, error) {
+	return r.lookPath(file)
+}
+
+func (r funcNotifyRunner) Run(ctx context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+	return nil, nil, r.run(ctx, argv)
+}
+
+// agentbusDecideNotifier delivers agentbus lease and job notes through
+// `decide ask`, retaining needs-adopt decision options and
+// --long-lines/--class fallbacks for older decide binaries.
+type agentbusDecideNotifier struct {
+	bin    string
+	runner notify.Runner
+}
+
+func (n *agentbusDecideNotifier) Notify(ctx context.Context, ev notify.Event) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, decideTimeout)
+	defer cancel()
+
+	argv := decideArgv(n.bin, eventNoteText(ev))
+	err := runDecide(callCtx, n.runner, argv)
+	if olderDecideFlag(err, "-long-lines") {
+		argv = withoutFlag(argv, longLinesFlag, false)
+		err = runDecide(callCtx, n.runner, argv)
+	}
+	if olderDecideFlag(err, "-class") {
+		argv = withoutFlag(argv, "--class", true)
+		err = runDecide(callCtx, n.runner, argv)
+	}
+	return err
+}
+
+func runDecide(ctx context.Context, runner notify.Runner, argv []string) error {
+	_, stderr, err := runner.Run(ctx, argv, nil)
+	if err == nil {
+		return nil
+	}
+	if msg := strings.TrimSpace(string(stderr)); msg != "" {
+		return fmt.Errorf("%s: %w: %s", argv[0], err, msg)
+	}
+	return err //nolint:wrapcheck // caller's runner already formats error context when stderr is empty
+}
+
+// buildDaemonNotifier builds the pkg/notify.Notifier for agentbusd.
+// When cfgs is non-nil, it delegates to notify.Build; when unconfigured
+// (nil), it auto-configures the backward-compatible decide notifier if
+// decide is on PATH, otherwise returning notify.Nop{}.
+func buildDaemonNotifier(cfgs []notify.SinkConfig, opts notify.BuildOptions) (notify.Notifier, error) {
+	if cfgs != nil {
+		return notify.Build(cfgs, opts) //nolint:wrapcheck // notify.Build already prefixes sink index
+	}
+	runner := opts.Runner
+	if runner == nil {
+		runner = osNotifyRunner{}
+	}
+	decide, err := runner.LookPath("decide")
+	if err != nil {
+		return notify.Nop{}, nil
+	}
+	return &agentbusDecideNotifier{bin: decide, runner: runner}, nil
+}
+
+func notifyCallback(n notify.Notifier, stderr io.Writer) func(string) {
+	if n == nil {
+		return nil
+	}
+	return func(text string) {
+		if err := n.Notify(context.Background(), eventForNote(text)); err != nil {
+			fmt.Fprintf(stderr, "agentbusd: notify: %s\n", err)
+		}
+	}
+}
+
+func eventForNote(text string) notify.Event {
+	ev := notify.Event{
+		Version:   notify.EventVersion,
+		Source:    "agentbus",
+		Kind:      "note",
+		Severity:  notify.SeverityInfo,
+		Title:     text,
+		Body:      text,
+		Timestamp: time.Now().UTC(),
+	}
+	switch {
+	case strings.Contains(text, lease.NeedsAdoptMark):
+		ev.Kind = "needs_adopt"
+		ev.Severity = notify.SeverityWarn
+		ev.Title = "lease needs adopt"
+		ev.Subject = extractBetween(text, "agentbus lease: ", " was taken over from ")
+	case strings.HasPrefix(text, "agentbus lease: your pause of "):
+		ev.Kind = "lease_paused"
+		ev.Severity = notify.SeverityInfo
+		ev.Title = "lease pause granted"
+		ev.Subject = extractBetween(text, "agentbus lease: your pause of ", " is granted;")
+	case strings.HasPrefix(text, "agentbus job "):
+		ev.Kind = "job_reconcile"
+		ev.Severity = notify.SeverityWarn
+		ev.Title = "job reconcile needed"
+		ev.Subject = extractBetween(text, "agentbus job ", " (")
+	case strings.HasPrefix(text, "agentbusd jobs policy refused:"):
+		ev.Kind = "jobs_policy_refused"
+		ev.Severity = notify.SeverityError
+		ev.Title = "jobs policy refused"
+	}
+	return ev
+}
+
+func extractBetween(s, prefix, suffix string) string {
+	rest, ok := strings.CutPrefix(s, prefix)
+	if !ok {
+		return ""
+	}
+	mid, _, ok := strings.Cut(rest, suffix)
+	if !ok {
+		return ""
+	}
+	return mid
+}
+
+func eventNoteText(ev notify.Event) string {
+	if ev.Body != "" {
+		return ev.Body
+	}
+	return ev.Title
+}
+
 // decideNotifier tells the user about lease events through decide, or
 // returns nil when decide is not installed. lookPath finds decide; run
 // runs a command. A failed note is reported on stderr and never stops
 // the daemon.
 func decideNotifier(lookPath func(string) (string, error), run func(ctx context.Context, argv []string) error, stderr io.Writer) func(string) {
-	decide, err := lookPath("decide")
+	n, err := buildDaemonNotifier(nil, notify.BuildOptions{
+		Runner: funcNotifyRunner{lookPath: lookPath, run: run},
+		Stderr: stderr,
+	})
 	if err != nil {
 		return nil
 	}
+	if _, isNop := n.(notify.Nop); isNop {
+		return nil
+	}
 	return func(text string) {
-		ctx, cancel := context.WithTimeout(context.Background(), decideTimeout)
-		defer cancel()
-		argv := decideArgv(decide, text)
-		err := run(ctx, argv)
-		if olderDecideFlag(err, "-long-lines") {
-			argv = withoutFlag(argv, longLinesFlag, false)
-			err = run(ctx, argv)
-		}
-		if olderDecideFlag(err, "-class") {
-			argv = withoutFlag(argv, "--class", true)
-			err = run(ctx, argv)
-		}
-		if err != nil {
+		if err := n.Notify(context.Background(), eventForNote(text)); err != nil {
 			fmt.Fprintf(stderr, "agentbusd: decide note: %s\n", err)
 		}
 	}
@@ -99,14 +247,5 @@ func withoutLongLines(argv []string) []string {
 // runQuiet runs argv, discarding its output. Its stderr is part of the
 // error.
 func runQuiet(ctx context.Context, argv []string) error {
-	// argv[0] is decide from PATH; the note is its own argument, not a
-	// shell string.
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: see above
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w: %s", argv[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return nil
+	return runDecide(ctx, osNotifyRunner{}, argv)
 }

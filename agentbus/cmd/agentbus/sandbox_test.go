@@ -245,7 +245,7 @@ func TestDoctorHubModeNeedsNoLocalDaemon(t *testing.T) {
 	}
 	defer ln.Close()
 	home := envValue(t, env, "HOME")
-	unit, err := unitPath(runtime.GOOS, home, env, outboxLaunchdLabel, outboxUnitName)
+	unit, err := outboxPath(runtime.GOOS, home, env)
 	if err != nil {
 		t.Fatal(err)
 	}

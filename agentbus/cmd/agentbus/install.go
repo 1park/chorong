@@ -4,23 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/client"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 )
 
 const (
+	serviceName     = "agentbus"
 	launchdLabel    = "com.agentbus.agentbusd"
 	systemdUnitName = "agentbus.service"
 	// herdrUnitName is the herdr server's systemd user unit. herdr does
@@ -62,14 +63,16 @@ exit 0
 var executable = os.Executable
 
 func cmdInstall(ctx context.Context, args, env []string, stdout, stderr io.Writer) int {
-	if len(args) != 0 {
-		fmt.Fprintf(stderr, "agentbus install: unexpected arguments\n")
-		return 2
+	flagBackend, code := parseInstallFlags(args, stderr)
+	if code != 0 {
+		return code
 	}
-	if cfg, err := hubSettings(env); err != nil {
+	cfg, err := hubSettings(env)
+	if err != nil {
 		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
 		return 1
-	} else if cfg.Hub != "" {
+	}
+	if cfg.Hub != "" {
 		fmt.Fprintf(stderr, "agentbus install: %s\n", config.RefuseHubDaemon(cfg.Hub))
 		return 1
 	}
@@ -77,8 +80,7 @@ func cmdInstall(ctx context.Context, args, env []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
 		return 1
 	}
-	home, err := homeFrom(env)
-	if err != nil {
+	if _, err := homeFrom(env); err != nil {
 		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
 		return 1
 	}
@@ -95,21 +97,77 @@ func cmdInstall(ctx context.Context, args, env []string, stdout, stderr io.Write
 	if _, err := lookPathIn(env, "herdr"); err != nil {
 		fmt.Fprintf(stderr, "agentbus install: herdr not found on PATH; not setting AGENTBUS_HERDR\n")
 	}
-	path, err := installSupervisor(runtime.GOOS, home, bin, env)
+	noLoad := envFlag(env, "AGENTBUS_INSTALL_NO_LOAD")
+	backendName := selectedBackend(flagBackend, cfg)
+	backend, err := resolveServiceBackend(ctx, runtime.GOOS, backendName, noLoad, env)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
 		return 1
 	}
-	if envFlag(env, "AGENTBUS_INSTALL_NO_LOAD") {
-		fmt.Fprintf(stdout, "wrote %s\n", path)
-		return 0
+	after := ""
+	if backend.Name() == pkgservice.BackendSystemd {
+		after = herdrUnit("linux", "", env)
 	}
-	if err := loadSupervisor(ctx, runtime.GOOS, path, systemdUnitName); err != nil {
-		fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", path, err)
+	spec := daemonSpec(backend.Name(), bin, herdrSupervisorEnv(env), after)
+	res, wrotePath, err := installSpec(ctx, backend, spec, noLoad)
+	if err != nil {
+		if wrotePath != "" {
+			fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", wrotePath, err)
+		} else {
+			fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		}
 		return 1
 	}
-	fmt.Fprintf(stdout, "installed %s\n", path)
+	printInstallOutcome(stdout, res)
 	return 0
+}
+
+func parseInstallFlags(args []string, stderr io.Writer) (string, int) {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	backend := fs.String("backend", "", "service backend: auto, launchd, or systemd")
+	if err := fs.Parse(args); err != nil {
+		return "", 2
+	}
+	if len(fs.Args()) != 0 {
+		fmt.Fprintf(stderr, "agentbus install: unexpected arguments\n")
+		return "", 2
+	}
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "backend" {
+			set = true
+		}
+	})
+	val := strings.ToLower(strings.TrimSpace(*backend))
+	if set {
+		if val == "" {
+			fmt.Fprintf(stderr, "agentbus install: --backend must not be empty (want auto, launchd, or systemd)\n")
+			return "", 2
+		}
+		if err := config.ValidateServiceBackend(val); err != nil {
+			fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+			return "", 2
+		}
+	}
+	return val, 0
+}
+
+func selectedBackend(flagBackend string, cfg config.Config) string {
+	if flagBackend != "" {
+		return flagBackend
+	}
+	return cfg.Service.Backend
+}
+
+func printInstallOutcome(stdout io.Writer, res pkgservice.InstallResult) {
+	verb := "installed"
+	if !res.Loaded {
+		verb = "wrote"
+	}
+	for _, art := range res.Artifacts {
+		fmt.Fprintf(stdout, "%s %s\n", verb, art.Path)
+	}
 }
 
 func cmdInstallHooks(_ context.Context, args, env []string, stdout, stderr io.Writer) int {
@@ -141,19 +199,91 @@ func cmdInstallHooks(_ context.Context, args, env []string, stdout, stderr io.Wr
 	return 0
 }
 
-func installSupervisor(goos, home, bin string, env []string) (string, error) {
-	path, err := supervisorPath(goos, home, env)
+type sliceServiceEnv struct {
+	env  []string
+	goos string
+}
+
+func (e sliceServiceEnv) Getenv(key string) string { return envGet(e.env, key) }
+func (e sliceServiceEnv) Getuid() int              { return os.Getuid() }
+func (e sliceServiceEnv) GOOS() string {
+	if e.goos != "" {
+		return e.goos
+	}
+	return runtime.GOOS
+}
+
+func envWithHome(home string, env []string) []string {
+	if home == "" || envGet(env, "HOME") != "" {
+		return env
+	}
+	out := make([]string, len(env)+1)
+	copy(out, env)
+	out[len(env)] = "HOME=" + home
+	return out
+}
+
+func serviceSystem(goos string, env []string) *pkgservice.System {
+	return &pkgservice.System{Env: sliceServiceEnv{env: env, goos: goos}}
+}
+
+func resolveServiceBackend(ctx context.Context, goos, backend string, noLoad bool, env []string) (pkgservice.Backend, error) {
+	selected := strings.ToLower(strings.TrimSpace(backend))
+	if (selected == "" || selected == pkgservice.BackendAuto) && noLoad {
+		switch goos {
+		case "darwin":
+			selected = pkgservice.BackendLaunchd
+		case "linux":
+			selected = pkgservice.BackendSystemd
+		}
+	}
+	b, err := pkgservice.Resolve(ctx, pkgservice.ResolveOptions{
+		Backend: selected,
+		Mode:    pkgservice.ModeDaemon,
+		System:  serviceSystem(goos, env),
+	})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // pkg/service error already carries context
+	}
+	return b, nil
+}
+
+func installSpec(ctx context.Context, backend pkgservice.Backend, spec pkgservice.Spec, noLoad bool) (pkgservice.InstallResult, string, error) {
+	artifacts, renderErr := backend.Render(spec)
+	res, err := backend.Install(ctx, spec, pkgservice.InstallOptions{NoLoad: noLoad})
+	if err != nil {
+		if !noLoad && renderErr == nil && len(artifacts) > 0 {
+			if _, statErr := os.Stat(artifacts[0].Path); statErr == nil {
+				return pkgservice.InstallResult{}, artifacts[0].Path, err //nolint:wrapcheck // pkg/service error already carries context
+			}
+		}
+		return pkgservice.InstallResult{}, "", err //nolint:wrapcheck // pkg/service error already carries context
+	}
+	return res, "", nil
+}
+
+func renderSpecBody(goos string, env []string, spec pkgservice.Spec) (string, error) {
+	backend, err := resolveServiceBackend(context.Background(), goos, "", true, envWithHome("/tmp", env))
 	if err != nil {
 		return "", err
 	}
-	body, err := supervisorBody(goos, bin, herdrSupervisorEnv(env), herdrUnit(goos, home, env))
+	artifacts, err := backend.Render(spec)
+	if err != nil {
+		return "", err //nolint:wrapcheck // pkg/service error already carries context
+	}
+	return artifacts[0].Content, nil
+}
+
+func serviceUnitPath(goos, home string, env []string, spec pkgservice.Spec) (string, error) {
+	backend, err := resolveServiceBackend(context.Background(), goos, "", true, envWithHome(home, env))
 	if err != nil {
 		return "", err
 	}
-	if err := writeIfChanged(path, []byte(body), 0o644); err != nil {
-		return "", err
+	artifacts, err := backend.Render(spec)
+	if err != nil {
+		return "", err //nolint:wrapcheck // pkg/service error already carries context
 	}
-	return path, nil
+	return artifacts[0].Path, nil
 }
 
 // herdrSupervisorEnv is the daemon environment, plus AGENTBUS_HERDR and
@@ -165,9 +295,9 @@ func herdrSupervisorEnv(env []string) [][2]string {
 		return vars
 	}
 	dir := filepath.Dir(bin)
-	return append(vars,
-		[2]string{"AGENTBUS_HERDR", bin},
-		[2]string{"PATH", dir + ":/usr/bin:/bin:/usr/sbin:/sbin"},
+	return pkgservice.WithPATH(
+		append(vars, [2]string{"AGENTBUS_HERDR", bin}),
+		dir+":/usr/bin:/bin:/usr/sbin:/sbin",
 	)
 }
 
@@ -188,40 +318,8 @@ func lookPathIn(env []string, name string) (string, error) {
 	return "", exec.ErrNotFound
 }
 
-// writeIfChanged replaces path only when its contents differ, so a
-// second install with the same herdr leaves the unit's mtime alone.
-func writeIfChanged(path string, data []byte, mode os.FileMode) error {
-	old, err := os.ReadFile(path)
-	if err == nil && bytes.Equal(old, data) {
-		return nil
-	}
-	return writeAtomic(path, data, mode)
-}
-
 func supervisorPath(goos, home string, env []string) (string, error) {
-	return unitPath(goos, home, env, launchdLabel, systemdUnitName)
-}
-
-// unitPath is where a launchd job or systemd user unit is written.
-func unitPath(goos, home string, env []string, label, unitName string) (string, error) {
-	switch goos {
-	case "darwin":
-		if home == "" {
-			return "", errors.New("HOME is not set")
-		}
-		return filepath.Join(home, "Library", "LaunchAgents", label+".plist"), nil
-	case "linux":
-		return filepath.Join(systemdUserDir(home, env), unitName), nil
-	default:
-		return "", fmt.Errorf("agentbus install supports systemd and launchd, not %s", goos)
-	}
-}
-
-func systemdUserDir(home string, env []string) string {
-	if dir := envGet(env, "XDG_CONFIG_HOME"); dir != "" {
-		return filepath.Join(dir, "systemd", "user")
-	}
-	return filepath.Join(home, ".config", "systemd", "user")
+	return serviceUnitPath(goos, home, env, daemonSpec(pkgservice.BackendAuto, "/bin/agentbusd", nil, ""))
 }
 
 // herdrUnit is herdrUnitName when it is installed beside the agentbus
@@ -230,10 +328,35 @@ func herdrUnit(goos, home string, env []string) string {
 	if goos != "linux" {
 		return ""
 	}
-	if _, err := os.Stat(filepath.Join(systemdUserDir(home, env), herdrUnitName)); err != nil {
+	path, err := serviceUnitPath(goos, home, env, daemonSpec(pkgservice.BackendSystemd, "/bin/agentbusd", nil, ""))
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), herdrUnitName)); err != nil {
 		return ""
 	}
 	return herdrUnitName
+}
+
+func daemonSpec(backendName, bin string, envVars [][2]string, after string) pkgservice.Spec {
+	restart := pkgservice.RestartOnFailure
+	if backendName == pkgservice.BackendLaunchd {
+		restart = pkgservice.RestartAlways
+	}
+	var afterUnits []string
+	if after != "" {
+		afterUnits = []string{after}
+	}
+	return pkgservice.Spec{
+		Name:        serviceName,
+		Label:       launchdLabel,
+		Description: "agentbus daemon",
+		Mode:        pkgservice.ModeDaemon,
+		Args:        []string{bin},
+		Env:         envVars,
+		Restart:     restart,
+		After:       afterUnits,
+	}
 }
 
 // supervisorBody is the daemon's launchd job or systemd unit. A
@@ -241,168 +364,15 @@ func herdrUnit(goos, home string, env []string) string {
 // The daemon retries herdr either way; the ordering only spares the
 // retries at boot.
 func supervisorBody(goos, bin string, envVars [][2]string, after string) (string, error) {
-	switch goos {
-	case "darwin":
-		return launchdPlist(launchdLabel, []string{bin}, envVars)
-	case "linux":
-		return systemdUnit(systemdService{
-			description: "agentbus daemon",
-			after:       after,
-			exec:        []string{bin},
-			restart:     "on-failure",
-		}, envVars), nil
-	default:
-		return "", fmt.Errorf("agentbus install supports systemd and launchd, not %s", goos)
+	backendName := ""
+	if goos == "darwin" {
+		backendName = pkgservice.BackendLaunchd
 	}
-}
-
-// launchdPlist is a job that runs args at load and again whenever it exits.
-func launchdPlist(label string, args []string, envVars [][2]string) (string, error) {
-	return launchdJob{label: label, args: args, env: envVars}.plist()
-}
-
-// launchdJob is a job that runs args at load and again when it exits.
-type launchdJob struct {
-	label string
-	args  []string
-	env   [][2]string
-	// onFailure restarts the job only after it exits non-zero.
-	onFailure bool
-	// stderr, when set, is the file its stderr is appended to.
-	stderr string
-}
-
-func (j launchdJob) plist() (string, error) {
-	label, args, envVars := j.label, j.args, j.env
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>` + label + `</string>
-  <key>ProgramArguments</key>
-  <array>
-`)
-	for _, arg := range args {
-		esc, err := xmlEscape(arg)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&b, "    <string>%s</string>\n", esc)
-	}
-	b.WriteString(`  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-`)
-	if j.onFailure {
-		b.WriteString("  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n")
-	} else {
-		b.WriteString("  <true/>\n")
-	}
-	if j.stderr != "" {
-		esc, err := xmlEscape(j.stderr)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&b, "  <key>StandardErrorPath</key>\n  <string>%s</string>\n", esc)
-	}
-	if len(envVars) > 0 {
-		b.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
-		for _, kv := range envVars {
-			key, err := xmlEscape(kv[0])
-			if err != nil {
-				return "", err
-			}
-			val, err := xmlEscape(kv[1])
-			if err != nil {
-				return "", err
-			}
-			fmt.Fprintf(&b, "    <key>%s</key>\n    <string>%s</string>\n", key, val)
-		}
-		b.WriteString("  </dict>\n")
-	}
-	b.WriteString("</dict>\n</plist>\n")
-	return b.String(), nil
-}
-
-// systemdService is the [Service] part of a systemd user unit.
-type systemdService struct {
-	description string
-	// after, when set, is a unit this one starts after and wants.
-	after string
-	// pre, when set, runs before exec.
-	pre     []string
-	exec    []string
-	restart string
-	// restartSec, when set, is the pause before a restart.
-	restartSec string
-}
-
-func systemdUnit(svc systemdService, envVars [][2]string) string {
-	var b strings.Builder
-	b.WriteString("[Unit]\nDescription=" + svc.description + "\n")
-	if svc.after != "" {
-		b.WriteString("After=" + svc.after + "\nWants=" + svc.after + "\n")
-	}
-	b.WriteString("\n[Service]\n")
-	if len(svc.pre) > 0 {
-		b.WriteString("ExecStartPre=" + systemdLine(svc.pre) + "\n")
-	}
-	b.WriteString("ExecStart=" + systemdLine(svc.exec) + "\n")
-	b.WriteString("Restart=" + svc.restart + "\n")
-	if svc.restartSec != "" {
-		b.WriteString("RestartSec=" + svc.restartSec + "\n")
-	}
-	for _, kv := range envVars {
-		b.WriteString("Environment=")
-		b.WriteString(kv[0])
-		b.WriteString("=")
-		b.WriteString(systemdValue(kv[1]))
-		b.WriteString("\n")
-	}
-	b.WriteString("\n[Install]\nWantedBy=default.target\n")
-	return b.String()
-}
-
-func systemdLine(args []string) string {
-	quoted := make([]string, len(args))
-	for i, arg := range args {
-		quoted[i] = systemdValue(arg)
-	}
-	return strings.Join(quoted, " ")
-}
-
-func systemdValue(s string) string {
-	if s == "" {
-		return `""`
-	}
-	for _, r := range s {
-		if isSystemdPlain(r) {
-			continue
-		}
-		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
-	}
-	return s
-}
-
-func isSystemdPlain(r rune) bool {
-	switch {
-	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		return true
-	default:
-		return strings.ContainsRune("/._:@+-", r)
-	}
+	return renderSpecBody(goos, nil, daemonSpec(backendName, bin, envVars, after))
 }
 
 func supervisorEnv(env []string) [][2]string {
-	var out [][2]string
-	for _, key := range []string{"HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"} {
-		if val := envGet(env, key); val != "" {
-			out = append(out, [2]string{key, val})
-		}
-	}
+	out := pkgservice.CaptureEnv(env, "HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME")
 	// A darwin unit with no XDG_RUNTIME_DIR exports the same default the CLI uses.
 	if envGet(env, "XDG_RUNTIME_DIR") == "" && runtime.GOOS == "darwin" {
 		if dirs, err := paths.FromEnv(env); err == nil {
@@ -410,51 +380,6 @@ func supervisorEnv(env []string) [][2]string {
 		}
 	}
 	return out
-}
-
-func loadSupervisor(ctx context.Context, goos, path, unitName string) error {
-	switch goos {
-	case "darwin":
-		return launchctlBootstrap(ctx, path)
-	case "linux":
-		return systemctlEnable(ctx, path, unitName)
-	default:
-		return fmt.Errorf("agentbus install supports systemd and launchd, not %s", goos)
-	}
-}
-
-func launchctlBootstrap(ctx context.Context, plistPath string) error {
-	target := "gui/" + strconv.Itoa(os.Getuid())
-	// A previous job with this plist keeps bootstrap from replacing it.
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	bootout := exec.CommandContext(ctx, "launchctl", "bootout", target, plistPath) //nolint:gosec // G204: launchctl targets the plist this command just wrote
-	_ = bootout.Run()
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	cmd := exec.CommandContext(ctx, "launchctl", "bootstrap", target, plistPath) //nolint:gosec // G204: launchctl loads the plist this command just wrote
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("launchctl bootstrap: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func systemctlEnable(ctx context.Context, unitPath, unitName string) error {
-	if _, err := os.Stat(unitPath); err != nil {
-		return fmt.Errorf("stat unit: %w", err)
-	}
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	reload := exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload") //nolint:gosec // G204: fixed systemctl args, no shell
-	out, err := reload.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("systemctl daemon-reload: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	enable := exec.CommandContext(ctx, "systemctl", "--user", "enable", "--now", unitName) //nolint:gosec // G204: a unit name this package defines, no shell
-	out, err = enable.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("systemctl enable --now %s: %w (%s)", unitName, err, strings.TrimSpace(string(out)))
-	}
-	return nil
 }
 
 func writeHookScript(home, name, body string) (string, error) {
@@ -661,14 +586,6 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	done = true
 	return nil
-}
-
-func xmlEscape(s string) (string, error) {
-	var b bytes.Buffer
-	if err := xml.EscapeText(&b, []byte(s)); err != nil {
-		return "", fmt.Errorf("escape xml: %w", err)
-	}
-	return b.String(), nil
 }
 
 func homeFrom(env []string) (string, error) {

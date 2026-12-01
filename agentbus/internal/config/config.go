@@ -43,6 +43,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chorong-sh/chorong/pkg/notify"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Config is the parsed file. The zero value is the default.
@@ -155,6 +159,12 @@ type Config struct {
 	// ExpectReplySenders are sender names, handles, or globs whose
 	// delivered messages expect a reply unless already replied to.
 	ExpectReplySenders []string
+	// Service selects the service supervisor backend used by agentbus install.
+	Service pkgservice.Config
+	// Notify configures optional notification sinks for agentbusd.
+	// Nil means unconfigured (use the decide fallback when on PATH); a non-nil
+	// slice overrides it.
+	Notify []notify.SinkConfig
 	// Warnings are problems that did not fail the load, such as an
 	// invalid lease_takeover.
 	Warnings []string
@@ -281,7 +291,27 @@ func Load(env []string) (Config, error) {
 	if err := expandHome(env, "ssh_agent_socket", &cfg.SSHAgentSocket); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := expandNotifyPaths(env, cfg.Notify); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+func expandNotifyPaths(env []string, sinks []notify.SinkConfig) error {
+	for i := range sinks {
+		if err := expandHome(env, fmt.Sprintf("notify[%d].path", i), &sinks[i].Path); err != nil {
+			return err
+		}
+		if err := expandHome(env, fmt.Sprintf("notify[%d].bin", i), &sinks[i].Bin); err != nil {
+			return err
+		}
+		if len(sinks[i].Argv) > 0 {
+			if err := expandHome(env, fmt.Sprintf("notify[%d].argv[0]", i), &sinks[i].Argv[0]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // expandHome rewrites a "~/..." path of key against HOME.
@@ -315,47 +345,90 @@ func (c *Config) expandIdentity(env []string) error {
 // Parse reads the config text.
 func Parse(text string) (Config, error) {
 	var (
-		cfg                 Config
-		section             string
-		seenWakeModelByName bool
-		seenDialogRules     bool
+		cfg       Config
+		state     parseState
+		notifyBuf strings.Builder
 	)
 	for i, rawLine := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
+			if state.section == "notify" && line != "" {
+				notifyBuf.WriteString(rawLine)
+				notifyBuf.WriteByte('\n')
+			}
 			continue
 		}
-		if err := parseConfigLine(&cfg, line, &section, &seenWakeModelByName, &seenDialogRules); err != nil {
+		if err := parseConfigLine(&cfg, rawLine, line, &state, &notifyBuf); err != nil {
 			return Config{}, fmt.Errorf("line %d: %w", i+1, err)
+		}
+	}
+	if state.section == "notify" {
+		if err := flushNotifyBlock(&cfg, &notifyBuf); err != nil {
+			return Config{}, err
 		}
 	}
 	return finalizeConfig(cfg)
 }
 
-func parseConfigLine(cfg *Config, line string, section *string, seenWakeModelByName, seenDialogRules *bool) error {
+type parseState struct {
+	section             string
+	seenWakeModelByName bool
+	seenDialogRules     bool
+	seenService         bool
+	seenNotify          bool
+}
+
+func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notifyBuf *strings.Builder) error {
+	if strings.HasPrefix(line, "[[") {
+		if state.section == "notify" {
+			if err := flushNotifyBlock(cfg, notifyBuf); err != nil {
+				return err
+			}
+		}
+		sec, err := parseArraySectionHeader(line)
+		if err != nil {
+			return err
+		}
+		if sec != "notify" {
+			return fmt.Errorf("unknown section [[%s]]", sec)
+		}
+		state.seenNotify = true
+		state.section = "notify"
+		return nil
+	}
 	if strings.HasPrefix(line, "[") {
+		if state.section == "notify" {
+			if err := flushNotifyBlock(cfg, notifyBuf); err != nil {
+				return err
+			}
+		}
 		sec, err := parseSectionHeader(line)
 		if err != nil {
 			return err
 		}
 		switch sec {
 		case "wake_model_by_name":
-			if *seenWakeModelByName {
+			if state.seenWakeModelByName {
 				return errors.New("duplicate wake_model_by_name")
 			}
-			*seenWakeModelByName = true
+			state.seenWakeModelByName = true
 		case "dialog_rules":
-			if *seenDialogRules {
+			if state.seenDialogRules {
 				return errors.New("duplicate dialog_rules")
 			}
-			*seenDialogRules = true
+			state.seenDialogRules = true
+		case "service":
+			if state.seenService {
+				return errors.New("duplicate service")
+			}
+			state.seenService = true
 		default:
 			return fmt.Errorf("unknown section [%s]", sec)
 		}
-		*section = sec
+		state.section = sec
 		return nil
 	}
-	switch *section {
+	switch state.section {
 	case "wake_model_by_name":
 		rule, err := parseWakeModelEntry(line)
 		if err != nil {
@@ -370,8 +443,14 @@ func parseConfigLine(cfg *Config, line string, section *string, seenWakeModelByN
 		}
 		cfg.DialogRules = append(cfg.DialogRules, rule)
 		return nil
+	case "service":
+		return parseServiceEntry(cfg, line)
+	case "notify":
+		notifyBuf.WriteString(rawLine)
+		notifyBuf.WriteByte('\n')
+		return nil
 	}
-	return parseLine(cfg, line, seenWakeModelByName, seenDialogRules)
+	return parseLine(cfg, rawLine, line, state)
 }
 
 func finalizeConfig(cfg Config) (Config, error) {
@@ -384,7 +463,7 @@ func finalizeConfig(cfg Config) (Config, error) {
 	return cfg, nil
 }
 
-func parseLine(cfg *Config, line string, seenWakeModelByName, seenDialogRules *bool) error {
+func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 	key, value, ok := strings.Cut(line, "=")
 	if !ok {
 		return errors.New("want key = value")
@@ -400,20 +479,113 @@ func parseLine(cfg *Config, line string, seenWakeModelByName, seenDialogRules *b
 	case "auth_error_patterns", "composer_placeholders", "expect_reply_senders":
 		return parsePatternListKey(cfg, key, value)
 	case "dialog_rules":
-		return parseUniqueKey(seenDialogRules, "dialog_rules", func() error { return parseDialogRules(cfg, value) })
+		return parseUniqueKey(&state.seenDialogRules, "dialog_rules", func() error { return parseDialogRules(cfg, value) })
 	case "wake_model":
 		return parseWakeModel(cfg, value)
 	case "wake_model_by_name":
-		return parseUniqueKey(seenWakeModelByName, "wake_model_by_name", func() error { return parseWakeModelByName(cfg, value) })
+		return parseUniqueKey(&state.seenWakeModelByName, "wake_model_by_name", func() error { return parseWakeModelByName(cfg, value) })
 	case "hibernate_policy", "hibernate_below", "hibernate_target", "hibernate_exempt":
 		return parseHibernateKey(cfg, key, value)
 	case "lease_checkouts", "lease_takeover", "lease_ignore_procs":
 		return parseLeaseKey(cfg, key, value)
 	case "hub", "machine", "hub_socket", "ssh_identity_agent", "ssh_agent_socket", "herdr_path", "jobs_policy":
 		return parseHubKey(cfg, key, value)
+	case "service_backend":
+		return parseUniqueKey(&state.seenService, "service_backend", func() error { return parseServiceBackend(cfg, value) })
+	case "notify":
+		return parseUniqueKey(&state.seenNotify, "notify", func() error { return parseInlineNotify(cfg, rawLine) })
 	default:
 		return fmt.Errorf("unknown key %s", key)
 	}
+}
+
+func parseArraySectionHeader(line string) (string, error) {
+	rest, ok := strings.CutPrefix(line, "[[")
+	if !ok {
+		return "", errors.New("expected [[section]]")
+	}
+	sec, after, ok := strings.Cut(rest, "]]")
+	if !ok || !blankOrComment(after) {
+		return "", errors.New("expected [[section]]")
+	}
+	sec = strings.TrimSpace(sec)
+	if sec == "" {
+		return "", errors.New("empty section name")
+	}
+	return sec, nil
+}
+
+func parseServiceEntry(cfg *Config, line string) error {
+	key, value, ok := strings.Cut(line, "=")
+	if !ok {
+		return errors.New("want key = value")
+	}
+	key = strings.TrimSpace(key)
+	value = strings.TrimSpace(value)
+	if key != "backend" {
+		return fmt.Errorf("unknown service key %s", key)
+	}
+	return parseServiceBackend(cfg, value)
+}
+
+func parseServiceBackend(cfg *Config, value string) error {
+	backend, err := parseName("service_backend", value)
+	if err != nil {
+		return err
+	}
+	normalized := strings.ToLower(strings.TrimSpace(backend))
+	if err := ValidateServiceBackend(normalized); err != nil {
+		return err
+	}
+	cfg.Service.Backend = normalized
+	return nil
+}
+
+// ValidateServiceBackend validates an agentbus service supervisor backend name.
+func ValidateServiceBackend(backend string) error {
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case "", pkgservice.BackendAuto, pkgservice.BackendLaunchd, pkgservice.BackendSystemd:
+		return nil
+	default:
+		return fmt.Errorf("unknown service backend %q: want auto, launchd, or systemd", backend)
+	}
+}
+
+func flushNotifyBlock(cfg *Config, buf *strings.Builder) error {
+	raw := buf.String()
+	buf.Reset()
+	var sink notify.SinkConfig
+	dec := toml.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&sink); err != nil {
+		return fmt.Errorf("notify: %w", err)
+	}
+	if err := sink.Validate(); err != nil {
+		return fmt.Errorf("notify[%d]: %w", len(cfg.Notify), err)
+	}
+	cfg.Notify = append(cfg.Notify, sink)
+	return nil
+}
+
+func parseInlineNotify(cfg *Config, rawLine string) error {
+	var doc struct {
+		Notify []notify.SinkConfig `toml:"notify"`
+	}
+	dec := toml.NewDecoder(strings.NewReader(rawLine))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return fmt.Errorf("notify: %w", err)
+	}
+	for i, sink := range doc.Notify {
+		if err := sink.Validate(); err != nil {
+			return fmt.Errorf("notify[%d]: %w", i, err)
+		}
+	}
+	if doc.Notify == nil {
+		doc.Notify = []notify.SinkConfig{}
+	}
+	cfg.Notify = doc.Notify
+	return nil
 }
 
 func parseUniqueKey(seen *bool, name string, parse func() error) error {

@@ -5,12 +5,21 @@ go_library(
     srcs = ["config.go"],
     importpath = "github.com/chorong-sh/chorong/agentbus/internal/config",
     visibility = ["//agentbus:__subpackages__"],
+    deps = [
+        "//pkg/notify:go_default_library",
+        "//pkg/service:go_default_library",
+        "@com_github_pelletier_go_toml_v2//:go_default_library",
+    ],
 )
 
 go_test(
     name = "go_default_test",
     srcs = ["config_test.go"],
     embed = [":go_default_library"],
+    deps = [
+        "//pkg/notify:go_default_library",
+        "//pkg/service:go_default_library",
+    ],
 )
 
 filegroup(

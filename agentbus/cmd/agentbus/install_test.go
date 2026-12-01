@@ -439,6 +439,71 @@ func TestSupervisorOrdersAfterAKnownHerdrUnit(t *testing.T) {
 	}
 }
 
+func TestInstallBackendFlagAndConfigOverride(t *testing.T) {
+	stubDaemon(t)
+	home := t.TempDir()
+	xdgCfg := t.TempDir()
+	env := []string{
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + xdgCfg,
+		"XDG_RUNTIME_DIR=" + shortRuntime(t),
+		"AGENTBUS_INSTALL_NO_LOAD=1",
+	}
+
+	// Config override selects systemd even on darwin.
+	cfgDir := filepath.Join(xdgCfg, "agentbus")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("service_backend = \"systemd\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runCmd([]string{"install"}, env)
+	if code != 0 {
+		t.Fatalf("install (config systemd) = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+	}
+	systemdPath := filepath.Join(xdgCfg, "systemd", "user", systemdUnitName)
+	if !strings.Contains(stdout, "wrote "+systemdPath) {
+		t.Fatalf("stdout = %q, want systemd path %s", stdout, systemdPath)
+	}
+	unit, err := os.ReadFile(systemdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(unit), "Restart=on-failure") || !strings.Contains(string(unit), "WantedBy=default.target") {
+		t.Fatalf("systemd unit = %s", unit)
+	}
+
+	// --backend flag overrides config to launchd even on linux.
+	code, stdout, stderr = runCmd([]string{"install", "--backend", "launchd"}, env)
+	if code != 0 {
+		t.Fatalf("install (--backend launchd) = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+	}
+	launchdPath := filepath.Join(home, "Library", "LaunchAgents", launchdLabel+".plist")
+	if !strings.Contains(stdout, "wrote "+launchdPath) {
+		t.Fatalf("stdout = %q, want launchd path %s", stdout, launchdPath)
+	}
+	plist, err := os.ReadFile(launchdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(plist), "<string>"+launchdLabel+"</string>") {
+		t.Fatalf("plist = %s", plist)
+	}
+
+	// Invalid --backend exits 2.
+	for _, bad := range [][]string{
+		{"install", "--backend", "cron"},
+		{"install", "--backend", ""},
+		{"install", "--backend", "bogus"},
+		{"install", "extra"},
+	} {
+		if code, _, _ := runCmd(bad, env); code != 2 {
+			t.Errorf("runCmd(%v) = %d, want 2", bad, code)
+		}
+	}
+}
+
 func hookEnv(t *testing.T) (paths.Dirs, []string) {
 	t.Helper()
 	home := t.TempDir()
