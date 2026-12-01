@@ -24,6 +24,7 @@ var localCommands = map[string]bool{
 	"version": true,
 	"update":  true,
 	"doctor":  true,
+	"emacs":   true,
 	"skill":   true,
 	"avatars": true,
 	"keys":    true,

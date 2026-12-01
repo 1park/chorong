@@ -1,6 +1,6 @@
 # decide Emacs
 
-`devtools/decide/emacs/decide.el` is a plain Emacs frontend (Emacs 27.1
+`decide/emacs/decide.el` is a plain Emacs frontend (Emacs 27.1
 or newer) that lists, opens, answers, and composes items by calling the
 `decide` CLI. Every command runs directly with an argument list (no
 shell), and answers and `done` actions record `via: "ui"` like
@@ -8,10 +8,75 @@ shell), and answers and `done` actions record `via: "ui"` like
 
 ## Setup
 
-Add `devtools/decide/emacs` to `load-path` and require `decide`:
+`decide-list`, `decide-compose`, and `decide-status` carry `;;;###autoload`
+cookies, so package installations can lazy-load `decide` on first use.
+
+### From the `decide` binary (`go install` / Homebrew)
+
+Extract the embedded `decide.el` without cloning the repository:
+
+```sh
+decide emacs install
+```
+
+This writes `decide.el` to `${XDG_DATA_HOME:-$HOME/.local/share}/decide/emacs/decide.el`
+(pass `--dir <path>` to choose another directory, `--dry-run` to preview, or
+`--force` to overwrite an existing foreign file; `decide emacs` prints the
+raw source to stdout, and `decide emacs uninstall` removes it).
+
+Then install it as a `package.el` package:
+
+```text
+M-x package-install-file RET ~/.local/share/decide/emacs/decide.el RET
+```
+
+or load it directly via `load-path`:
 
 ```elisp
-(add-to-list 'load-path "/path/to/experimental/devtools/decide/emacs")
+(add-to-list 'load-path (expand-file-name "~/.local/share/decide/emacs"))
+(require 'decide)
+```
+
+### Built-in `package.el` (`package-vc-install`, Emacs 29+)
+
+```elisp
+(package-vc-install
+ '(decide :url "https://github.com/chorong-sh/chorong"
+          :lisp-dir "decide/emacs"))
+```
+
+### `use-package` with `:vc` (Emacs 30+)
+
+```elisp
+(use-package decide
+  :vc (:url "https://github.com/chorong-sh/chorong"
+       :lisp-dir "decide/emacs")
+  :commands (decide-list decide-compose decide-status))
+```
+
+### Spacemacs (`dotspacemacs-additional-packages`)
+
+```elisp
+(decide :location (recipe
+                   :fetcher github
+                   :repo "chorong-sh/chorong"
+                   :files ("decide/emacs/decide.el")))
+```
+
+### `straight.el`
+
+```elisp
+(straight-use-package
+ '(decide :type git :host github :repo "chorong-sh/chorong"
+          :files ("decide/emacs/decide.el")))
+```
+
+### From a local checkout
+
+Add `decide/emacs` to `load-path` and require `decide`:
+
+```elisp
+(add-to-list 'load-path "/path/to/chorong/decide/emacs")
 (require 'decide)
 ```
 

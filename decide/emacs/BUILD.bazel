@@ -1,4 +1,23 @@
+load("@rules_go//go:def.bzl", "go_library")
+
 exports_files([
     "decide.el",
     "decide-test.el",
 ])
+
+go_library(
+    name = "go_default_library",
+    srcs = ["embed.go"],
+    embedsrcs = ["decide.el"],
+    importpath = "github.com/chorong-sh/chorong/decide/emacs",
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "go_srcs",
+    srcs = glob(
+        ["**/*.go"],
+        exclude = ["**/*_test.go"],
+    ),
+    visibility = ["//tools/lint:__pkg__"],
+)

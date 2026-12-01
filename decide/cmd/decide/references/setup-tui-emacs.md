@@ -76,14 +76,42 @@ In `config.json`: `"avatarDefault": true` assigns deterministic built-in figures
 
 ---
 
-## Emacs (`devtools/decide/emacs/decide.el`)
+## Emacs (`decide/emacs/decide.el`)
 
-Requires **Emacs 27.1+** and `decide` on `PATH` (or `decide-program` configured).
+Requires **Emacs 27.1+** and `decide` on `PATH` (or `decide-program` configured). `decide-list`, `decide-compose`, and `decide-status` have `;;;###autoload` cookies for lazy loading.
 
-Add to `init.el`:
+Install from the `decide` binary (no git checkout required):
+
+```sh
+decide emacs install   # writes ${XDG_DATA_HOME:-$HOME/.local/share}/decide/emacs/decide.el
+```
+
+Then run `M-x package-install-file RET ~/.local/share/decide/emacs/decide.el RET`, or add it to `load-path`:
 
 ```elisp
-(add-to-list 'load-path "/path/to/experimental/devtools/decide/emacs")
+(add-to-list 'load-path (expand-file-name "~/.local/share/decide/emacs"))
+(require 'decide)
+```
+
+Or install declaratively from GitHub:
+
+```elisp
+;; Built-in package.el (Emacs 29+)
+(package-vc-install
+ '(decide :url "https://github.com/chorong-sh/chorong"
+          :lisp-dir "decide/emacs"))
+
+;; Spacemacs (dotspacemacs-additional-packages)
+(decide :location (recipe
+                   :fetcher github
+                   :repo "chorong-sh/chorong"
+                   :files ("decide/emacs/decide.el")))
+```
+
+From a local `chorong` checkout:
+
+```elisp
+(add-to-list 'load-path "/path/to/chorong/decide/emacs")
 (require 'decide)
 ```
 

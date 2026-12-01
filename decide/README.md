@@ -410,11 +410,13 @@ notes are in [docs/web.md](docs/web.md).
 
 ## Emacs
 
-`devtools/decide/emacs/decide.el` is a plain Emacs frontend that lists,
-opens, answers, and composes items by calling the `decide` CLI, recording
-`via: "ui"` like the terminal inbox. Setup, keybindings, Evil support,
-and hub-mode wrapper configuration (`decide-program`) are in
-[docs/emacs.md](docs/emacs.md).
+`decide/emacs/decide.el` is a plain Emacs frontend that lists, opens,
+answers, and composes items by calling the `decide` CLI, recording
+`via: "ui"` like the terminal inbox. It can be installed directly from
+the binary (`decide emacs install`) or declaratively via
+`package-vc-install` / Spacemacs / `straight.el`. Setup, keybindings,
+Evil support, and hub-mode wrapper configuration (`decide-program`) are
+in [docs/emacs.md](docs/emacs.md).
 
 ## Getting answers back
 

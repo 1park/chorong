@@ -102,6 +102,8 @@ func runLocal(args []string, stdout, stderr io.Writer) int {
 		return cmdInbox(args[1:], stdout, stderr)
 	case "send", "reply":
 		return cmdSendOrReply(args, stdout, stderr)
+	case "emacs":
+		return cmdEmacs(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stderr)
 		return 0
@@ -166,6 +168,9 @@ func usage(w io.Writer) {
   decide skill install --agent <claude|codex|antigravity|grok|all> [--scope user|project] [--dir D] [--dry-run] [--force]
   decide skill uninstall --agent <claude|codex|antigravity|grok|all> [--scope user|project] [--dir D] [--dry-run]
   decide skill status [--json]
+  decide emacs
+  decide emacs install [--dir D] [--dry-run] [--force]
+  decide emacs uninstall [--dir D] [--dry-run]
   decide version [--json]
   decide update [--check] [--ref <ref>] [--json]
   decide doctor [--json] [--offline]

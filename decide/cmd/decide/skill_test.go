@@ -105,7 +105,9 @@ func TestSkillEmbeddedReferences(t *testing.T) {
 			"ui.answerAction",
 			"ui.fillColumn",
 			"avatarDefault",
-			"devtools/decide/emacs/decide.el",
+			"decide/emacs/decide.el",
+			"decide emacs install",
+			"package-vc-install",
 			"decide-program",
 		},
 		"references/setup-web-mobile.md": {
@@ -143,6 +145,9 @@ func TestSkillEmbeddedReferences(t *testing.T) {
 			if !strings.Contains(body, want) {
 				t.Fatalf("%s missing %q", path, want)
 			}
+		}
+		if strings.Contains(body, "devtools/decide/emacs") {
+			t.Fatalf("%s still references stale path devtools/decide/emacs", path)
 		}
 	}
 }

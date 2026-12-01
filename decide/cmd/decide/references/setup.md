@@ -62,7 +62,7 @@ Ask only what is not already obvious from the probe (`config.json` and detected 
 2. **Human UI(s)** (one or more):
    - **Terminal TUI** (`decide inbox`)
    - **Web / Mobile PWA** (`decide web`)
-   - **Emacs** (`devtools/decide/emacs/decide.el`)
+   - **Emacs** (`decide/emacs/decide.el`, installable via `decide emacs install` or `package-vc-install`)
    - **CLI only** (`decide list` / `decide show` / `decide answer`)
 3. **Answer delivery**:
    - **`herdr` panes** (plus optional `decide follow` service)

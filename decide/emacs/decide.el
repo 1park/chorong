@@ -1,9 +1,10 @@
 ;;; decide.el --- Decision inbox from the decide CLI -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
+;; Version: 0.1.1
 ;; Package-Requires: ((emacs "27.1"))
 ;; Keywords: tools
-;; URL: https://github.com/jaeyeom/experimental
+;; URL: https://github.com/chorong-sh/chorong
 
 ;;; Commentary:
 
@@ -197,6 +198,7 @@ Case is ignored."
       (format "Decide %s" folder)
     (format "Decide %s  /%s  (%d of %d)" folder decide--filter shown total)))
 
+;;;###autoload
 (defun decide-list (&optional folder)
   "Show the FOLDER list.  FOLDER is inbox, answered, done, or withdrawn.
 The rows follow `decide--filter'."
@@ -806,6 +808,7 @@ Long lines wrap, so a draft in the thread can be scrolled."
 (define-key decide-reply-mode-map (kbd "C-c C-c") #'decide-reply-send)
 (define-key decide-reply-mode-map (kbd "C-c C-k") #'decide-reply-cancel)
 
+;;;###autoload
 (defun decide-compose ()
   "Compose a note to a recipient from `decide targets --json'."
   (interactive)
@@ -1014,6 +1017,7 @@ FIELDS are JSON keys. The third column is the age of updatedAt."
                  (with-current-buffer buf
                    (decide-status-refresh))))))))))
 
+;;;###autoload
 (defun decide-status ()
   "Show the status board and keep it refreshing while visible."
   (interactive)

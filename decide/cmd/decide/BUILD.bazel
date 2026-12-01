@@ -8,6 +8,7 @@ go_library(
         "backfill.go",
         "contacts.go",
         "display.go",
+        "emacs.go",
         "hub.go",
         "log.go",
         "longline.go",
@@ -35,6 +36,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//decide:go_default_library",
+        "//decide/emacs:go_default_library",
         "//decide/inboxrpc:go_default_library",
         "//decide/tui:go_default_library",
         "//decide/tui/avatar:go_default_library",
@@ -64,6 +66,7 @@ go_test(
         "class_test.go",
         "display_test.go",
         "done_unread_test.go",
+        "emacs_test.go",
         "follow_test.go",
         "handoff_test.go",
         "hub_test.go",
