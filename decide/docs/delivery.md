@@ -26,11 +26,16 @@ The environment is how a template reads the answer:
 - `DECIDE_ANSWERED_AT` is `answeredAt` in RFC3339.
 - `DECIDE_ANSWERED_BY` is the stored `answeredBy`, for example `human`.
 - `DECIDE_THREAD_HEADER` is one line such as `[decide D-123 from human]`.
+  When the answer passes verification (answered by the human via the UI),
+  the header adds `verified: human/ui cite: <item>@<answer time>`.
 - `DECIDE_REPLY_HINT` is one line telling the agent to `decide reply` in
   the thread and to `decide done` when finished.
 - `DECIDE_MACHINE` is empty. The template runs only for a local pane.
 - `DECIDE_DELIVERY_KEY` is `<id>:<answeredAt>`. Retries of the same
   answer reuse it.
+- `DECIDE_VERIFIED` is `human/ui` when the answer passes verification
+  (`state: answered`, `answeredBy: human`, `via: ui`), else empty.
+- `DECIDE_CITE` is `<id>@<answeredAt>` when verified, else empty.
 
 A pane on another herdr machine does not run `notifyTemplate`. Decide
 sends the header, the answer, and the reply hint with the compose

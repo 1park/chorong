@@ -23,11 +23,15 @@ import (
 // "$DECIDE_ANSWER_LABEL", "$DECIDE_OWNER", "$DECIDE_WORKER", "$DECIDE_PANE",
 // "$DECIDE_KIND", "$DECIDE_QUESTION", "$DECIDE_ANSWERED_AT",
 // "$DECIDE_ANSWERED_BY", "$DECIDE_THREAD_HEADER", "$DECIDE_REPLY_HINT",
-// "$DECIDE_MACHINE", and "$DECIDE_DELIVERY_KEY".
+// "$DECIDE_MACHINE", "$DECIDE_DELIVERY_KEY", "$DECIDE_VERIFIED", and
+// "$DECIDE_CITE".
 // DECIDE_WORKER is the agent working on the item, set by decide assign, or
 // empty.
 // DECIDE_THREAD_HEADER is one line such as "[decide D-123 from human]",
-// with the thread id and the author.
+// with the thread id and the author; for a verified human UI answer it adds
+// "verified: human/ui cite: <item>@<answer time>".
+// DECIDE_VERIFIED is "human/ui" when the answer passes VerifyAnswer, else empty.
+// DECIDE_CITE is "<item>@<answer time>" when verified, else empty.
 // DECIDE_REPLY_HINT is one line.
 // Reply in this thread: decide reply D-123 "..." (add --option key:label for a follow-up question; decide done D-123 "outcome" when finished). Do not answer only in your terminal.
 // DECIDE_MACHINE is empty. The template runs only for a pane on this
@@ -776,7 +780,7 @@ func notifyEnv(item *Item, pane, defaultAuthor string) []string {
 	if headerAuthor == "" {
 		headerAuthor = defaultAuthor
 	}
-	var id, owner, worker, kind, question, label, answeredAt, deliveryKey string
+	var id, owner, worker, kind, question, label, answeredAt, deliveryKey, verified, cite string
 	if item != nil {
 		id = item.ID
 		owner = item.Owner
@@ -786,6 +790,10 @@ func notifyEnv(item *Item, pane, defaultAuthor string) []string {
 		label = AnswerLabel(item)
 		answeredAt = item.AnsweredAt.Format(time.RFC3339)
 		deliveryKey = DeliveryKey(item)
+		if v := VerifyAnswer(item); v.Verified {
+			verified = VerifiedHumanUI
+			cite = v.Cite
+		}
 	}
 	// Parent values come first. os/exec keeps the last value for a duplicate
 	// key, so the item values override a parent DECIDE_* variable.
@@ -800,10 +808,12 @@ func notifyEnv(item *Item, pane, defaultAuthor string) []string {
 		"DECIDE_QUESTION="+question,
 		"DECIDE_ANSWERED_AT="+answeredAt,
 		"DECIDE_ANSWERED_BY="+answeredBy,
-		"DECIDE_THREAD_HEADER="+threadHeader(id, headerAuthor),
+		"DECIDE_THREAD_HEADER="+answerThreadHeader(item, headerAuthor),
 		"DECIDE_REPLY_HINT="+replyHint(id),
 		"DECIDE_MACHINE=",
 		"DECIDE_DELIVERY_KEY="+deliveryKey,
+		"DECIDE_VERIFIED="+verified,
+		"DECIDE_CITE="+cite,
 	)
 }
 
@@ -863,8 +873,7 @@ func deliverCommand(item *Item, targetWire string, command []string, op, default
 // DECIDE_DELIVERY_KEY.
 func notifyRemote(item *Item, pane, machine string, cfg Config) (Delivery, error) {
 	target := pane + "@" + machine
-	answer, answeredBy := answerFields(item)
-	note := DeliveryNote(item.ID, answeredBy, answer)
+	note := AnswerDeliveryNote(item)
 	argv := MachineArgv(SendArgv(cfg.SendTemplate, pane, note), machine)
 	env := append(os.Environ(), "DECIDE_DELIVERY_KEY="+DeliveryKey(item))
 	if err := runSend(argv, env); err != nil {
@@ -882,9 +891,8 @@ func notifyBus(item *Item, name string) (Delivery, error) {
 	if name == "" {
 		return SentDelivery(item.ID, target, fmt.Errorf("notify: agentbus name is empty"))
 	}
-	answer, answeredBy := answerFields(item)
 	out, err := ExecAgentbus(context.Background(), []string{
-		"send", name, DeliveryNote(item.ID, answeredBy, answer),
+		"send", name, AnswerDeliveryNote(item),
 		"--client-id", DeliveryKey(item),
 	})
 	d, err := busSendOutcome(target, item.ID, string(out), err)
@@ -976,6 +984,32 @@ func ForwardNote(id, from, author, text string) string {
 // ForwardNoteVerbatim is ForwardNote with an optional verbatim block.
 func ForwardNoteVerbatim(id, from, author, text, verbatim string) string {
 	return threadHeader(id, author) + " Fwd " + from + "\n" + ComposeNoteText(text, verbatim) + "\n" + replyHint(id)
+}
+
+// AnswerDeliveryNote is the single pane or bus argument for an answer
+// notification to the item owner. When the answer passes VerifyAnswer
+// (human via UI), the header includes the verified: human/ui mark and cite key.
+func AnswerDeliveryNote(item *Item) string {
+	if item == nil {
+		return ""
+	}
+	answer, answeredBy := answerFields(item)
+	return answerThreadHeader(item, answeredBy) + "\n" + answer + "\n" + replyHint(item.ID)
+}
+
+func answerThreadHeader(item *Item, author string) string {
+	id := ""
+	if item != nil {
+		id = item.ID
+	}
+	if v := VerifyAnswer(item); v.Verified {
+		header := "[decide " + id + " from " + author + " verified: " + VerifiedHumanUI
+		if v.Cite != "" {
+			header += " cite: " + v.Cite
+		}
+		return header + "]"
+	}
+	return threadHeader(id, author)
 }
 
 func threadHeader(id, author string) string {

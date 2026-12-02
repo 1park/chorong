@@ -97,8 +97,7 @@ func (p pluginTransport) DeliverAnswer(item *Item, target Target, cfg Config, _ 
 	msg := ""
 	if item != nil {
 		id = item.ID
-		answer, answeredBy := answerFields(item)
-		msg = DeliveryNote(item.ID, answeredBy, answer)
+		msg = AnswerDeliveryNote(item)
 	}
 	req := PluginRequest{
 		Version:     PluginProtocolVersion,

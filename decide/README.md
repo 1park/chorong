@@ -220,6 +220,8 @@ that hub for one invocation.
 | `decide ask`                     | File a question for a human to answer.                                           |
 | `decide list`                    | List items in one state. `--snoozed`, `--off-line`, or `--undelivered` filters.  |
 | `decide show`                    | Print one item, or one human message by `<item>@<time>` cite. `--json` adds `ownerLocation`. |
+| `decide verify`                  | Exit 0 only when the item is answered by the human via the UI, printing `<item>@<time>` and the answer. |
+| `decide forward`                 | Verify an answer and forward its text and cite key to `--to <agent>` via the configured backend. |
 | `decide withdraw`                | Withdraw an item and store the reason.                                           |
 | `decide done`                    | Mark an item done and store the outcome. `--via ui`: inbox.                      |
 | `decide answer`                  | Record an answer. `--via ui` is for the inbox and Emacs.                         |
@@ -440,7 +442,11 @@ entry in `config.json` `targets`. For non-LLM CLI tools (such as
 When an answer or human reply arrives for `target:slackwatch`, `decide`
 executes `command[0]` with `command[1:]` directly (no shell), passes the
 `DECIDE_*` environment variables, and writes the JSON-encoded item
-(matching `decide show --json`) on stdin. Every message tracks a delivery
+(matching `decide show --json`) on stdin. When an answer passes
+`decide verify` (answered by the human via the UI), the owner answer
+notification carries `verified: human/ui` and the `<item>@<answer time>`
+cite key in the thread header (`DECIDE_THREAD_HEADER`) and sets
+`DECIDE_VERIFIED=human/ui` and `DECIDE_CITE`. Every message tracks a delivery
 mark (`waiting`, `delivered HH:MM`, or `failed`), retries transient
 failures up to three times, and follows up once on stale answers via an
 open local inbox, the hub's `decide serve --stdio`, or `decide follow`.

@@ -21,6 +21,7 @@ go_library(
         "stats.go",
         "text.go",
         "toolcli.go",
+        "verify.go",
         "web.go",
     ],
     embedsrcs = [
@@ -89,6 +90,7 @@ go_test(
         "text_test.go",
         "thread_test.go",
         "toolcli_test.go",
+        "verify_test.go",
         "web_test.go",
     ],
     data = [

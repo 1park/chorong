@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chorong-sh/chorong/pkg/herdrtest"
 )
@@ -208,6 +209,110 @@ func TestNotifyOwnerRoutesAgentbus(t *testing.T) {
 	if got != "send\nops/x\n"+note+"\n" {
 		t.Fatalf("agentbus args = %q", got)
 	}
+}
+
+func TestNotifyVerifiedMarkOnlyForHumanUIAnswer(t *testing.T) {
+	ts := time.Date(2026, 11, 15, 5, 11, 55, 0, time.UTC)
+	wantCite := FormatCite("D-9", ts)
+
+	t.Run("agentbus verified vs unverified", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			item         *Item
+			wantVerified bool
+		}{
+			{
+				name: "human ui",
+				item: &Item{
+					ID:         "D-9",
+					State:      StateAnswered,
+					AnsweredAt: ts,
+					NotifyPane: "agentbus:ops/x",
+					Answer:     &Answer{Value: "ship", AnsweredBy: Human, Via: ViaUI},
+				},
+				wantVerified: true,
+			},
+			{
+				name: "human cli",
+				item: &Item{
+					ID:         "D-9",
+					State:      StateAnswered,
+					AnsweredAt: ts,
+					NotifyPane: "agentbus:ops/x",
+					Answer:     &Answer{Value: "ship", AnsweredBy: Human, Via: ViaCLI},
+				},
+				wantVerified: false,
+			},
+			{
+				name: "agent ui",
+				item: &Item{
+					ID:         "D-9",
+					State:      StateAnswered,
+					AnsweredAt: ts,
+					NotifyPane: "agentbus:ops/x",
+					Answer:     &Answer{Value: "ship", AnsweredBy: "agent", Via: ViaUI},
+				},
+				wantVerified: false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				writeConfig(t, `{}`)
+				args := filepath.Join(dir, "args")
+				installProgram(t, "agentbus", "#!/bin/sh\nprintf '%s' \"$3\" > '"+args+"'\nprintf '%s\\n' 'm-1 delivered'\n")
+				if err := Notify(tc.item, &strings.Builder{}); err != nil {
+					t.Fatal(err)
+				}
+				note := readText(t, args)
+				hasMark := strings.Contains(note, "verified: human/ui")
+				hasCite := strings.Contains(note, wantCite)
+				if hasMark != tc.wantVerified || hasCite != tc.wantVerified {
+					t.Fatalf("note = %q, wantVerified = %v", note, tc.wantVerified)
+				}
+			})
+		}
+	})
+
+	t.Run("local notifyTemplate env", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			via          string
+			wantVerified string
+			wantCite     string
+		}{
+			{name: "ui", via: ViaUI, wantVerified: VerifiedHumanUI, wantCite: wantCite},
+			{name: "cli", via: ViaCLI, wantVerified: "", wantCite: ""},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				writeConfig(t, `{"notifyTemplate":"printf '%s\\n%s\\n%s' \"$DECIDE_THREAD_HEADER\" \"$DECIDE_VERIFIED\" \"$DECIDE_CITE\""}`)
+				item := &Item{
+					ID:         "D-9",
+					State:      StateAnswered,
+					AnsweredAt: ts,
+					NotifyPane: "w1:p1",
+					Answer:     &Answer{Value: "ship", AnsweredBy: Human, Via: tc.via},
+				}
+				var out strings.Builder
+				if err := Notify(item, &out); err != nil {
+					t.Fatal(err)
+				}
+				lines := strings.Split(out.String(), "\n")
+				if len(lines) != 3 {
+					t.Fatalf("out = %q", out.String())
+				}
+				header, ver, cite := lines[0], lines[1], lines[2]
+				if ver != tc.wantVerified || cite != tc.wantCite {
+					t.Fatalf("env = (verified=%q, cite=%q), want (%q, %q)", ver, cite, tc.wantVerified, tc.wantCite)
+				}
+				wantMark := tc.wantVerified != ""
+				if strings.Contains(header, "verified: human/ui") != wantMark || strings.Contains(header, wantCite) != wantMark {
+					t.Fatalf("header = %q, wantMark = %v", header, wantMark)
+				}
+			})
+		}
+	})
 }
 
 func installProgram(t *testing.T, name, script string) {

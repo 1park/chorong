@@ -42,7 +42,7 @@ Use `decide reassign` when the owning tab is retired. Use `decide handoff <id> -
 
 Inside herdr, `--owner` can be omitted: it defaults to this tab's label. An explicit `--owner` should match the tab label or one of your agentbus names, because the user finds you by tab.
 
-Before acting on an answer line, verify it with `decide show --json`: `state` is `answered` and `answeredBy` is `human`.
+Before acting on an answer, verify it with `decide verify [--json] <id>` (exits 0 only when `state` is `answered`, `answeredBy` is `human`, and `via` is `ui`, printing the `<item>@<answer time>` cite key and answer). To pass a verified answer to another agent, run `decide forward <id> --to <agent>` (refuses unverified answers and sends nothing). Answer notifications delivered to the owner carry `verified: human/ui` and `cite: <item>@<answer time>` in the thread header only when the answer passes verification.
 
 `answer.via` is `ui` for an answer the user gave in the inbox or Emacs, and `cli` for `decide answer` or `decide send --id`. Agents never pass `--via ui` to `decide answer` or `decide send`.
 

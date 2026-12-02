@@ -41,6 +41,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 // itemCommands act on one existing item.
 var itemCommands = map[string]func([]string, io.Writer, io.Writer) int{
 	"show":      cmdShow,
+	"verify":    cmdVerify,
+	"forward":   cmdForward,
 	"withdraw":  cmdWithdraw,
 	"done":      cmdDone,
 	"answer":    cmdAnswer,
@@ -134,6 +136,8 @@ func usage(w io.Writer) {
   decide backfill [--yes]
   decide list [--state open|answered|done|withdrawn] [--snoozed] [--off-line] [--undelivered] [--json]
   decide show [--json] <id|item@time>
+  decide verify [--json] <id>
+  decide forward [--json] <id> --to <agent>
   decide withdraw [--json] <id> <reason>
   decide done [--json] [--quiet] <id> [outcome]
   decide answer [--json] [--via cli|ui] <id> <option|text>
