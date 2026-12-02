@@ -15,3 +15,4 @@ Common commands:
 - `agentbus list [--json]` — list registered agents.
 - `agentbus held|asks|dialogs [--json]` — health checks for stuck holds, unanswered asks, and pending dialogs (exit 0 none, 1 matched, 2 error).
 - `agentbus doctor [--json] [--offline]` — run diagnostics.
+- `agentbus report-failure [--msg <id>] [--name <name>] [--since 30m] [--output <file>] [--bodies] [-- <cmd...>]` — bundle a bus failure into one issue-ready Markdown block on stdout (works when the daemon is down; redacts message bodies unless `--bodies`).

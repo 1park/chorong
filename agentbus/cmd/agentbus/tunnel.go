@@ -48,6 +48,8 @@ var tunnelCommands = map[string]bool{
 	"hibernate": true,
 	// mem, likewise, for names and leases; see memHubBus.
 	"mem": true,
+	// report-failure runs locally and opens the tunnel itself when available.
+	"report-failure": true,
 }
 
 // tunnel is a forwarded hub socket and the caller handle every request

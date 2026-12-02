@@ -500,3 +500,49 @@ func ping(socketPath string) error {
 	}
 	return nil
 }
+
+func TestPingReportsRevisionAndThreadRedactsBodies(t *testing.T) {
+	t.Parallel()
+	dirs := paths.Dirs{
+		SocketPath: filepath.Join(shortDir(t), "daemon.sock"),
+		StateDir:   filepath.Join(t.TempDir(), "state"),
+	}
+	ad := &fake.Adapter{
+		AdapterName: "herdr",
+		Reach:       map[string]adapter.State{"herdr:local/s/p1": adapter.StateIdle, "herdr:local/s/p2": adapter.StateIdle},
+		Result:      map[string]adapter.Result{"herdr:local/s/p1": adapter.ResultAccepted, "herdr:local/s/p2": adapter.ResultAccepted},
+		PaneHandles: map[string]string{"p1": "herdr:local/s/p1", "p2": "herdr:local/s/p2"},
+	}
+	stop := startWith(t, dirs, Config{
+		Adapters:     []adapter.Adapter{ad},
+		PollInterval: time.Hour,
+		Revision:     "abc1234",
+	})
+	t.Cleanup(stop)
+
+	resp := call(t, dirs.SocketPath, Request{Op: "ping"})
+	if !resp.OK || resp.Revision != "abc1234" {
+		t.Fatalf("ping = %+v, want OK with revision abc1234", resp)
+	}
+
+	sent := call(t, dirs.SocketPath, Request{
+		Op: "send", Name: "herdr:local/s/p2", Body: "secret payload",
+		Env: []string{"HERDR_PANE_ID=p1"},
+	})
+	if !sent.OK {
+		t.Fatalf("send = %+v", sent)
+	}
+
+	redacted := call(t, dirs.SocketPath, Request{Op: "thread", Name: sent.Name, RedactBodies: true})
+	if !redacted.OK {
+		t.Fatalf("thread redacted = %+v", redacted)
+	}
+	if strings.Contains(redacted.Text, "secret payload") || !strings.Contains(redacted.Text, "[redacted]") {
+		t.Fatalf("redacted thread = %q", redacted.Text)
+	}
+
+	full := call(t, dirs.SocketPath, Request{Op: "thread", Name: sent.Name})
+	if !full.OK || !strings.Contains(full.Text, "secret payload") {
+		t.Fatalf("full thread = %+v", full)
+	}
+}

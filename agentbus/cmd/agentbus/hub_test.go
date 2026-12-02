@@ -377,16 +377,17 @@ func TestHubRefusesLocalDaemonStartPaths(t *testing.T) {
 func TestHubLocalCommandsNeverStartLocalDaemon(t *testing.T) {
 	t.Parallel()
 	cases := map[string][]string{
-		"install-hooks": {"install-hooks"},
-		"lease":         {"lease", "status", "--guarded"},
-		"mem":           {"mem"},
-		"hibernate":     {"hibernate", "--help"},
-		"doctor":        {"doctor", "--offline"},
-		"paths":         {"paths", "--json"},
-		"outbox":        {"outbox", "status"},
-		"version":       {"version"},
-		"update":        {"update", "--help"},
-		"skill":         {"skill", "status"},
+		"install-hooks":  {"install-hooks"},
+		"lease":          {"lease", "status", "--guarded"},
+		"mem":            {"mem"},
+		"hibernate":      {"hibernate", "--help"},
+		"doctor":         {"doctor", "--offline"},
+		"report-failure": {"report-failure"},
+		"paths":          {"paths", "--json"},
+		"outbox":         {"outbox", "status"},
+		"version":        {"version"},
+		"update":         {"update", "--help"},
+		"skill":          {"skill", "status"},
 	}
 	for cmd := range localCommands {
 		if _, ok := cases[cmd]; !ok {

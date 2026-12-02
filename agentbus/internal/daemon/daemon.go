@@ -28,6 +28,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 	"github.com/chorong-sh/chorong/agentbus/internal/registry"
+	"github.com/chorong-sh/chorong/pkg/version"
 )
 
 // Config chooses daemon behavior that the skeleton left open.
@@ -136,6 +137,9 @@ type Config struct {
 	// ExpectReplySenders are sender names, handles, or globs whose
 	// delivered messages expect a reply unless already replied to.
 	ExpectReplySenders []string
+	// Revision overrides the VCS revision reported on ping replies.
+	// Empty uses version.ReadInfo().Revision().
+	Revision string
 }
 
 // ProtocolVersion is the request format a hub-socket client must speak.
@@ -204,6 +208,8 @@ type Request struct {
 	From        string              `json:"from,omitempty"`
 	ExpectReply bool                `json:"expectReply,omitempty"`
 	DialogRules []config.DialogRule `json:"dialogRules,omitempty"`
+	// RedactBodies replaces message bodies with "[redacted]" in thread replies.
+	RedactBodies bool `json:"redactBodies,omitempty"`
 }
 
 // ClientEvent is one log line a client asks the daemon to append.
@@ -291,6 +297,8 @@ type Response struct {
 	Asks []mailbox.Ask `json:"asks,omitempty"`
 	// Dialogs answers op dialogs.
 	Dialogs []DialogEntry `json:"dialogs,omitempty"`
+	// Revision is the running daemon's VCS revision, returned by op ping.
+	Revision string `json:"revision,omitempty"`
 }
 
 // Serve listens on dirs.SocketPath until ctx is cancelled. It creates
@@ -480,6 +488,7 @@ func newServer(ctx context.Context, stateDir string, cfg Config, lg *eventlog.Lo
 		ctx: ctx, reg: reg, box: box, log: lg, leases: leases, jobs: queue,
 		adapters: cfg.Adapters, timing: cfg.LeaseTiming.WithDefaults(), notify: cfg.Notify,
 		clock: cfg.Now, dialogRules: cfg.DialogRules,
+		revision: cmp.Or(cfg.Revision, version.ReadInfo().Revision()),
 	}
 	queue.SetLeaser(jobLeases{srv})
 	return srv, nil
@@ -587,6 +596,7 @@ type server struct {
 	// clock is the Config's Now. Nil uses time.Now.
 	clock       func() time.Time
 	dialogRules []config.DialogRule
+	revision    string
 }
 
 func (s *server) now() time.Time {
@@ -712,7 +722,7 @@ func (s *server) streamLog(conn net.Conn, req Request, reply func(Response) erro
 func (s *server) dispatch(req Request, pid int) Response {
 	switch req.Op {
 	case "ping":
-		return Response{OK: true}
+		return Response{OK: true, Revision: s.revision}
 	case "transport-status":
 		return s.transportStatus()
 	case "register":
@@ -1501,7 +1511,15 @@ func (s *server) show(req Request) Response {
 }
 
 func (s *server) thread(req Request) Response {
-	text, err := s.box.Thread(req.Name)
+	var (
+		text string
+		err  error
+	)
+	if req.RedactBodies {
+		text, err = s.box.ThreadRedacted(req.Name)
+	} else {
+		text, err = s.box.Thread(req.Name)
+	}
 	if err != nil {
 		return Response{Error: err.Error()}
 	}

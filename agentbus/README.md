@@ -270,6 +270,7 @@ handle: herdr:local/default/w1:p1
 | `held [flags]`                    | List held messages (`--older-than`, `--reason`, `--not-reason`, `--to`, `--json`). Exit 0/1/2. |
 | `asks [flags]`                    | List unanswered asks (`--unanswered`, `--from`, `--to`, `--json`). Exit 0/1/2.                 |
 | `dialogs [--machine M] [--json]`  | List panes showing a pending dialog or input prompt. Exit 0/1/2.                               |
+| `report-failure [flags] [-- cmd]` | Bundle a bus failure into one issue-ready Markdown block on stdout (works with daemon down; bodies redacted unless `--bodies`). |
 | `install-hooks`                   | Install the observe-only `SendMessage` hook and the prompt guard.                              |
 | `hook`                            | Internal. `install-hooks` runs it to record one `SendMessage` call.                            |
 | `prompt-hook`                     | Guard merged drafts; `prompt-hook off [--session <id>]` disables it until `on`.                  |
@@ -466,8 +467,22 @@ wake_model_by_name = {"ops/*" = "keep", "routine/*" = "haiku"}
 
 ## Troubleshooting
 
-`agentbus doctor` and `agentbus log` are the first checks. ~doctor
---sandbox~ is the check when a sandboxed agent cannot connect. `agentbus`
+`agentbus doctor`, `agentbus health`, and `agentbus log` are the first checks.
+To collect an issue-ready Markdown bundle for a failing bus command (command
+output, versions, mode, `health`, `doctor`, message `status`/`thread` with
+`--msg`, and matching event-log lines in `--since`, defaulting to `30m`), run:
+
+```bash
+agentbus report-failure --msg <id> -- <failing command...>
+# or, when the command has already run:
+agentbus report-failure --msg <id> --output <file>
+```
+
+`report-failure` works even when the daemon is down (reading the state
+directory's event log directly and printing `daemon unreachable` where a
+daemon answer would go), redacts message bodies by default (pass `--bodies` to
+include them), and writes only to stdout without filing or sending anything.
+`doctor --sandbox` is the check when a sandboxed agent cannot connect. `agentbus`
 also implements the standard `toolcli` protocol subcommands: ~version
 [--json]~, `update [--check] [--ref <ref>] [--json]` (which also updates
 `agentbusd`), `doctor [--json] [--offline]`, and ~skill

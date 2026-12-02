@@ -284,6 +284,11 @@ func Format(line string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return FormatEvent(ev), nil
+}
+
+// FormatEvent renders one parsed event for a person.
+func FormatEvent(ev Event) string {
 	var b strings.Builder
 	b.WriteString(ev.Time.Format(timeLayout))
 	b.WriteByte(' ')
@@ -297,7 +302,7 @@ func Format(line string) (string, error) {
 	writeField(&b, "held_detail", ev.HeldDetail)
 	writeField(&b, "target_state", ev.TargetState)
 	writeField(&b, "origin", ev.Origin)
-	return b.String(), nil
+	return b.String()
 }
 
 func writeField(b *strings.Builder, key, val string) {

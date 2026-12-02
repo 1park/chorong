@@ -13,7 +13,7 @@ func (m *Mailbox) Show(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return formatMessage(msg), nil
+	return formatMessage(msg, false), nil
 }
 
 // Recipient is the name or handle message id was sent to.
@@ -61,6 +61,16 @@ func (m *Mailbox) Replies(id string) ([]Answer, error) {
 
 // Thread prints the reply chain that contains id, root first.
 func (m *Mailbox) Thread(id string) (string, error) {
+	return m.thread(id, false)
+}
+
+// ThreadRedacted prints the reply chain that contains id, root first, with
+// every message body replaced by "[redacted]".
+func (m *Mailbox) ThreadRedacted(id string) (string, error) {
+	return m.thread(id, true)
+}
+
+func (m *Mailbox) thread(id string, redactBody bool) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	start, err := m.lookupLocked(id)
@@ -78,11 +88,11 @@ func (m *Mailbox) Thread(id string) (string, error) {
 		root = parent.ID
 	}
 	var parts []string
-	m.walk(root, map[string]bool{}, &parts)
+	m.walk(root, map[string]bool{}, &parts, redactBody)
 	return strings.Join(parts, "\n"), nil
 }
 
-func (m *Mailbox) walk(id string, seen map[string]bool, parts *[]string) {
+func (m *Mailbox) walk(id string, seen map[string]bool, parts *[]string, redactBody bool) {
 	if seen[id] {
 		return
 	}
@@ -91,7 +101,7 @@ func (m *Mailbox) walk(id string, seen map[string]bool, parts *[]string) {
 		return
 	}
 	seen[id] = true
-	*parts = append(*parts, formatMessage(msg))
+	*parts = append(*parts, formatMessage(msg, redactBody))
 	var kids []message
 	for _, candidate := range m.msgs {
 		if candidate.Re == id {
@@ -100,7 +110,7 @@ func (m *Mailbox) walk(id string, seen map[string]bool, parts *[]string) {
 	}
 	sortMessages(kids)
 	for _, kid := range kids {
-		m.walk(kid.ID, seen, parts)
+		m.walk(kid.ID, seen, parts, redactBody)
 	}
 }
 
@@ -169,7 +179,7 @@ func (m *Mailbox) waited(msg message) string {
 	return waitString(end.Sub(msg.SentAt))
 }
 
-func formatMessage(msg message) string {
+func formatMessage(msg message, redactBody bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "id: %s\n", msg.ID)
 	if msg.ClientID != "" {
@@ -182,7 +192,11 @@ func formatMessage(msg message) string {
 	if msg.ResendOf != "" {
 		fmt.Fprintf(&b, "resend_of: %s\n", msg.ResendOf)
 	}
-	fmt.Fprintf(&b, "sent_at: %s\nbody:\n%s\n", msg.SentAt.UTC().Format(timeLayout), msg.Body)
+	body := msg.Body
+	if redactBody {
+		body = "[redacted]"
+	}
+	fmt.Fprintf(&b, "sent_at: %s\nbody:\n%s\n", msg.SentAt.UTC().Format(timeLayout), body)
 	return b.String()
 }
 

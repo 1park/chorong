@@ -29,6 +29,7 @@ go_library(
         "prompthook.go",
         "registry.go",
         "replay.go",
+        "report_failure.go",
         "sandbox.go",
         "skill.go",
         "toolcli.go",
@@ -64,6 +65,7 @@ go_library(
         "//pkg/remotecall:go_default_library",
         "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
+        "//pkg/version:go_default_library",
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )
@@ -108,6 +110,7 @@ go_test(
         "queue_test.go",
         "registry_test.go",
         "remote_test.go",
+        "report_failure_test.go",
         "resend_test.go",
         "sandbox_test.go",
         "status_test.go",
@@ -142,6 +145,7 @@ go_test(
         "//pkg/remotecall:go_default_library",
         "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
+        "//pkg/version:go_default_library",
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )

@@ -330,6 +330,19 @@ func commands() []command {
 			run:     noStdin(cmdDialogs),
 		},
 		{
+			name:    "report-failure",
+			summary: "Bundle a bus failure into one issue-ready Markdown block on stdout. Works when the daemon is down; redacts message bodies unless --bodies is passed.",
+			usage:   "agentbus report-failure [--msg <id>] [--name <name>] [--since <time>] [--output <file>] [--bodies] [-- <failing command...>]",
+			flags: "--msg <id>       include status, thread, and matching event-log lines for this message id (default: none)\n" +
+				"--name <name>    filter event-log lines to this name (default: all)\n" +
+				"--since <time>   event-log window: duration ago (30m, 6h, 2d), RFC3339, or YYYY-MM-DD (default: 30m)\n" +
+				"--output <file>  read already-captured command output from this file, or - for stdin (default: none)\n" +
+				"--bodies         include message bodies instead of redacting them (default: false)\n" +
+				"--               end of flags; the remaining arguments are re-run as the failing command",
+			example: `agentbus report-failure --msg m-7f3a --since 30m -- agentbus send ops/inbox "hello"`,
+			run:     cmdReportFailure,
+		},
+		{
 			name:    "install-hooks",
 			summary: "Install the observe-only SendMessage hook and the merged-draft prompt guard.",
 			usage:   "agentbus install-hooks",

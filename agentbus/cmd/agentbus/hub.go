@@ -43,6 +43,8 @@ var localCommands = map[string]bool{
 	"hibernate": true,
 	// doctor checks this machine's sockets and the route to the hub.
 	"doctor": true,
+	// report-failure runs locally so it still works when the hub or daemon is down.
+	"report-failure": true,
 	// paths prints this machine's sockets. install asks the hub to run it.
 	"paths": true,
 	// outbox is this machine's queue of hub sends.
