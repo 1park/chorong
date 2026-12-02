@@ -2,7 +2,8 @@
 // Archive/Snooze by swipe, button or key. All text is set with
 // textContent; item text is never parsed as HTML.
 import * as api from './api.js';
-import { el, keyHint } from './dom.js';
+import { el } from './dom.js';
+import { moreMenu } from './more_menu.js';
 import {
   FOLDERS, CLASS_CHIPS, inboxView, badgeOf, hasUnread, effectiveClass, snippet, undelivered,
   draftMark, relativeAge, deadlineLabel, lastStamp, isHandedOff, ownerDisplay,
@@ -167,22 +168,21 @@ export function createInboxView({ root, toast, hint = () => '' }) {
     el('span', { class: 'row-bottom' }, el('span', { class: 'q', text: snippet(it) }), ...pills));
     const li = el('li', { class: 'row-wrap', 'data-id': it.id });
     li.append(link);
-    const act = (name, actionName, fn, ariaLabel = `${name} ${it.id}`, dataName = name) => {
-      const b = el('button', { type: 'button', class: 'act', 'aria-label': ariaLabel, 'data-k': `${it.id}:${dataName}` },
-        name, keyHint(hint(actionName)));
-      b.addEventListener('click', fn);
-      return b;
-    };
-    const rowBtns = [];
+    // Row actions live in one menu behind a ⋮ button, so they never take
+    // row width.
+    const moreKey = `${it.id}:More`;
+    const actions = [];
     if (!closed(it)) {
-      rowBtns.push(act('Archive', 'list.archive', () => archive(it)), act('Snooze', 'list.snooze', () => snoozeSheet(it, `${it.id}:Snooze`)));
+      actions.push(
+        { text: 'Archive', label: `Archive ${it.id}`, hint: hint('list.archive'), run: () => archive(it) },
+        { text: 'Snooze', label: `Snooze ${it.id}`, hint: hint('list.snooze'), run: () => snoozeSheet(it, moreKey) });
       attachSwipe(li, { onArchive: () => archive(it), onSnooze: () => snoozeSheet(it, `${it.id}:row`) });
     }
-    rowBtns.push(
-      act('👍', 'list.good', () => goodSheet(it, `${it.id}:Good`), `Thumbs up ${it.id}`, 'Good'),
-      act('Flag', 'list.flag', () => flagSheet(it, `${it.id}:Flag`)),
-    );
-    li.append(el('span', { class: 'row-actions' }, ...rowBtns));
+    actions.push(
+      { text: '👍', label: `Thumbs up ${it.id}`, hint: hint('list.good'), run: () => goodSheet(it, moreKey) },
+      { text: 'Flag', label: `Flag ${it.id}`, hint: hint('list.flag'), run: () => flagSheet(it, moreKey) });
+    const [more, menu] = moreMenu({ id: 'row-menu-' + it.id, label: `More actions ${it.id}`, dataK: moreKey, actions });
+    li.append(el('span', { class: 'row-actions' }, more, menu));
     return li;
   }
 

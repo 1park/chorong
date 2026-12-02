@@ -42,6 +42,7 @@ func TestStaticAssets(t *testing.T) {
 		{"/static/contacts_view.js", "text/javascript"},
 		{"/static/push_model.js", "text/javascript"},
 		{"/static/settings_view.js", "text/javascript"},
+		{"/static/more_menu.js", "text/javascript"},
 		{"/static/styles.css", "text/css"},
 		{"/static/icons/icon.svg", "image/svg+xml"},
 	} {
@@ -171,6 +172,20 @@ func TestForcedThemeStylesFormControls(t *testing.T) {
 		"button, input, select, textarea { font: inherit; color: inherit; }",
 		`:root[data-theme="light"] { color-scheme: light; }`,
 		`:root[data-theme="dark"] {` + "\n  color-scheme: dark;",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+}
+
+// Hidden row buttons must not hold their width, or the owner and question
+// are cut short on every row with a mouse.
+func TestRowActionsOverlayOnHoverDevices(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		"  .row-actions { position: absolute;",
+		".row-top .id { font-size: .8rem; color: var(--muted); white-space: nowrap; }",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("styles.css is missing %q", want)
