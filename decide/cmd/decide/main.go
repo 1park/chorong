@@ -151,6 +151,7 @@ func usage(w io.Writer) {
   decide status set --agent <name> [--state working|idle|paused|blocked] <text>
   decide status set --resource <name> free|busy [<note>]
   decide status list [--json]
+  decide status derive [--agent <name>] [--write <dir>] [--json]
   decide status clear --agent <name>
   decide status clear --resource <name>
   decide panel set <id> --title T --kind K (--data JSON | --file F) [--stale-after D] [--source S]
@@ -741,13 +742,15 @@ func cmdTargets(args []string, stdout, stderr io.Writer) int {
 
 func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return fail(stderr, fmt.Errorf("decide status requires set, list, or clear"), 2)
+		return fail(stderr, fmt.Errorf("decide status requires set, list, derive, or clear"), 2)
 	}
 	switch args[0] {
 	case "set":
 		return cmdStatusSet(args[1:], stdout, stderr)
 	case "list":
 		return cmdStatusList(args[1:], stdout, stderr)
+	case "derive":
+		return cmdStatusDerive(args[1:], stdout, stderr)
 	case "clear":
 		return cmdStatusClear(args[1:], stdout, stderr)
 	default:
@@ -897,19 +900,7 @@ func openStatus() (*decide.Status, error) {
 }
 
 func statusAge(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	switch {
-	case d < time.Minute:
-		return "now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d/time.Minute))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh", int(d/time.Hour))
-	default:
-		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
-	}
+	return decide.FormatStatusAge(d)
 }
 
 // runInbox runs the inbox TUI. Tests replace it.

@@ -33,9 +33,58 @@ const (
 	statusFile = "status.json"
 	statusLock = "status.lock"
 
+	// SourceBus marks an agent row derived from the messaging backend.
+	SourceBus = "bus"
+
 	// StatusStaleAfter is how long a row can sit before a view dims it.
 	StatusStaleAfter = 5 * time.Minute
 )
+
+// FormatStatusAge formats a duration concisely ("now", "5m", "2h", "3d").
+func FormatStatusAge(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	default:
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	}
+}
+
+// DerivedItem summarizes one open decide item on an agent's status row:
+// either its oldest blocker waiting on a human, or its newest answered
+// (not yet done) next step.
+type DerivedItem struct {
+	ID       string    `json:"id"`
+	Question string    `json:"question"`
+	At       time.Time `json:"at"`
+	Age      string    `json:"age,omitempty"`
+}
+
+// FormatDerivedItem formats ref for human display: "<id> (<age>) <question>"
+// when includeAge is true, or "<id> <question>" otherwise. A nil ref is empty.
+func FormatDerivedItem(ref *DerivedItem, includeAge bool) string {
+	if ref == nil {
+		return ""
+	}
+	var parts []string
+	if ref.ID != "" {
+		parts = append(parts, ref.ID)
+	}
+	if includeAge && ref.Age != "" {
+		parts = append(parts, "("+ref.Age+")")
+	}
+	if ref.Question != "" {
+		parts = append(parts, ref.Question)
+	}
+	return strings.Join(parts, " ")
+}
 
 // StatusStale reports whether updated is older than StatusStaleAfter at now.
 func StatusStale(updated, now time.Time) bool {
@@ -45,12 +94,41 @@ func StatusStale(updated, now time.Time) bool {
 	return now.Sub(updated) > StatusStaleAfter
 }
 
-// AgentStatus is one agent's published row.
+// AgentStatus is one agent's published or derived status row.
 type AgentStatus struct {
+	Name      string       `json:"name"`
+	State     string       `json:"state"`
+	Text      string       `json:"text"`
+	UpdatedAt time.Time    `json:"updatedAt"`
+	Source    string       `json:"source,omitempty"`
+	OpenCount int          `json:"openCount"`
+	Blocker   *DerivedItem `json:"blocker,omitempty"`
+	Next      *DerivedItem `json:"next,omitempty"`
+}
+
+type storedAgentStatus struct {
 	Name      string    `json:"name"`
 	State     string    `json:"state"`
 	Text      string    `json:"text"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+func (a storedAgentStatus) toAgentStatus() AgentStatus {
+	return AgentStatus{
+		Name:      a.Name,
+		State:     a.State,
+		Text:      a.Text,
+		UpdatedAt: a.UpdatedAt,
+	}
+}
+
+func toStoredAgentStatus(a AgentStatus) storedAgentStatus {
+	return storedAgentStatus{
+		Name:      a.Name,
+		State:     a.State,
+		Text:      a.Text,
+		UpdatedAt: a.UpdatedAt,
+	}
 }
 
 // ResourceStatus is one shared resource flag.
@@ -66,8 +144,8 @@ type ResourceStatus struct {
 }
 
 type statusFileData struct {
-	Agents    []AgentStatus    `json:"agents"`
-	Resources []ResourceStatus `json:"resources"`
+	Agents    []storedAgentStatus `json:"agents"`
+	Resources []ResourceStatus    `json:"resources"`
 }
 
 // Status is the agent and resource board in one decide state directory.
@@ -133,11 +211,11 @@ func (s *Status) SetAgent(name, state, text string) (AgentStatus, error) {
 			UpdatedAt: s.clock().UTC(),
 		}
 		if idx >= 0 {
-			data.Agents[idx] = saved
+			data.Agents[idx] = toStoredAgentStatus(saved)
 			return nil
 		}
-		data.Agents = append(data.Agents, saved)
-		sortAgents(data.Agents)
+		data.Agents = append(data.Agents, toStoredAgentStatus(saved))
+		sortStoredAgents(data.Agents)
 		return nil
 	})
 	if err != nil {
@@ -223,7 +301,10 @@ func (s *Status) ClearResource(name string) error {
 func (s *Status) Agents() ([]AgentStatus, error) {
 	var out []AgentStatus
 	err := s.locked(false, func(data *statusFileData) error {
-		out = append([]AgentStatus(nil), data.Agents...)
+		out = make([]AgentStatus, len(data.Agents))
+		for i, a := range data.Agents {
+			out[i] = a.toAgentStatus()
+		}
 		return nil
 	})
 	if err != nil {
@@ -260,13 +341,19 @@ func validAgentState(state string) bool {
 	}
 }
 
-func agentIndex(agents []AgentStatus, name string) int {
+func agentIndex(agents []storedAgentStatus, name string) int {
 	for i := range agents {
 		if agents[i].Name == name {
 			return i
 		}
 	}
 	return -1
+}
+
+func sortStoredAgents(agents []storedAgentStatus) {
+	sort.Slice(agents, func(i, j int) bool {
+		return agents[i].Name < agents[j].Name
+	})
 }
 
 func sortAgents(agents []AgentStatus) {
@@ -378,7 +465,7 @@ func loadStatus(path string) (*statusFileData, error) {
 		return nil, fmt.Errorf("decode decide status: %w", err)
 	}
 	if data.Agents == nil {
-		data.Agents = []AgentStatus{}
+		data.Agents = []storedAgentStatus{}
 	}
 	if data.Resources == nil {
 		data.Resources = []ResourceStatus{}
@@ -388,7 +475,7 @@ func loadStatus(path string) (*statusFileData, error) {
 
 func saveStatus(dir string, data *statusFileData) error {
 	if data.Agents == nil {
-		data.Agents = []AgentStatus{}
+		data.Agents = []storedAgentStatus{}
 	}
 	if data.Resources == nil {
 		data.Resources = []ResourceStatus{}

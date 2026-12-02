@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1794,6 +1795,9 @@ func (m *Model) store() Backend {
 		LateDeliveryAfter: m.LateDeliveryAfter,
 		RunSend:           m.runSend,
 		BusRun:            m.busRun,
+		Agentbus:          m.busOn,
+		BusListTimeout:    m.busTimeout,
+		ContactAliases:    m.aliases,
 		Checkouts:         m.Checkouts,
 		Machine:           m.Machine,
 	}
@@ -2163,11 +2167,43 @@ func (m *Model) statusScreen(width int) []screenLine {
 }
 
 func (m *Model) agentTable(width int, now time.Time, selected bool) []screenLine {
-	headers := []string{"agent", "state", "updated", "text"}
+	hasItemDetail := false
+	for _, row := range m.agents {
+		if row.Blocker != nil || row.Next != nil {
+			hasItemDetail = true
+			break
+		}
+	}
+	headers := []string{"agent", "state", "updated", "open", "text"}
+	if hasItemDetail {
+		headers = []string{"agent", "state", "updated", "open", "blocker", "next", "text"}
+	}
 	rows := make([][]string, len(m.agents))
 	loc := m.zone()
+	const maxItemCellWidth = 28
 	for i, row := range m.agents {
-		rows[i] = []string{row.Name, row.State, stamp(row.UpdatedAt, now, loc), row.Text}
+		openStr := strconv.Itoa(row.OpenCount)
+		if !hasItemDetail {
+			rows[i] = []string{row.Name, row.State, stamp(row.UpdatedAt, now, loc), openStr, row.Text}
+			continue
+		}
+		blocker := decide.FormatDerivedItem(row.Blocker, true)
+		next := decide.FormatDerivedItem(row.Next, false)
+		if width > 0 {
+			if lipgloss.Width(blocker) > maxItemCellWidth {
+				blocker = truncateVisible(blocker, maxItemCellWidth)
+			}
+			if lipgloss.Width(next) > maxItemCellWidth {
+				next = truncateVisible(next, maxItemCellWidth)
+			}
+		}
+		if blocker == "" {
+			blocker = "-"
+		}
+		if next == "" {
+			next = "-"
+		}
+		rows[i] = []string{row.Name, row.State, stamp(row.UpdatedAt, now, loc), openStr, blocker, next, row.Text}
 	}
 	return styledStatusRows(headers, rows, width, func(i int) lipgloss.Style {
 		style := statusStyle(m.agents[i].UpdatedAt, now)

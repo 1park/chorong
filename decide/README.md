@@ -234,6 +234,7 @@ that hub for one invocation.
 | `decide status set --agent`      | Set one agent's state and text.                                                  |
 | `decide status set --resource`   | Mark a shared resource `free` or `busy`.                                         |
 | `decide status list`             | Print agent rows and resource flags.                                             |
+| `decide status derive`           | Derive per-agent status from the messaging backend and open items (`--agent`, `--write <dir>`, `--json`). |
 | `decide status clear --agent`    | Remove one agent row.                                                            |
 | `decide status clear --resource` | Remove one resource flag.                                                        |
 | `decide targets`                 | Print compose recipients, one name per line.                                     |
@@ -373,7 +374,14 @@ own. A local pane target sends without asking.
 `decide status` uses `status.json`. `set --agent` writes one row. A new
 row with no `--state` is `working`, and a later set keeps the state.
 `list` prints name, state, age, and text. A row older than five minutes
-is dim. `set --resource <name> free|busy` writes a shared flag. `clear`
+is dim. `derive [--agent A] [--write <dir>] [--json]` derives one row
+per agent from the messaging backend (state, description text, and
+last-seen time when `recipients.agentbus` is enabled, or `decide status
+set` rows otherwise) and the agent's open ledger items (open count,
+oldest item waiting on a human with its age as blocker, and newest
+answered-not-done item as next step). `--write <dir>` atomically writes
+one Markdown status file per agent into `<dir>`. The Status page's
+`agents` panel displays the same derived rows. `set --resource <name> free|busy` writes a shared flag. `clear`
 removes one row or one flag. `checkouts` maps a resource name to a
 checkout path and shows that path's agentbus lease (`free`, ~held by
 <name> until 14:20~, `paused by user`, `needs adopt`, plus ~, <n>

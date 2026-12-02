@@ -191,6 +191,10 @@ type LocalBackend struct {
 	LateDeliveryAfter time.Duration
 	RunSend           func([]string) error
 	BusRun            BusRunner
+	Agentbus          bool
+	BusListTimeout    time.Duration
+	ContactAliases    map[string]string
+	Targets           []decide.ConfigTarget
 	Herdr             decide.HerdrCall
 	Checkouts         []decide.ConfigCheckout
 	Machine           string
@@ -519,8 +523,9 @@ func (b *LocalBackend) Unsnooze(id string) (decide.Item, error) {
 	return b.with(func(led *decide.Ledger) (decide.Item, error) { return led.Unsnooze(id) })
 }
 
-// Status implements Backend. Resources show the agentbus lease of
-// their configured checkouts.
+// Status implements Backend. Agents derive from the messaging backend (when
+// enabled), stored status rows, and open ledger items. Resources show the
+// agentbus lease of their configured checkouts.
 func (b *LocalBackend) Status() (StatusBoard, error) {
 	board, err := decide.OpenStatus(b.Dir)
 	if err != nil {
@@ -534,7 +539,37 @@ func (b *LocalBackend) Status() (StatusBoard, error) {
 	if err != nil {
 		return StatusBoard{}, fmt.Errorf("read decide status: %w", err)
 	}
-	resources = decide.ResourceView(context.Background(), resources, b.Checkouts, b.busRunner(), b.now())
+	now := b.now()
+	var bus []decide.BusAgent
+	if b.Agentbus {
+		timeout := b.BusListTimeout
+		if timeout <= 0 {
+			timeout = decide.DefaultBusListTimeout
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		if list, berr := decide.ListBusAgents(ctx, b.busRunner(), now); berr == nil {
+			bus = list
+		}
+		cancel()
+	}
+	if len(agents) > 0 || len(bus) > 0 {
+		var items []decide.Item
+		if led, lerr := b.ledger(); lerr == nil {
+			if list, lerr := led.List(); lerr == nil {
+				items = list
+			}
+		}
+		res := decide.NewNameResolver(decide.Config{
+			ContactAliases: b.ContactAliases,
+			Targets:        b.Targets,
+		}, decide.BusRecipientsFromAgents(bus))
+		agents = decide.DeriveAgentStatus(agents, items, decide.DeriveAgentOptions{
+			Bus:      bus,
+			Resolver: &res,
+			Now:      now,
+		})
+	}
+	resources = decide.ResourceView(context.Background(), resources, b.Checkouts, b.busRunner(), now)
 	return StatusBoard{Agents: agents, Resources: resources}, nil
 }
 

@@ -111,7 +111,7 @@ b: wait
 
 ## Status
 
-`decide status set` posts the agent state, and posts a shared resource as free or busy.
+`decide status set` posts the agent state, and posts a shared resource as free or busy. `decide status derive [--agent A] [--write <dir>] [--json]` derives per-agent state, doing text, last-seen time, open item count, oldest waiting blocker (with age), and newest answered-not-done next step from the messaging backend and open items.
 
 `decide panel set <id> --title T --kind K (--data JSON | --file F) [--stale-after D] [--source S]`, `decide panel rm <id>`, and `decide panel ls [--json]` manage dashboard panels on the hub.
 

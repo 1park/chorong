@@ -68,26 +68,27 @@ type Watcher struct {
 	wakeOnce sync.Once
 	wake     chan struct{}
 
-	mu           sync.Mutex
-	started      bool
-	lastSeq      int64
-	changesStamp fileStamp
-	ledgerStamp  fileStamp
-	snoozed      map[string]time.Time
-	lastStatus   tui.StatusBoard
-	hasStatus    bool
-	statusAt     time.Time
-	statusStamp  fileStamp
-	lastDraftSeq int64
-	hasDrafts    bool
-	draftsStamp  fileStamp
-	orgSpecStamp fileStamp
-	hasOrgSpec   bool
-	panelMon     *decide.PanelMonitor
-	eventsStamp  fileStamp
-	lastAsks     []decide.AskRecord
-	lastAsksOn   bool
-	hasAsks      bool
+	mu                sync.Mutex
+	started           bool
+	lastSeq           int64
+	changesStamp      fileStamp
+	ledgerStamp       fileStamp
+	snoozed           map[string]time.Time
+	lastStatus        tui.StatusBoard
+	hasStatus         bool
+	statusAt          time.Time
+	statusStamp       fileStamp
+	statusLedgerStamp fileStamp
+	lastDraftSeq      int64
+	hasDrafts         bool
+	draftsStamp       fileStamp
+	orgSpecStamp      fileStamp
+	hasOrgSpec        bool
+	panelMon          *decide.PanelMonitor
+	eventsStamp       fileStamp
+	lastAsks          []decide.AskRecord
+	lastAsksOn        bool
+	hasAsks           bool
 
 	// Counters for tests verifying that no-change polls skip file loads.
 	ledgerPolls int
@@ -162,6 +163,7 @@ func (w *Watcher) Start(since int64) (WatchEvent, error) {
 	}
 	w.statusAt = time.Now()
 	w.statusStamp = statusStamp
+	w.statusLedgerStamp = ledgerStamp
 
 	draftsStamp := w.statState("drafts.json")
 	if dseq, drafts, err := w.listDrafts(); err == nil {
@@ -496,10 +498,14 @@ func (w *Watcher) statState(name string) fileStamp {
 
 func (w *Watcher) pollStatus() *tui.StatusBoard {
 	stamp := w.statState("status.json")
-	if sameFileStamp(stamp, w.statusStamp) && (len(w.Backend.Checkouts) == 0 || time.Since(w.statusAt) < time.Second) {
+	ledgerStamp := w.statState("ledger.json")
+	liveStatus := len(w.Backend.Checkouts) > 0 || w.Backend.Agentbus
+	ledgerChanged := !sameFileStamp(ledgerStamp, w.statusLedgerStamp) && (len(w.lastStatus.Agents) > 0 || w.Backend.Agentbus)
+	if sameFileStamp(stamp, w.statusStamp) && !ledgerChanged && (!liveStatus || time.Since(w.statusAt) < time.Second) {
 		return nil
 	}
 	w.statusStamp = stamp
+	w.statusLedgerStamp = ledgerStamp
 	w.statusAt = time.Now()
 	w.statusPolls++
 	board, err := w.Backend.Status()

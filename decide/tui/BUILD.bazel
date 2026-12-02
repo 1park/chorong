@@ -135,6 +135,7 @@ go_test(
         "stamp_test.go",
         "startup_test.go",
         "stats_test.go",
+        "status_derive_test.go",
         "thread_test.go",
         "title_test.go",
         "toolbar_test.go",

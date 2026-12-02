@@ -128,7 +128,9 @@ func filterStatus(agents []decide.AgentStatus, resources []decide.ResourceStatus
 	}
 	var keptAgents []decide.AgentStatus
 	for _, row := range agents {
-		if matchesAny(re, row.Name, row.State, row.Text) {
+		if matchesAny(re, row.Name, row.State, row.Text,
+			decide.FormatDerivedItem(row.Blocker, true),
+			decide.FormatDerivedItem(row.Next, false)) {
 			keptAgents = append(keptAgents, row)
 		}
 	}

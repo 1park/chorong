@@ -44,7 +44,12 @@ export function createStatusView({ root }) {
   function renderPanelBody(p) {
     switch (p.kind) {
     case 'agents-table':
-      return [table(['Agent', 'State', 'Updated', 'Text'], p.rows, (r) => [r.name, r.state, r.age, r.text], (r) => ({ 'data-agent': r.name }))];
+      return [table(
+        ['Agent', 'State', 'Updated', 'Open', 'Blocker', 'Next', 'Text'],
+        p.rows,
+        (r) => [r.name, r.state, r.age, String(r.openCount ?? 0), r.blocker || '-', r.next || '-', r.text],
+        (r) => ({ 'data-agent': r.name }),
+      )];
     case 'resources-table':
       return [table(['Resource', 'Lease', 'Updated'], p.rows, (r) => [r.name, r.lease, r.age])];
     case 'Text':

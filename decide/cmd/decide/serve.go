@@ -80,6 +80,10 @@ func ledgerBackend() (*tui.LocalBackend, decide.Config, error) {
 		Dir:               dir,
 		SendTemplate:      cfg.SendTemplate,
 		LateDeliveryAfter: cfg.LateDeliveryAfter(),
+		Agentbus:          cfg.Recipients.Agentbus,
+		BusListTimeout:    cfg.BusListTimeout(),
+		ContactAliases:    cfg.ContactAliases,
+		Targets:           cfg.Targets,
 		Checkouts:         cfg.Checkouts,
 		Machine:           decide.LocalMachine(cfg),
 	}, cfg, nil

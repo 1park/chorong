@@ -77,8 +77,9 @@ dim the panel and show its age (e.g. `stale · updated 3h ago`).
 The Status page sections are built-in panels rendered through the same
 dashboard pipeline:
 
-- `agents`: agent status table (`agent`, `state`, `updated`, `text`),
-  preserving row highlighting and `c` to compose.
+- `agents`: derived agent status table (`agent`, `state`, `updated`, `open`, `blocker`, `next`, `text`),
+  combining the messaging backend (or `decide status set` rows when unconfigured)
+  with each agent's open items, while preserving row highlighting and `c` to compose.
 - `resources`: resource leases and checkouts (`resource`, `free/busy`,
   `updated`, `note`).
 - `bus-health`: `agentbus health --json` status (`daemon`, `transport`,

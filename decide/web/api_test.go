@@ -261,9 +261,19 @@ func TestStatus(t *testing.T) {
 	if _, err := board.SetAgent("builder", "working", "compiling"); err != nil {
 		t.Fatal(err)
 	}
+	a.create(&decide.Item{Owner: "builder", Question: "Ship build?", Kind: decide.KindRelay, FreeText: true})
 	m := a.wantOK(a.do("GET", "/api/v1/status", ""), 200)
-	if agents, _ := m["agents"].([]any); len(agents) != 1 {
-		t.Errorf("status = %v", m)
+	agents, _ := m["agents"].([]any)
+	if len(agents) != 1 {
+		t.Fatalf("status = %v", m)
+	}
+	row, _ := agents[0].(map[string]any)
+	if row["openCount"] != float64(1) {
+		t.Fatalf("openCount = %v, want 1 (%v)", row["openCount"], row)
+	}
+	blocker, _ := row["blocker"].(map[string]any)
+	if blocker == nil || blocker["question"] != "Ship build?" {
+		t.Fatalf("blocker = %v, want Ship build?", blocker)
 	}
 }
 

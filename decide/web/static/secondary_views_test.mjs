@@ -111,9 +111,20 @@ test('status staleness: more than five minutes dims', () => {
 });
 
 test('agent and resource rows', () => {
-  const rows = agentRows({ agents: [{ name: 'a', state: 'working', text: 't', updatedAt: ago(10) },
-    { name: 'b', state: 'idle', text: '', updatedAt: ago(900) }] }, now);
-  assert.deepEqual(rows.map((r) => [r.name, r.stale]), [['a', false], ['b', true]]);
+  const rows = agentRows({
+    agents: [
+      {
+        name: 'a', state: 'alive', text: 't', updatedAt: ago(10), openCount: 2,
+        blocker: { id: 'D-001', question: 'Ship?', at: ago(7200), age: '2h' },
+        next: { id: 'D-002', question: 'Deploy?', at: ago(300), age: '5m' },
+      },
+      { name: 'b', state: 'idle', text: '', updatedAt: ago(900), openCount: 0 },
+    ],
+  }, now);
+  assert.deepEqual(rows.map((r) => [r.name, r.stale, r.openCount, r.blocker, r.next]), [
+    ['a', false, 2, 'D-001 (2h) Ship?', 'D-002 Deploy?'],
+    ['b', true, 0, '', ''],
+  ]);
   assert.deepEqual(agentRows(null, now), []);
   const res = resourceRows({ resources: [{ name: 'repo', availability: 'busy', note: 'held by ada until 14:30, 2 queued', updatedAt: ago(1) }] }, now);
   assert.equal(res[0].lease, 'held by ada until 14:30, 2 queued');

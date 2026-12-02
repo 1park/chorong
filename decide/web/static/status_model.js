@@ -17,9 +17,28 @@ export function formatUpdatedAgo(t, now = Date.now()) {
   return age === 'now' ? 'updated now' : `updated ${age} ago`;
 }
 
+export function formatDerivedItem(ref, now = Date.now(), includeAge = false) {
+  if (!ref) return '';
+  const parts = [];
+  if (ref.id) parts.push(ref.id);
+  if (includeAge) {
+    const age = ref.age || ageLabel(ref.at, now);
+    if (age) parts.push(`(${age})`);
+  }
+  if (ref.question) parts.push(ref.question);
+  return parts.join(' ');
+}
+
 export function agentRows(board, now = Date.now()) {
   return (board?.agents ?? []).map((a) => ({
-    name: a.name, state: a.state, text: a.text ?? '', age: ageLabel(a.updatedAt, now), stale: isStale(a.updatedAt, now),
+    name: a.name,
+    state: a.state,
+    text: a.text ?? '',
+    age: ageLabel(a.updatedAt, now),
+    stale: isStale(a.updatedAt, now),
+    openCount: Number(a.openCount ?? 0),
+    blocker: formatDerivedItem(a.blocker, now, true),
+    next: formatDerivedItem(a.next, now, false),
   }));
 }
 
