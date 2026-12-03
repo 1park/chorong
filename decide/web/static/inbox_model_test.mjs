@@ -216,3 +216,12 @@ test('inboxView combines folder, grouping, filters and counts', () => {
   const a = inboxView(items, { folder: 'answered', classes: [], query: 'D-002', agent: '' }, now);
   assert.deepEqual(ids(a.rows), ['D-002']);
 });
+
+test('classLabel: the class name as a word, the same list the chips use', async () => {
+  const { classLabel, CLASS_CHIPS } = await import('./inbox_model.js');
+  const want = { approval: 'Approval', decision: 'Decision', fact: 'Fact', task: 'Task', request: 'Request', inbound: 'Inbound', note: 'Note', record: 'Record' };
+  for (const [c, label] of Object.entries(want)) assert.equal(classLabel(item('x', { class: c })), label, c);
+  assert.equal(classLabel(item('x')), 'Decision', 'no class is a decision');
+  assert.deepEqual(CLASS_CHIPS.map(([, cls, label]) => [cls, label]),
+    [['approval', 'Approval'], ['decision', 'Decision'], ['fact', 'Fact'], ['task', 'Task'], ['request', 'Request'], ['inbound', 'Inbound'], ['note', 'Note']]);
+});
