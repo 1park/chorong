@@ -192,3 +192,36 @@ func TestRowActionsOverlayOnHoverDevices(t *testing.T) {
 		}
 	}
 }
+
+// A floating compose button sits on top of the reply box's right end on
+// desktop, so compose lives in the top bar instead.
+func TestComposeIsInTheTopBar(t *testing.T) {
+	body := do(tokenHandler(t), req{method: "GET", path: "/"}).Body.String()
+	head := body[strings.Index(body, `<header class="topbar">`):strings.Index(body, "</header>")]
+	if !strings.Contains(head, `<a class="icon-btn" href="#/compose" aria-label="Compose">+</a>`) {
+		t.Errorf("top bar has no compose link:\n%s", head)
+	}
+	if strings.Contains(body, `class="fab"`) {
+		t.Error("index.html still has the floating compose button")
+	}
+}
+
+// The pane's bottom padding below a sticky reply box lets messages scroll
+// through underneath it, so the box looks cut off: the reply box sits on the
+// pane's bottom edge as a full-width footer and carries the pane's padding on
+// every side itself, rounded like the pane in Air. Its focused field gets a
+// soft ring, not the heavy default outline.
+func TestReplyBoxSitsOnThePaneBottom(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		"  .detail:has(.reply) { padding-bottom: 0; }",
+		".reply { position: sticky; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px)); margin: 0 -1rem; padding: .5rem 1rem;",
+		"  .reply { bottom: 0; padding-bottom: 1rem; }",
+		`  [data-skin="air"] .reply { border-radius: 0 0 calc(var(--pane-radius, 22px) - 1px) calc(var(--pane-radius, 22px) - 1px); }`,
+		".reply-text:focus-visible { outline: none; border-color: color-mix(in srgb, var(--text) 35%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+}
