@@ -65,6 +65,85 @@ written"), while the author's own question, reply, or note text around it
 is still checked. In `--json`, verbatim text is in `messages[].verbatim`
 (and the item's `verbatim`), not in `text`.
 
+### Rich bodies (A2UI)
+
+`ask` and `reply` take `--ui-file <path>`: an optional rich body in the
+[A2UI](https://a2ui.org/specification/v1.0-a2ui/) v1.0 component format,
+which decide web renders in place of the text. The question or reply text
+is still required and shape checked; it is the fallback every other client
+(TUI, push, `--json` readers) shows, and the web shows it too when it
+cannot render the body.
+
+```json
+{"components": [
+  {"id": "root", "component": "Column", "children": ["title", "card", "steps"]},
+  {"id": "title", "component": "Text", "text": "Disk alert on node-7", "variant": "h2"},
+  {"id": "card", "component": "Card", "child": "row"},
+  {"id": "row", "component": "Row", "children": ["k", "v"], "justify": "spaceBetween"},
+  {"id": "k", "component": "Text", "text": "Usage", "variant": "caption"},
+  {"id": "v", "component": "Text", "text": "91%"},
+  {"id": "steps", "component": "List", "children": ["s1", "s2"]},
+  {"id": "s1", "component": "Text", "text": "Rotate logs"},
+  {"id": "s2", "component": "Text", "text": "Re-run compaction"}
+]}
+```
+
+```sh
+decide ask --ui-file disk.json "Clean up node-7?"
+```
+
+The body is a flat list; children are referenced by id, and one component
+has id `root`. Only this subset of the basic catalog is accepted:
+
+| Component | Properties decide reads |
+| --------- | ----------------------- |
+| `Text`    | `text` (required), `variant` `body`, `caption`, or `h1`/`h2`/`h3` (decide extension, see below) |
+| `Column`, `Row` | `children` (a list of ids), `justify`, `align` |
+| `List`    | `children`, `direction` `vertical` or `horizontal` |
+| `Card`    | `child` (one id) |
+| `Divider` | `axis` `horizontal` or `vertical` |
+| `Image`   | `url` (absolute http or https), `description` |
+| `Table`   | decide extension: `columns` (1 to 12 strings), `rows` (up to 100 rows, each one string, number, boolean or null per column) |
+| `Chart`   | decide extension: `series` (1 to 500 `{"t": time, "v": finite number}` points), `unit`, `limit`, `projection` `{"to", "at"}` (`at` in RFC 3339) |
+
+The `h1`, `h2` and `h3` Text variants are a decide extension: the A2UI
+basic catalog has no heading variant, and another A2UI renderer shows an
+unknown variant as `body`, so a heading still reads as plain text there.
+decide web renders them as small headings below the page's own.
+
+`Table` and `Chart` are decide extensions too: the dashboard panel kinds of
+the same names ([panels](panels.md)) as components, checked by the same
+rules plus the bounds above. decide web draws a `Table` as a table that
+scrolls sideways when wide, and a `Chart` as the panel sparkline with a
+summary line (latest, min, max, limit, projection). Another A2UI renderer
+shows them as unknown components, and the TUI, push and `--json` readers
+show only the text, so the text must carry what they hold: name the rows
+that matter (`#44152 green, #44125 red`) or the headline numbers (`47%
+now, limit 80%, crossing it around Dec 9`), not just "see the table".
+
+```json
+{"components": [
+  {"id": "root", "component": "Column", "children": ["prs", "disk"]},
+  {"id": "prs", "component": "Table", "columns": ["PR", "CI", "Age (d)"],
+   "rows": [["#44152", "green", 2], ["#44125", "red", 5]]},
+  {"id": "disk", "component": "Chart", "unit": "%", "limit": 80,
+   "series": [{"t": "2026-12-01T00:00:00Z", "v": 41}, {"t": "2026-12-02T00:00:00Z", "v": 47}]}
+]}
+```
+
+Values are literals: data bindings (an object in place of a value) and child templates
+are refused, since an item has no data model. Every component must be
+reachable from `root` exactly once. A body is at most 32 KiB, 200
+components and 8 levels deep. Anything else (an unknown component such as
+`Button`, a bad enum, a `javascript:` URL) exits 2 with what was expected
+and what was found, and nothing is stored. Answer options stay decide's
+own (`--option`), not A2UI buttons.
+
+The web never loads a body's image: an `Image` shows as a link with its
+description, so a body cannot make the page fetch a third-party URL. Text
+is plain text with http(s) URLs as links; it is never parsed as HTML or
+Markdown. In `--json` the body is in the item's `ui` and `messages[].ui`.
+
 ## Item classes
 
 `decide ask` takes `--class <name|prefix>`. A single shared counter

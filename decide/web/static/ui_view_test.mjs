@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+class FakeEl {
+  constructor(tag) { this.tagName = tag.toUpperCase(); this.attrs = {}; this.children = []; this.textContent = ''; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  append(...nodes) { for (const n of nodes) if (n !== '' && n != null) this.children.push(n); }
+  set innerHTML(_) { throw new Error('innerHTML must not be used'); }
+  walk(fn) { fn(this); for (const c of this.children) (c.walk ? c.walk(fn) : fn(c)); }
+}
+
+async function render(ui) {
+  const prev = globalThis.document;
+  globalThis.document = {
+    createElement: (t) => new FakeEl(t),
+    createTextNode: (t) => ({ tagName: '#TEXT', textContent: String(t) }),
+  };
+  try {
+    const { renderUI } = await import('./ui_view.js');
+    return renderUI(ui);
+  } finally { globalThis.document = prev; }
+}
+const all = (root) => { const out = []; root.walk((n) => out.push(n)); return out; };
+
+test('renderUI maps the subset onto plain elements', async () => {
+  const root = await render({ components: [
+    { id: 'root', component: 'Column', children: ['t', 'c', 'd', 'l', 'i'] },
+    { id: 't', component: 'Text', text: 'Disk <b>alert</b> https://example.com/x', variant: 'caption' },
+    { id: 'c', component: 'Card', child: 'r' },
+    { id: 'r', component: 'Row', children: ['a'], justify: 'spaceBetween' },
+    { id: 'a', component: 'Text', text: 'A' },
+    { id: 'd', component: 'Divider' },
+    { id: 'l', component: 'List', children: ['x'] }, { id: 'x', component: 'Text', text: 'item' },
+    { id: 'i', component: 'Image', url: 'https://example.com/disk.png', description: 'disk graph' },
+  ] });
+  assert.equal(root.attrs.class, 'ui-body');
+  const nodes = all(root);
+  const byClass = (c) => nodes.filter((n) => (n.attrs?.class ?? '').split(' ').includes(c));
+  assert.equal(byClass('ui-col').length, 1);
+  assert.equal(byClass('ui-card').length, 1);
+  assert.equal(byClass('ui-row')[0].attrs['data-justify'], 'spaceBetween');
+  assert.equal(byClass('ui-divider')[0].tagName, 'HR');
+  assert.equal(byClass('ui-list')[0].tagName, 'UL');
+  assert.equal(byClass('ui-list')[0].children[0].tagName, 'LI');
+  const caption = byClass('ui-text').find((n) => n.attrs['data-variant'] === 'caption');
+  assert.ok(byClass('ui-text').every((n) => !(n.attrs.class ?? '').includes('ui-body')), 'a Text never takes the body container class');
+  assert.equal(caption.children[0].tagName, '#TEXT', 'text stays text');
+  assert.equal(caption.children[0].textContent, 'Disk <b>alert</b> ');
+  const link = caption.children.find((n) => n.tagName === 'A');
+  assert.deepEqual([link.attrs.href, link.attrs.target, link.attrs.rel], ['https://example.com/x', '_blank', 'noopener noreferrer']);
+  assert.equal(nodes.some((n) => n.tagName === 'IMG'), false, 'images are links: the page never fetches third-party URLs');
+  const img = byClass('ui-image')[0];
+  assert.deepEqual([img.tagName, img.attrs.href, img.attrs.rel], ['A', 'https://example.com/disk.png', 'noopener noreferrer']);
+  assert.match(img.textContent, /disk graph/);
+});
+
+test('renderUI returns null for a body it cannot render', async () => {
+  assert.equal(await render({ components: [{ id: 'root', component: 'Button' }] }), null);
+  assert.equal(await render(undefined), null);
+});
+
+test('heading variants render as h3 to h5 so a body never outranks the page headings', async () => {
+  const root = await render({ components: [
+    { id: 'root', component: 'Column', children: ['a', 'b', 'c'] },
+    { id: 'a', component: 'Text', text: 'One', variant: 'h1' },
+    { id: 'b', component: 'Text', text: 'Two', variant: 'h2' },
+    { id: 'c', component: 'Text', text: 'Three', variant: 'h3' },
+  ] });
+  const col = root.children[0];
+  assert.deepEqual(col.children.map((n) => [n.tagName, n.attrs['data-variant'], n.attrs.class]),
+    [['H3', 'h1', 'ui-text'], ['H4', 'h2', 'ui-text'], ['H5', 'h3', 'ui-text']]);
+});
+
+test('renderUI draws a Table as a real table and a Chart as the panel sparkline with a summary', async () => {
+  const prev = globalThis.document;
+  globalThis.document = {
+    createElement: (t) => new FakeEl(t),
+    createElementNS: (_ns, t) => new FakeEl(t),
+    createTextNode: (t) => ({ tagName: '#TEXT', textContent: String(t) }),
+  };
+  try {
+    const { renderUI } = await import('./ui_view.js');
+    const root = renderUI({ components: [
+      { id: 'root', component: 'Column', children: ['t', 'c'] },
+      { id: 't', component: 'Table', columns: ['PR', 'CI'], rows: [['<b>#1</b>', 'green'], ['#2', 'red']] },
+      { id: 'c', component: 'Chart', series: [{ t: '2026-12-01T00:00:00Z', v: 41 }, { t: '2026-12-02T00:00:00Z', v: 47 }], unit: '%', limit: 80 },
+    ] });
+    const nodes = all(root);
+    const wrap = nodes.find((n) => (n.attrs?.class ?? '').split(' ').includes('ui-table'));
+    assert.ok(wrap, 'the table sits in a scrolling wrapper');
+    const table = nodes.find((n) => n.tagName === 'TABLE');
+    assert.deepEqual(all(table).filter((n) => n.tagName === 'TH' && n.attrs.scope === 'col').map((n) => n.textContent), ['PR', 'CI']);
+    assert.equal(all(table).filter((n) => n.tagName === 'TR').length, 3, 'a header row and two data rows');
+    assert.ok(all(table).some((n) => n.textContent === '<b>#1</b>'), 'cells stay text');
+    assert.ok(nodes.some((n) => n.tagName === 'SVG' || n.tagName === 'svg'.toUpperCase()), 'the chart is an SVG');
+    assert.ok(nodes.some((n) => /latest 47%/.test(n.textContent ?? '') && /limit 80%/.test(n.textContent)), 'with a summary line');
+  } finally { globalThis.document = prev; }
+});
