@@ -395,12 +395,18 @@ func TestAirHeaderPillsSkipMenuItems(t *testing.T) {
 }
 
 // My messages are flat tinted pills with the time outside, agent bubbles
-// have no depth, and neither carries a shadow or gradient.
+// have no depth, and neither carries a shadow or gradient. Every bubble,
+// feed posts too, takes one 22px radius token, with a quarter-size tail by
+// the sender (top left for theirs, top right for mine) and a squircle where
+// the browser has one.
 func TestAirBubblesAreFlat(t *testing.T) {
 	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
 	for _, want := range []string{
-		`border-radius: 4px 16px 16px 16px; background: var(--surface); box-shadow: none;`,
-		`align-self: flex-end; max-width: 70%; border: 0; border-radius: 14px; color: var(--text); background: var(--mine-tint); box-shadow: none;`,
+		`border-radius: var(--bubble-tail) var(--bubble-r) var(--bubble-r) var(--bubble-r); background: var(--surface); box-shadow: none;`,
+		`:root { --bubble-r: 1.375rem; --bubble-tail: calc(var(--bubble-r) / 4); }`,
+		`.post-bubble { border: 1px solid var(--border); border-radius: var(--bubble-tail) var(--bubble-r) var(--bubble-r) var(--bubble-r);`,
+		`@supports (corner-shape: squircle) { [data-skin="air"] :is(.msg, .post-bubble) { corner-shape: squircle; } }`,
+		`align-self: flex-end; max-width: 70%; border: 0; border-radius: var(--bubble-r) var(--bubble-tail) var(--bubble-r) var(--bubble-r); color: var(--text); background: var(--mine-tint); box-shadow: none;`,
 		`[data-skin="air"] .msg.mine:not(.pending-answer) .msg-head { position: absolute; top: 100%; right: .25rem;`,
 		`[data-skin="air"] .msg.mine:not(.pending-answer) .msg-head .who { display: none; }`,
 		`:root[data-skin="air"] { --mine-tint: color-mix(in srgb, var(--text) 7%, transparent); --mine-solid: color-mix(in srgb, var(--text) 88%, var(--bg)); }`,
