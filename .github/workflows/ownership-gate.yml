@@ -9,6 +9,8 @@ on:
   pull_request_target:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    branches: [main]
   workflow_run:
     workflows: ["Ownership Gate Review Trigger"]
     types: [completed]
@@ -20,7 +22,7 @@ on:
         type: string
 
 concurrency:
-  group: ownership-gate-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.event.inputs.pr_number || github.run_id }}
+  group: ownership-gate-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.event.merge_group.head_sha || github.event.inputs.pr_number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -46,9 +48,14 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
           WORKFLOW_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
           WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          MERGE_GROUP_SHA: ${{ github.event.merge_group.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ -n "$PR_NUMBER" ]; then
+          if [ -n "$MERGE_GROUP_SHA" ]; then
+            GOPACKAGESDRIVER= go run ./tools/ownershipgate \
+              -merge-group-sha "$MERGE_GROUP_SHA" \
+              -target-url "$RUN_URL"
+          elif [ -n "$PR_NUMBER" ]; then
             GOPACKAGESDRIVER= go run ./tools/ownershipgate \
               -pr "$PR_NUMBER" \
               -target-url "$RUN_URL"

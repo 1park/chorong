@@ -437,13 +437,23 @@ func TestRunEndToEndByPRAndByHeadSHA(t *testing.T) {
 		t.Fatalf("run(byPR) error = %v", err)
 	}
 
-	if len(posted) != 2 {
-		t.Fatalf("posted %d statuses, want 2", len(posted))
+	// 3. Merge queue check pass-through (merge_group path).
+	byMG := baseCfg
+	byMG.mergeGroupSHA = "fork-head-sha"
+	if err := run(context.Background(), byMG); err != nil {
+		t.Fatalf("run(byMG) error = %v", err)
+	}
+
+	if len(posted) != 3 {
+		t.Fatalf("posted %d statuses, want 3", len(posted))
 	}
 	for i, s := range posted {
 		if s.State != "success" || s.Context != "Ownership Gate" {
 			t.Errorf("posted[%d] = %+v, want success / Ownership Gate", i, s)
 		}
+	}
+	if !strings.Contains(posted[2].Description, "merge queue") {
+		t.Errorf("merge group status description = %q, want mention of merge queue", posted[2].Description)
 	}
 }
 

@@ -38,6 +38,7 @@ type config struct {
 	baseBranch     string
 	prNumber       int
 	headSHA        string
+	mergeGroupSHA  string
 	statusContext  string
 	targetURL      string
 	token          string
@@ -99,6 +100,7 @@ func main() {
 	flag.StringVar(&cfg.baseBranch, "base", "main", "Target base branch to gate")
 	flag.IntVar(&cfg.prNumber, "pr", 0, "Pull request number")
 	flag.StringVar(&cfg.headSHA, "head-sha", "", "Commit SHA to resolve an open PR when -pr is not set")
+	flag.StringVar(&cfg.mergeGroupSHA, "merge-group-sha", "", "Merge group head SHA to mark passing (PRs are gated before enqueuing)")
 	flag.StringVar(&cfg.statusContext, "context", defaultStatusContext, "Commit status context name")
 	flag.StringVar(&cfg.targetURL, "target-url", "", "URL attached to the commit status")
 	flag.StringVar(&cfg.token, "token", os.Getenv("GITHUB_TOKEN"), "GitHub API bearer token")
@@ -125,8 +127,27 @@ func run(ctx context.Context, cfg config) error {
 	if cfg.token == "" {
 		return errors.New("missing GitHub token (-token or GITHUB_TOKEN)")
 	}
-	if cfg.prNumber == 0 && cfg.headSHA == "" {
-		return errors.New("must specify either -pr or -head-sha")
+	if cfg.prNumber == 0 && cfg.headSHA == "" && cfg.mergeGroupSHA == "" {
+		return errors.New("must specify -pr, -head-sha, or -merge-group-sha")
+	}
+
+	client, err := newGHClient(cfg.apiURL, cfg.token, cfg.transport)
+	if err != nil {
+		return err
+	}
+
+	if cfg.mergeGroupSHA != "" {
+		req := commitStatusRequest{
+			State:       "success",
+			Context:     cfg.statusContext,
+			Description: "Verified before entering merge queue",
+			TargetURL:   cfg.targetURL,
+		}
+		slog.Info("posting merge queue ownership gate status", "sha", cfg.mergeGroupSHA)
+		if err := client.createCommitStatus(ctx, cfg.repo, cfg.mergeGroupSHA, req); err != nil {
+			return fmt.Errorf("post merge group status for %s: %w", cfg.mergeGroupSHA, err)
+		}
+		return nil
 	}
 
 	raw, err := os.ReadFile(cfg.codeownersPath)
@@ -136,11 +157,6 @@ func run(ctx context.Context, cfg config) error {
 	rules := parseCodeowners(string(raw))
 	if len(rules) == 0 {
 		return fmt.Errorf("CODEOWNERS %s contains no rules", cfg.codeownersPath)
-	}
-
-	client, err := newGHClient(cfg.apiURL, cfg.token, cfg.transport)
-	if err != nil {
-		return err
 	}
 
 	var pr pullRequest
