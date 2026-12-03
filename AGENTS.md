@@ -47,7 +47,7 @@ These instructions apply to every coding agent working in `chorong-sh/chorong`.
 ## Automation & Workflow
 
 - **ALWAYS run `make check`** before requesting a commit.
-  - This runs Bazel tests, `nogo` static analysis, formatters, `shellcheck`, and `gitleaks`.
+  - This runs Bazel tests, `nogo` static analysis, formatters, `shellcheck`, `rumdl`, and `gitleaks`.
   - If `make check` or `make format` changes files, include them in the commit.
 - **Use `make` targets:** `make test`, `make lint`, `make fix`, `make format`, `make install`.
 - **Keep standard Go working:** End users never need Bazel. Keep `go.mod` tidy and ensure `GOPACKAGESDRIVER= go test ./...` and `make install` work cleanly.

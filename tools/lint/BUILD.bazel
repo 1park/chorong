@@ -115,6 +115,38 @@ sh_test(
     target_compatible_with = _GITLEAKS_COMPATIBLE,
 )
 
+alias(
+    name = "rumdl_bin",
+    actual = select({
+        ":linux_aarch64": "@rumdl_linux_aarch64//:rumdl",
+        ":linux_x86_64": "@rumdl_linux_x86_64//:rumdl",
+        ":osx_aarch64": "@rumdl_osx_aarch64//:rumdl",
+        ":osx_x86_64": "@rumdl_osx_x86_64//:rumdl",
+    }),
+    target_compatible_with = _GITLEAKS_COMPATIBLE,
+)
+
+sh_test(
+    name = "rumdl_test",
+    size = "small",
+    srcs = ["rumdl_test.sh"],
+    args = [
+        "$(rootpath :rumdl_bin)",
+        "$(rootpath //:.rumdl.toml)",
+        "$(rootpath //:go.mod)",
+    ],
+    data = [
+        ":rumdl_bin",
+        "//:.rumdl.toml",
+        "//:go.mod",
+    ],
+    tags = [
+        "external",
+        "local",
+    ],
+    target_compatible_with = _GITLEAKS_COMPATIBLE,
+)
+
 sh_test(
     name = "docsync_test",
     size = "small",

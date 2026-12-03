@@ -1,0 +1,32 @@
+# rumdl configuration for Markdown correctness linting in chorong-sh/chorong.
+# Validated automatically by //tools/lint:rumdl_test (`make check`).
+#
+# Focuses on structural/correctness rules (zero noisy prose style rules) so
+# broken fences, reversed/empty links, orphaned tables, unclosed comments,
+# and conflict markers fail CI cleanly.
+
+[global]
+flavor = "gfm"
+exclude = [
+    ".git",
+    ".tmp",
+    "bazel-*",
+    "CHANGELOG.md",
+]
+enable = [
+    "MD011", # Reversed link syntax
+    "MD037", # Spaces inside emphasis markers
+    "MD039", # Spaces inside link text
+    "MD042", # No empty links
+    "MD046", # Unclosed / inconsistent code blocks
+    "MD048", # Consistent code fence style
+    "MD062", # Whitespace in link destination
+    "MD066", # Footnote validation
+    "MD070", # Nested/broken code fence collision (e.g. ``` Text)
+    "MD075", # Orphaned table rows
+    "MD083", # Mojibake / encoding issues
+    "MD086", # Unclosed HTML comments
+    "MD091", # Markdown inside HTML block
+    "MD092", # Unresolved merge conflict markers
+    "MD094", # Invalid UTF-8
+]

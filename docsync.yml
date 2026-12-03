@@ -14,7 +14,7 @@ rules:
         section: "## Automation & Workflow"
         why: "make check / make format / make install workflow"
 
-  - match: ["tools/format/**", "tools/lint/**", ".githooks/**", ".gitleaks.toml", ".shellcheckrc"]
+  - match: ["tools/format/**", "tools/lint/**", ".githooks/**", ".gitleaks.toml", ".rumdl.toml", ".shellcheckrc"]
     docs:
       - path: SECURITY.md
         section: "## Security Practices"

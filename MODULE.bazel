@@ -93,6 +93,39 @@ http_archive(
     urls = ["https://github.com/gitleaks/gitleaks/releases/download/v{v}/gitleaks_{v}_darwin_x64.tar.gz".format(v = _GITLEAKS_VERSION)],
 )
 
+# Pinned rumdl binaries for Markdown linting.
+_RUMDL_VERSION = "0.3.10"
+
+_RUMDL_BUILD_FILE = 'exports_files(["rumdl"])\n'
+
+http_archive(
+    name = "rumdl_linux_aarch64",
+    build_file_content = _RUMDL_BUILD_FILE,
+    sha256 = "94c1cd32b52a44a52346a21661bb869dd2386f226b37c50c4ec7f19dfe1d182c",
+    urls = ["https://github.com/rvben/rumdl/releases/download/v{v}/rumdl-v{v}-aarch64-unknown-linux-musl.tar.gz".format(v = _RUMDL_VERSION)],
+)
+
+http_archive(
+    name = "rumdl_linux_x86_64",
+    build_file_content = _RUMDL_BUILD_FILE,
+    sha256 = "ecd0a42518ccf38943d5f80db6e866954b5bd64780d4651eda1a9c731ae6fdc8",
+    urls = ["https://github.com/rvben/rumdl/releases/download/v{v}/rumdl-v{v}-x86_64-unknown-linux-musl.tar.gz".format(v = _RUMDL_VERSION)],
+)
+
+http_archive(
+    name = "rumdl_osx_aarch64",
+    build_file_content = _RUMDL_BUILD_FILE,
+    sha256 = "cc4980510625d9e676aa54608f0fdb3f50a157b7791cf4cef64994b11646bbe5",
+    urls = ["https://github.com/rvben/rumdl/releases/download/v{v}/rumdl-v{v}-aarch64-apple-darwin.tar.gz".format(v = _RUMDL_VERSION)],
+)
+
+http_archive(
+    name = "rumdl_osx_x86_64",
+    build_file_content = _RUMDL_BUILD_FILE,
+    sha256 = "c454cfb398a05afd7485b6651040fbc92c1583b2a8c8f4f42b073aef7c4bc8f1",
+    urls = ["https://github.com/rvben/rumdl/releases/download/v{v}/rumdl-v{v}-x86_64-apple-darwin.tar.gz".format(v = _RUMDL_VERSION)],
+)
+
 # Pkl for configuration (gh-nudge & orgctl)
 bazel_dep(name = "rules_pkl", version = "0.18.0")
 

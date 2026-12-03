@@ -32,6 +32,7 @@ exports_files(
         ".gitleaks.toml",
         ".goreleaser.yaml",
         ".release-please-manifest.json",
+        ".rumdl.toml",
         ".shellcheckrc",
         "release-please-config.json",
     ],
