@@ -1,0 +1,5 @@
+# Default owner for the entire repository.
+* @jaeyeom
+
+# decide web package (UI, tests, and HTTP handlers).
+/decide/web/ @jaeyeom @kimjhyun0627

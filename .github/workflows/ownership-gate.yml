@@ -1,0 +1,65 @@
+name: Ownership Gate
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["Ownership Gate Review Trigger"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to re-evaluate"
+        required: true
+        type: string
+
+concurrency:
+  group: ownership-gate-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.event.inputs.pr_number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Evaluate CODEOWNERS gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: main
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26.10"
+          cache: false
+
+      - name: Evaluate ownership gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+          WORKFLOW_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$PR_NUMBER" ]; then
+            GOPACKAGESDRIVER= go run ./tools/ownershipgate \
+              -pr "$PR_NUMBER" \
+              -target-url "$RUN_URL"
+          elif [ -n "$WORKFLOW_PR_NUMBER" ]; then
+            GOPACKAGESDRIVER= go run ./tools/ownershipgate \
+              -pr "$WORKFLOW_PR_NUMBER" \
+              -target-url "$RUN_URL"
+          elif [ -n "$WORKFLOW_HEAD_SHA" ]; then
+            GOPACKAGESDRIVER= go run ./tools/ownershipgate \
+              -head-sha "$WORKFLOW_HEAD_SHA" \
+              -target-url "$RUN_URL"
+          else
+            echo "No pull request number or commit SHA in event $EVENT_NAME; skipping."
+          fi

@@ -1,0 +1,15 @@
+name: Ownership Gate Review Trigger
+
+permissions: {}
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+jobs:
+  trigger:
+    name: Notify ownership gate of review update
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger workflow_run
+        run: "true"

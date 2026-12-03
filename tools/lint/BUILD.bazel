@@ -146,6 +146,8 @@ go_test(
         "//:.release-please-manifest.json",
         "//:CHANGELOG.md",
         "//.github:workflows/bazel-test.yml",
+        "//.github:workflows/ownership-gate.yml",
+        "//.github:workflows/ownership-gate-review.yml",
         "//.github:workflows/release.yml",
         "//.github:workflows/strip-pr-html-comments.yml",
         "//:go.mod",
