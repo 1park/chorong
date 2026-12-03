@@ -210,7 +210,7 @@ test('answered-and-reported threads sit in an FYI group, open unless I closed it
 
 test('nextAfter follows the list as shown, also after the row left it', async () => {
   const prevDoc = globalThis.document;
-  globalThis.document = { createElement: (tag) => new FakeEl(tag), activeElement: null };
+  globalThis.document = { createElement: (tag) => new FakeEl(tag), createElementNS: (_, tag) => new FakeEl(tag), activeElement: null };
   try {
     const { createInboxView } = await import('./inbox_view.js');
     const view = createInboxView({ root: new FakeEl('div'), toast: () => {} });

@@ -35,6 +35,7 @@ async function openThread() {
   let ok = true;
   globalThis.document = {
     createElement: (tag) => new FakeEl(tag),
+    createElementNS: (_, tag) => new FakeEl(tag),
     createTextNode: (t) => ({ textContent: String(t), children: [], className: '', tagName: '#TEXT' }),
     addEventListener: () => {}, activeElement: null, visibilityState: 'visible',
   };
