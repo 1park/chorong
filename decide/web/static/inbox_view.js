@@ -222,8 +222,11 @@ export function createInboxView({ root, toast, hint = () => '' }) {
       sections.push(el('ul', {}, ...view.rows.map((it) => rowFor({ item: it, approvals: [], approvalWaiting: false }, folder, drafts))));
     }
     if (!sections.length) {
-      const active = filter.classes.size || filter.query.trim() || filter.agent;
-      sections.push(el('p', { class: 'empty', text: active ? 'No matches.' : 'Nothing here.' }));
+      const narrowed = filter.classes.size || filter.query.trim();
+      const folderName = FOLDERS.find(([id]) => id === folder)?.[1] ?? folder;
+      const text = narrowed ? 'No matches.'
+        : filter.agent ? `Nothing from ${filter.agent} in ${folderName}.` : 'Nothing here.';
+      sections.push(el('p', { class: 'empty', text }));
     }
     body.replaceChildren(...sections);
     if (focusKey) root.querySelector(`[data-k="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
@@ -296,6 +299,7 @@ export function createInboxView({ root, toast, hint = () => '' }) {
     render(s, r) { state = s; route = r; render(); },
     // setAgent narrows the list to one contact, for navigation from Contacts.
     setAgent(name) { filter.agent = name ?? ''; render(); },
+    agent() { return filter.agent; },
     focusSearch() { search.focus(); search.select?.(); },
     isSearchTarget(target) { return target === search; },
     clearSearch() { search.value = ''; filter.query = ''; search.blur(); render(); },
