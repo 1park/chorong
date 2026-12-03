@@ -584,3 +584,35 @@ func TestSplitTierListResizes(t *testing.T) {
 		}
 	}
 }
+
+// On the rail a channel with only quiet threads (read notes, FYI) shows its
+// count as a gray number in the badge's spot, and only when it has no badge.
+func TestRailShowsTheQuietCountWhenThereIsNoBadge(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`  .app:not([data-rail-open]) .nav :is(.badge-count, .channel-count, .channel-fyi) { position: absolute; top: 1px; right: 0; margin: 0; padding: 0 .3rem; font-size: .62rem; line-height: 1.4; }`,
+		`  .app:not([data-rail-open]) .channel-count ~ .channel-fyi { display: none; }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+}
+
+// A channel row's ⋮ sits over the right end of the row, where its counts
+// are. Where the ⋮ is always shown (touch) the row keeps room for it, so
+// the counts sit before it; where it appears on hover or focus, the counts
+// hide while it shows. On the rail the gray count matches the badge's box
+// exactly: an inset ring and the same weight, so only the fill differs.
+func TestChannelCountsNeverSitUnderTheMoreButton(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`@media (hover: none) { .channel-row .channel { padding-right: 2.5rem; } }`,
+		`@media (hover: hover) { .channel-row:is(:hover, :has(:focus-visible, :popover-open)) .channel :is(.channel-count, .channel-fyi) { visibility: hidden; } }`,
+		`  .app:not([data-rail-open]) .channel-fyi { border-radius: 999px; font-weight: 700; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+}
