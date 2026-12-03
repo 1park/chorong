@@ -6,7 +6,8 @@ import * as api from './api.js';
 import { el, btn, keyHint } from './dom.js';
 import { renderText } from './text_view.js';
 import { badgeOf, classLabel, effectiveClass, hasUnread, readCovers, deadlineLabel, lastStamp, isHandedOff, ownerDisplay } from './inbox_model.js';
-import { renderUI } from './ui_view.js';
+import { renderUI, attachmentGallery } from './ui_view.js';
+import { lightboxItems, openLightbox } from './lightbox.js';
 import { inputSummary } from './ui_model.js';
 import {
   openAtIndex, newDividerLabel, deliveryMark, approvalCardFor, approvalStep, canSendAndArchive, hasOtherWorker,
@@ -32,6 +33,17 @@ async function copy(text, toast, what) {
 // advance(id) is called after the open thread was answered, archived or
 // snoozed, so the app can open the list's next row.
 export function createThreadView({ root, toast, hint = () => '', advance = () => {} }) {
+  // A plain click on an attached image opens it in-page; modified clicks
+  // keep the link's new tab.
+  root.addEventListener?.('click', (e) => {
+    const a = e.target?.closest?.('a.ui-attachment');
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const items = lightboxItems(root.querySelectorAll('a.ui-attachment'));
+    const at = items.findIndex((x) => x.src === a.getAttribute('href'));
+    if (at < 0) return;
+    e.preventDefault();
+    openLightbox(items, at, a);
+  });
   let cur = null; // the open thread
   let state = null;
 
@@ -321,11 +333,13 @@ export function createThreadView({ root, toast, hint = () => '', advance = () =>
     const ans = answerLine(m);
     if (ans) li.append(el('p', { class: 'answer-line' }, el('kbd', { class: 'key mono', text: ans.key }), ...(ans.label ? [' ', ans.label] : [])));
     for (const line of m.values ? inputSummary(it.ui, m.values) : []) li.append(el('p', { class: 'muted ui-answer-value', text: line }));
-    const rich = m.ui ? renderUI(m.ui, idx === 0 ? askInputs(it) : { disabled: true }) : null;
+    const rich = m.ui ? renderUI(m.ui, { ...(idx === 0 ? askInputs(it) : { disabled: true }), attachments: m.attachments }) : null;
     if (rich && idx === 0 && isOpenQuestion(it)) cur.uiValues = rich.uiValues;
     const text = ans ? ans.rest : m.text;
     if (rich) li.append(rich);
     else if (text) li.append(renderText(text));
+    const gallery = attachmentGallery(m.attachments, rich ? m.ui : null);
+    if (gallery) li.append(gallery);
     if (m.verbatim) li.append(verbatimCard(m.verbatim));
     return li;
   }
