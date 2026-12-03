@@ -1476,6 +1476,82 @@ func joinNames(items []string) string {
 	return strings.Join(items, ",")
 }
 
+func TestLoadConfigMergeScopeAndMethod(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	schema, err := filepath.Abs(circleConfigPkl(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("pkl defaults and repo overrides", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.pkl", fmt.Sprintf(`amends %q
+
+github {
+  owner = "chorong-sh"
+  repos { "chorong" }
+}
+
+settings {
+  merge_scope = "approved-by-me"
+  merge_method = "squash"
+}
+
+repo_settings {
+  ["chorong-sh/chorong"] {
+    merge_scope = "authored-or-approved"
+    merge_method = "rebase"
+  }
+  ["chorong-sh/reset"] {
+    merge_scope = ""
+    merge_method = ""
+  }
+  ["chorong-sh/inherit"] {}
+}
+`, schema))
+
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		if cfg.Settings.MergeScope != MergeScopeApprovedByMe || cfg.Settings.MergeMethod != MergeMethodSquash {
+			t.Fatalf("global = (%q, %q)", cfg.Settings.MergeScope, cfg.Settings.MergeMethod)
+		}
+		got, from := cfg.EffectiveSettings("chorong-sh", "chorong")
+		if from != "chorong-sh/chorong" || got.MergeScope != MergeScopeAuthoredOrApproved || got.MergeMethod != MergeMethodRebase {
+			t.Fatalf("override = %q (%q, %q)", from, got.MergeScope, got.MergeMethod)
+		}
+		got, _ = cfg.EffectiveSettings("chorong-sh", "reset")
+		if got.MergeScope != MergeScopeAuthored || got.MergeMethod != MergeMethodDefault {
+			t.Fatalf("reset = (%q, %q)", got.MergeScope, got.MergeMethod)
+		}
+		got, _ = cfg.EffectiveSettings("chorong-sh", "inherit")
+		if got.MergeScope != MergeScopeApprovedByMe || got.MergeMethod != MergeMethodSquash {
+			t.Fatalf("inherit = (%q, %q)", got.MergeScope, got.MergeMethod)
+		}
+	})
+
+	t.Run("invalid merge_scope fails", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.yaml", "github:\n  repos:\n    - repo1\nsettings:\n  merge_scope: invalid\n")
+		if _, err := LoadConfig(path); err == nil {
+			t.Fatal("LoadConfig() error = nil, want invalid merge_scope")
+		}
+	})
+
+	t.Run("invalid merge_method fails", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.yaml", "github:\n  repos:\n    - repo1\nsettings:\n  merge_method: fast-forward\n")
+		if _, err := LoadConfig(path); err == nil {
+			t.Fatal("LoadConfig() error = nil, want invalid merge_method")
+		}
+	})
+
+	t.Run("invalid repo_settings merge_method fails", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.yaml", "github:\n  repos:\n    - repo1\nrepo_settings:\n  acme/repo1:\n    merge_method: nope\n")
+		if _, err := LoadConfig(path); err == nil {
+			t.Fatal("LoadConfig() error = nil, want invalid repo merge_method")
+		}
+	})
+}
+
 func TestLoadPklRerequestConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	schema, err := filepath.Abs(circleConfigPkl(t))

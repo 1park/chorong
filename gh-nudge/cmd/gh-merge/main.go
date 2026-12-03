@@ -102,6 +102,8 @@ var (
 	allowNoRequiredChecks bool
 	whenGreen             bool
 	watchTimeout          = defaultWatchTimeout
+	mergeScopeFlag        string
+	mergeMethodFlag       string
 )
 
 const (
@@ -122,6 +124,8 @@ func registerFlags() {
 	flag.DurationVar(&watchTimeout, "timeout", defaultWatchTimeout, timeoutHelp())
 	flag.BoolVar(&whenGreen, "when-green", false, whenGreenHelp())
 	flag.BoolVar(&allowNoRequiredChecks, "allow-no-required-checks", false, "Queue even when required_checks is empty or the repository is not configured")
+	flag.StringVar(&mergeScopeFlag, "scope", "", "Override merge_scope for list and merge (authored, approved-by-me, or authored-or-approved)")
+	flag.StringVar(&mergeMethodFlag, "method", "", "Override merge_method for merge (merge, squash, or rebase)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: %s [options] [command]\n\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "Options:\n")
@@ -194,6 +198,18 @@ func listMergeablePRs(githubClient mergeClient, cfg *config.Config) error {
 
 type authoredPullRequests interface {
 	GetAuthoredPullRequests() ([]models.PullRequest, error)
+}
+
+type approvedPullRequests interface {
+	GetApprovedPullRequests() ([]models.PullRequest, error)
+}
+
+type approvedPullRequestsContext interface {
+	GetApprovedPullRequestsContext(ctx context.Context) ([]models.PullRequest, error)
+}
+
+type mergeMethodClient interface {
+	MergePullRequestWithMethod(prURL string, deleteBranch bool, method string) error
 }
 
 type mergeableReader interface {
@@ -362,7 +378,7 @@ const (
 
 // tryMergePR attempts to merge a single PR, checking block labels and CI status first.
 // It prints status and returns the outcome. A block label is not overridden by --force.
-func tryMergePR(githubClient mergeClient, pr *models.PullRequest, blockLabels []string) mergeResult {
+func tryMergePR(githubClient mergeClient, pr *models.PullRequest, blockLabels, requiredChecks []string, method string) mergeResult {
 	fmt.Printf("  %s\n", pr.Title)
 	fmt.Printf("         URL: %s\n", pr.URL)
 	fmt.Printf("         Branch: %s\n", pr.HeadRefName)
@@ -382,6 +398,17 @@ func tryMergePR(githubClient mergeClient, pr *models.PullRequest, blockLabels []
 		fmt.Printf("         Skipping: CI checks still in progress\n\n")
 		return mergeResultSkippedPending
 	}
+	if len(requiredChecks) > 0 && ciStatus != models.ChecksFail && ciStatus != models.ChecksPending {
+		reqCI := pr.ListCIStatus(requiredChecks)
+		if reqCI.Status == models.ChecksFail && !force {
+			fmt.Printf("         Skipping: required CI checks missing or failed — blocking merge (use --force to override)\n\n")
+			return mergeResultSkippedFail
+		}
+		if reqCI.Status == models.ChecksPending && !force {
+			fmt.Printf("         Skipping: required CI checks still in progress\n\n")
+			return mergeResultSkippedPending
+		}
+	}
 	if force && (ciStatus == models.ChecksFail || ciStatus == models.ChecksPending) {
 		fmt.Printf("         Warning: merging despite CI status %s (--force)\n", ciStatus)
 	}
@@ -391,16 +418,33 @@ func tryMergePR(githubClient mergeClient, pr *models.PullRequest, blockLabels []
 		if deleteBranch {
 			branchAction = "delete"
 		}
-		fmt.Printf("         Would merge PR and %s branch\n", branchAction)
+		if method != "" {
+			fmt.Printf("         Would merge PR (%s) and %s branch\n", method, branchAction)
+		} else {
+			fmt.Printf("         Would merge PR and %s branch\n", branchAction)
+		}
 		return mergeResultDryRun
 	}
 
-	if err := githubClient.MergePullRequest(pr.URL, deleteBranch); err != nil {
+	var err error
+	if method != "" {
+		if mc, ok := githubClient.(mergeMethodClient); ok {
+			err = mc.MergePullRequestWithMethod(pr.URL, deleteBranch, method)
+		} else {
+			err = githubClient.MergePullRequest(pr.URL, deleteBranch)
+		}
+	} else {
+		err = githubClient.MergePullRequest(pr.URL, deleteBranch)
+	}
+	if err != nil {
 		fmt.Printf("         Error merging: %v\n", err)
 		return mergeResultError
 	}
 
 	successMsg := "Successfully added to the merge queue"
+	if method != "" {
+		successMsg = fmt.Sprintf("Successfully merged (%s)", method)
+	}
 	if deleteBranch {
 		successMsg += " and deleted branch"
 	}
@@ -410,11 +454,8 @@ func tryMergePR(githubClient mergeClient, pr *models.PullRequest, blockLabels []
 
 // mergePRs merges all eligible PRs.
 func mergePRs(githubClient mergeClient, cfg *config.Config) error {
-	prs, err := githubClient.GetMergeablePullRequests()
+	prs, err := fetchMergeablePRsForScope(githubClient, cfg)
 	if err != nil {
-		return fmt.Errorf("failed to get PRs: %w", err)
-	}
-	if err := loadStatusChecks(githubClient, prs); err != nil {
 		return err
 	}
 	logMergeScan(cfg, prs, "Finding and merging PRs with no review requests",
@@ -431,7 +472,7 @@ func mergePRs(githubClient mergeClient, cfg *config.Config) error {
 
 	var merged, skippedFail, skippedPending, skippedLabel int
 	for i := range prs {
-		switch tryMergePR(githubClient, &prs[i], blockLabelsFor(cfg, &prs[i])) {
+		switch tryMergePR(githubClient, &prs[i], blockLabelsFor(cfg, &prs[i]), requiredChecksFor(cfg, &prs[i]), mergeMethodFor(cfg, &prs[i])) {
 		case mergeResultMerged:
 			merged++
 		case mergeResultSkippedFail:
@@ -456,6 +497,68 @@ func mergePRs(githubClient mergeClient, cfg *config.Config) error {
 	}
 
 	return nil
+}
+
+func fetchMergeablePRsForScope(githubClient mergeClient, cfg *config.Config) ([]models.PullRequest, error) {
+	scope := effectiveMergeScope(cfg)
+	if scope == config.MergeScopeAuthored {
+		prs, err := githubClient.GetMergeablePullRequests()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get PRs: %w", err)
+		}
+		if err := loadStatusChecks(githubClient, prs); err != nil {
+			return nil, err
+		}
+		return prs, nil
+	}
+
+	fetched, refresh, err := fetchPullRequestsForScope(context.Background(), githubClient, scope)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get PRs: %w", err)
+	}
+	candidates := make([]models.PullRequest, 0, len(fetched))
+	for i := range fetched {
+		pr := &fetched[i]
+		if pr.IsDraft || len(pr.ReviewRequests) > 0 {
+			continue
+		}
+		if pr.Mergeable == "MERGEABLE" || pr.Mergeable == "UNKNOWN" {
+			candidates = append(candidates, *pr)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	if batchReader, ok := githubClient.(candidateStatesReader); ok {
+		var resolved []models.PullRequest
+		err := checkCandidatesBatched(context.Background(), batchReader, candidates, false, time.Sleep, func(pr *models.PullRequest) {
+			if pr.Mergeable == "MERGEABLE" {
+				resolved = append(resolved, *pr)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		return resolved, nil
+	}
+	var ready []models.PullRequest
+	poll := mergeablePoll{first: time.Second, max: time.Second, budget: 2 * time.Second, sleep: time.Sleep}
+	for i := range candidates {
+		if candidates[i].Mergeable == "UNKNOWN" && refresh != nil {
+			state, err := resolveMergeable(candidates[i].Mergeable, candidates[i].URL, refresh, poll)
+			if err != nil {
+				return nil, err
+			}
+			candidates[i].Mergeable = state
+		}
+		if candidates[i].Mergeable == "MERGEABLE" {
+			ready = append(ready, candidates[i])
+		}
+	}
+	if err := loadStatusChecks(githubClient, ready); err != nil {
+		return nil, err
+	}
+	return ready, nil
 }
 
 // logMergeScan logs the label gate for list and merge.
@@ -508,6 +611,72 @@ func blockLabelsFor(cfg *config.Config, pr *models.PullRequest) []string {
 	}
 	settings, _ := cfg.EffectiveSettings(owner, repo)
 	return settings.BlockMergeLabels
+}
+
+// mergeMethodFor returns the merge method for the pull request's repository.
+// The CLI -method flag overrides config.
+func mergeMethodFor(cfg *config.Config, pr *models.PullRequest) string {
+	if method := strings.TrimSpace(mergeMethodFlag); method != "" {
+		return method
+	}
+	if cfg == nil {
+		return ""
+	}
+	owner, repo, ok := ownerRepoFromPullURL(pr.URL)
+	if !ok {
+		return cfg.Settings.MergeMethod
+	}
+	settings, _ := cfg.EffectiveSettings(owner, repo)
+	return settings.MergeMethod
+}
+
+// effectiveMergeScope returns the merge scope for list and merge.
+// The CLI -scope flag wins, then repo_settings for the current repository
+// when any repo entry sets merge_scope, then global settings, then authored.
+func effectiveMergeScope(cfg *config.Config) string {
+	if scope := strings.TrimSpace(mergeScopeFlag); scope != "" {
+		return scope
+	}
+	if cfg == nil {
+		return config.MergeScopeAuthored
+	}
+	if hasRepoMergeScopeOverride(cfg) {
+		if ownerRepo, err := githubOwnerRepo(); err == nil {
+			if owner, repo, ok := strings.Cut(ownerRepo, "/"); ok {
+				settings, _ := cfg.EffectiveSettings(owner, repo)
+				if settings.MergeScope != "" {
+					return settings.MergeScope
+				}
+			}
+		}
+	}
+	if cfg.Settings.MergeScope != "" {
+		return cfg.Settings.MergeScope
+	}
+	return config.MergeScopeAuthored
+}
+
+func hasRepoMergeScopeOverride(cfg *config.Config) bool {
+	for _, entry := range cfg.RepoSettings {
+		if entry.MergeScope != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func validateMergeCLIOptions() error {
+	switch scope := strings.TrimSpace(mergeScopeFlag); scope {
+	case "", config.MergeScopeAuthored, config.MergeScopeApprovedByMe, config.MergeScopeAuthoredOrApproved:
+	default:
+		return fmt.Errorf("invalid -scope %q (want authored, approved-by-me, or authored-or-approved)", scope)
+	}
+	switch method := strings.TrimSpace(mergeMethodFlag); method {
+	case "", config.MergeMethodMerge, config.MergeMethodSquash, config.MergeMethodRebase:
+	default:
+		return fmt.Errorf("invalid -method %q (want merge, squash, or rebase)", method)
+	}
+	return nil
 }
 
 // resolveMergeConfigPath picks the gh-merge config file.
@@ -573,6 +742,10 @@ func runMain() int {
 
 	// Setup logging
 	if _, err := setupLogging(); err != nil {
+		fmt.Fprintf(os.Stderr, "gh-merge: %v\n", err)
+		return 1
+	}
+	if err := validateMergeCLIOptions(); err != nil {
 		fmt.Fprintf(os.Stderr, "gh-merge: %v\n", err)
 		return 1
 	}

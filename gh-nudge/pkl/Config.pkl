@@ -102,6 +102,12 @@ class SettingsConfig {
   /// Ignored when CIRCLE_TOKEN is set in the environment.
   /// A missing file at the default path falls back to the circleci CLI's own login.
   circleci_token_file: String = "~/.config/secrets/circleci-token"
+  /// Which pull requests gh-merge list and merge consider:
+  /// authored (default), approved-by-me, or authored-or-approved.
+  merge_scope: String = "authored"
+  /// Merge method passed to gh pr merge: "", merge, squash, or rebase.
+  /// Empty lets gh pr merge use its default.
+  merge_method: String = ""
 }
 
 /// Settings gh-merge reads for one repository.
@@ -137,6 +143,13 @@ class RepoSettings {
   /// Path to a file containing the CircleCI API token (mode 0600 or stricter).
   /// Unset inherits settings.circleci_token_file. An empty string uses the default path.
   circleci_token_file: String?
+  /// Which pull requests gh-merge list and merge consider:
+  /// authored, approved-by-me, or authored-or-approved.
+  /// Unset inherits settings.merge_scope. An empty string means authored.
+  merge_scope: String?
+  /// Merge method passed to gh pr merge: "", merge, squash, or rebase.
+  /// Unset inherits settings.merge_method. An empty string clears the method.
+  merge_method: String?
 }
 
 /// One gh-approve rule. Every condition in a rule must hold (AND).

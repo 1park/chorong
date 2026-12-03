@@ -41,4 +41,13 @@ type RepoSettings struct {
 	// Path to a file containing the CircleCI API token (mode 0600 or stricter).
 	// Unset inherits settings.circleci_token_file. An empty string uses the default path.
 	CircleciTokenFile *string `pkl:"circleci_token_file"`
+
+	// Which pull requests gh-merge list and merge consider:
+	// authored, approved-by-me, or authored-or-approved.
+	// Unset inherits settings.merge_scope. An empty string means authored.
+	MergeScope *string `pkl:"merge_scope"`
+
+	// Merge method passed to gh pr merge: "", merge, squash, or rebase.
+	// Unset inherits settings.merge_method. An empty string clears the method.
+	MergeMethod *string `pkl:"merge_method"`
 }

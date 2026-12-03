@@ -146,6 +146,12 @@ type SettingsConfig struct {
 	// token. Leading ~ is expanded and symlinks are followed. Empty means
 	// DefaultCircleCITokenFile. Ignored when CIRCLE_TOKEN is set in the environment.
 	CircleCITokenFile string `yaml:"circleci_token_file"`
+	// MergeScope selects which pull requests gh-merge list and merge consider:
+	// authored (default), approved-by-me, or authored-or-approved.
+	MergeScope string `yaml:"merge_scope"`
+	// MergeMethod selects the merge strategy passed to gh pr merge:
+	// "", merge, squash, or rebase. Empty lets gh pr merge use its default.
+	MergeMethod string `yaml:"merge_method"`
 }
 
 // RepoSettings is the subset of settings gh-merge reads for one repository.
@@ -159,6 +165,8 @@ type RepoSettings struct {
 	FailureLogPattern *string   `yaml:"failure_log_pattern"`
 	CircleCILog       *string   `yaml:"circleci_log"`
 	CircleCITokenFile *string   `yaml:"circleci_token_file"`
+	MergeScope        *string   `yaml:"merge_scope"`
+	MergeMethod       *string   `yaml:"merge_method"`
 }
 
 // DefaultMaxRequeues is the requeue cap when config omits max_requeues.
@@ -179,6 +187,28 @@ const (
 	CircleCILogAPI = "api"
 	// CircleCILogCLI uses the circleci CLI and does not call the HTTP API.
 	CircleCILogCLI = "cli"
+)
+
+// Merge scopes for gh-merge list and merge.
+const (
+	// MergeScopeAuthored selects open pull requests authored by the authenticated user.
+	MergeScopeAuthored = "authored"
+	// MergeScopeApprovedByMe selects open pull requests whose latest review from the authenticated user is APPROVED.
+	MergeScopeApprovedByMe = "approved-by-me"
+	// MergeScopeAuthoredOrApproved selects open pull requests authored by or approved by the authenticated user.
+	MergeScopeAuthoredOrApproved = "authored-or-approved"
+)
+
+// Merge methods passed to gh pr merge.
+const (
+	// MergeMethodDefault omits any method flag and lets gh pr merge decide.
+	MergeMethodDefault = ""
+	// MergeMethodMerge passes --merge.
+	MergeMethodMerge = "merge"
+	// MergeMethodSquash passes --squash.
+	MergeMethodSquash = "squash"
+	// MergeMethodRebase passes --rebase.
+	MergeMethodRebase = "rebase"
 )
 
 // RequeueLimit returns the number of earlier requeues that are still allowed.
@@ -233,6 +263,15 @@ func (c *Config) EffectiveSettings(owner, repo string) (SettingsConfig, string) 
 		if settings.CircleCITokenFile == "" {
 			settings.CircleCITokenFile = DefaultCircleCITokenFile
 		}
+	}
+	if entry.MergeScope != nil {
+		settings.MergeScope = *entry.MergeScope
+		if settings.MergeScope == "" {
+			settings.MergeScope = MergeScopeAuthored
+		}
+	}
+	if entry.MergeMethod != nil {
+		settings.MergeMethod = *entry.MergeMethod
 	}
 	return settings, key
 }
@@ -402,6 +441,8 @@ func convertPklConfigInDir(pklCfg *pklconfig.Config, configDir string) *Config {
 			FailureLogPattern:          pklCfg.Settings.FailureLogPattern,
 			CircleCILog:                pklCfg.Settings.CircleciLog,
 			CircleCITokenFile:          pklCfg.Settings.CircleciTokenFile,
+			MergeScope:                 pklCfg.Settings.MergeScope,
+			MergeMethod:                pklCfg.Settings.MergeMethod,
 		},
 		RepoSettings:   convertRepoSettings(pklCfg.RepoSettings),
 		Approve:        convertApprove(pklCfg.Approve, configDir),
@@ -454,6 +495,8 @@ func convertRepoSettings(entries map[string]pklconfig.RepoSettings) map[string]R
 			FailureLogPattern: stringPtr(entry.FailureLogPattern),
 			CircleCILog:       stringPtr(entry.CircleciLog),
 			CircleCITokenFile: stringPtr(entry.CircleciTokenFile),
+			MergeScope:        stringPtr(entry.MergeScope),
+			MergeMethod:       stringPtr(entry.MergeMethod),
 		}
 	}
 	return out
@@ -590,6 +633,16 @@ func validateSettings(settings SettingsConfig) error {
 	default:
 		return fmt.Errorf("circleci_log %q is not auto, api, or cli", settings.CircleCILog)
 	}
+	switch settings.MergeScope {
+	case "", MergeScopeAuthored, MergeScopeApprovedByMe, MergeScopeAuthoredOrApproved:
+	default:
+		return fmt.Errorf("merge_scope %q is not authored, approved-by-me, or authored-or-approved", settings.MergeScope)
+	}
+	switch settings.MergeMethod {
+	case MergeMethodDefault, MergeMethodMerge, MergeMethodSquash, MergeMethodRebase:
+	default:
+		return fmt.Errorf("merge_method %q is not merge, squash, or rebase", settings.MergeMethod)
+	}
 	if settings.MaxRequeues != nil && *settings.MaxRequeues < 0 {
 		return fmt.Errorf("max_requeues must be >= 0")
 	}
@@ -616,6 +669,12 @@ func validateRepoEntry(key string, entry RepoSettings) error {
 	if entry.CircleCILog != nil {
 		probe.CircleCILog = *entry.CircleCILog
 	}
+	if entry.MergeScope != nil {
+		probe.MergeScope = *entry.MergeScope
+	}
+	if entry.MergeMethod != nil {
+		probe.MergeMethod = *entry.MergeMethod
+	}
 	if err := validateSettings(probe); err != nil {
 		return fmt.Errorf("repo_settings %s: %w", key, err)
 	}
@@ -631,6 +690,9 @@ func normalizeSettings(settings *SettingsConfig) {
 	}
 	if settings.CircleCITokenFile == "" {
 		settings.CircleCITokenFile = DefaultCircleCITokenFile
+	}
+	if settings.MergeScope == "" {
+		settings.MergeScope = MergeScopeAuthored
 	}
 }
 

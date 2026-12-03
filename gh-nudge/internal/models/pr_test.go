@@ -713,3 +713,66 @@ func TestLatestReviewSubmittedAt(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovedBy(t *testing.T) {
+	tests := []struct {
+		name  string
+		pr    PullRequest
+		login string
+		want  bool
+	}{
+		{
+			name:  "empty login never matches",
+			pr:    PullRequest{LatestReviews: []Review{{Author: ReviewAuthor{Login: "alice"}, State: "APPROVED"}}},
+			login: "",
+			want:  false,
+		},
+		{
+			name:  "approved by matching user",
+			pr:    PullRequest{LatestReviews: []Review{{Author: ReviewAuthor{Login: "alice"}, State: "APPROVED"}}},
+			login: "alice",
+			want:  true,
+		},
+		{
+			name:  "case-insensitive login match",
+			pr:    PullRequest{LatestReviews: []Review{{Author: ReviewAuthor{Login: "Alice"}, State: "APPROVED"}}},
+			login: "alice",
+			want:  true,
+		},
+		{
+			name:  "changes requested does not match",
+			pr:    PullRequest{LatestReviews: []Review{{Author: ReviewAuthor{Login: "alice"}, State: "CHANGES_REQUESTED"}}},
+			login: "alice",
+			want:  false,
+		},
+		{
+			name:  "commented does not match",
+			pr:    PullRequest{LatestReviews: []Review{{Author: ReviewAuthor{Login: "alice"}, State: "COMMENTED"}}},
+			login: "alice",
+			want:  false,
+		},
+		{
+			name:  "dismissed does not match",
+			pr:    PullRequest{LatestReviews: []Review{{Author: ReviewAuthor{Login: "alice"}, State: "DISMISSED"}}},
+			login: "alice",
+			want:  false,
+		},
+		{
+			name: "approved by another user does not match",
+			pr: PullRequest{LatestReviews: []Review{
+				{Author: ReviewAuthor{Login: "bob"}, State: "APPROVED"},
+				{Author: ReviewAuthor{Login: "alice"}, State: "COMMENTED"},
+			}},
+			login: "alice",
+			want:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.pr.ApprovedBy(tc.login); got != tc.want {
+				t.Errorf("ApprovedBy(%q) = %v, want %v", tc.login, got, tc.want)
+			}
+		})
+	}
+}

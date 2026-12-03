@@ -125,6 +125,42 @@ func (c *Client) GetAuthoredPullRequestsContext(ctx context.Context) ([]models.P
 	return c.fetchPullRequestsContext(ctx, mergeListFields, false)
 }
 
+// GetApprovedPullRequests fetches open pull requests in the current repository
+// whose latest review from the authenticated user is APPROVED, including drafts.
+func (c *Client) GetApprovedPullRequests() ([]models.PullRequest, error) {
+	return c.GetApprovedPullRequestsContext(context.Background())
+}
+
+// GetApprovedPullRequestsContext is GetApprovedPullRequests bounded by ctx.
+func (c *Client) GetApprovedPullRequestsContext(ctx context.Context) ([]models.PullRequest, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("get approved pull requests: %w", err)
+		}
+	}
+	viewer, err := c.ViewerLogin()
+	if err != nil {
+		return nil, fmt.Errorf("get viewer login: %w", err)
+	}
+	args := []string{
+		"pr", "list",
+		"--search", "reviewed-by:@me",
+		"--limit", fmt.Sprintf("%d", pullRequestListLimit),
+		"--json", approvedListFields,
+	}
+	prs, err := c.fetchPullRequestsWithArgsContext(ctx, args, false)
+	if err != nil {
+		return nil, err
+	}
+	approved := make([]models.PullRequest, 0, len(prs))
+	for _, pr := range prs {
+		if pr.ApprovedBy(viewer) {
+			approved = append(approved, pr)
+		}
+	}
+	return approved, nil
+}
+
 // GetPendingPullRequests fetches open pull requests authored by the current user, excluding drafts.
 // A non-zero gh exit is retried once, and so is an exit 0 with empty stdout.
 // The pull request list is parsed from stdout only.
@@ -139,6 +175,8 @@ func (c *Client) GetPendingPullRequests() ([]models.PullRequest, error) {
 const (
 	// mergeListFields are what gh-merge's list and merge filters and output read.
 	mergeListFields = "url,title,isDraft,labels,mergeable,headRefName,reviewRequests"
+	// approvedListFields adds latestReviews so gh-merge can verify the viewer's latest review is APPROVED.
+	approvedListFields = mergeListFields + ",latestReviews"
 	// nudgeListFields are what gh-nudge's filters and reviewer logic read.
 	nudgeListFields = "url,title,isDraft,labels,reviewRequests,latestReviews"
 )
@@ -151,6 +189,10 @@ func (c *Client) fetchPullRequestsContext(ctx context.Context, fields string, sk
 		"--limit", fmt.Sprintf("%d", pullRequestListLimit),
 		"--json", fields,
 	}
+	return c.fetchPullRequestsWithArgsContext(ctx, args, skipDrafts)
+}
+
+func (c *Client) fetchPullRequestsWithArgsContext(ctx context.Context, args []string, skipDrafts bool) ([]models.PullRequest, error) {
 	out, err := c.runGHJSONContext(ctx, args...)
 	if err != nil && (ctx == nil || ctx.Err() == nil) {
 		out, err = c.runGHJSONContext(ctx, args...)
@@ -350,7 +392,21 @@ func (c *Client) GetPullRequestDetails(pr models.PullRequest) (models.PullReques
 // MergePullRequest merges a specific pull request.
 // If deleteBranch is true, it will delete the source branch after merging.
 func (c *Client) MergePullRequest(prURL string, deleteBranch bool) error {
+	return c.MergePullRequestWithMethod(prURL, deleteBranch, "")
+}
+
+// MergePullRequestWithMethod merges a specific pull request using the given
+// method ("", "merge", "squash", or "rebase").
+func (c *Client) MergePullRequestWithMethod(prURL string, deleteBranch bool, method string) error {
 	args := []string{"pr", "merge", prURL}
+
+	switch method {
+	case "":
+	case "merge", "squash", "rebase":
+		args = append(args, "--"+method)
+	default:
+		return fmt.Errorf("unsupported merge method %q", method)
+	}
 
 	if deleteBranch {
 		args = append(args, "--delete-branch")

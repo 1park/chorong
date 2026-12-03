@@ -1,7 +1,10 @@
 // Package models contains data structures used throughout the application.
 package models
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Constants for CI check status classification.
 const (
@@ -326,6 +329,20 @@ func (pr *PullRequest) LatestReviewSubmittedAt(login string) time.Time {
 		}
 	}
 	return latest
+}
+
+// ApprovedBy reports whether login's latest submitted review is APPROVED.
+// Login matching is case-insensitive, matching GitHub usernames.
+func (pr *PullRequest) ApprovedBy(login string) bool {
+	if login == "" {
+		return false
+	}
+	for _, review := range pr.LatestReviews {
+		if strings.EqualFold(review.Author.Login, login) && review.State == "APPROVED" {
+			return true
+		}
+	}
+	return false
 }
 
 // ReviewRequest represents a user or team requested to review a PR.

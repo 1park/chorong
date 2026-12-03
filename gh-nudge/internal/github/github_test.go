@@ -871,6 +871,58 @@ func TestMergePullRequest(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("passes merge method flag when set", func(t *testing.T) {
+		for _, method := range []string{"merge", "squash", "rebase"} {
+			executor := &mockExecutor{captureArgs: true}
+			client := NewClientWithExecutor(executor)
+
+			err := client.MergePullRequestWithMethod("https://github.com/org/repo/pull/10", true, method)
+			if err != nil {
+				t.Fatalf("method %q: unexpected error: %v", method, err)
+			}
+			expectedArgs := []string{"pr", "merge", "https://github.com/org/repo/pull/10", "--" + method, "--delete-branch"}
+			if !sliceEqual(executor.lastArgs, expectedArgs) {
+				t.Errorf("method %q: expected args %v, got %v", method, expectedArgs, executor.lastArgs)
+			}
+		}
+	})
+
+	t.Run("rejects unsupported merge method", func(t *testing.T) {
+		executor := &mockExecutor{captureArgs: true}
+		client := NewClientWithExecutor(executor)
+
+		err := client.MergePullRequestWithMethod("https://github.com/org/repo/pull/10", false, "fast-forward")
+		if err == nil {
+			t.Fatal("expected error for unsupported merge method")
+		}
+		if executor.wasCalled {
+			t.Fatal("executor should not be called for unsupported merge method")
+		}
+	})
+}
+
+func TestGetApprovedPullRequests(t *testing.T) {
+	exec := &routeExec{route: map[string]string{
+		"viewer": `{"data":{"viewer":{"login":"jaeyeom"}}}`,
+		"reviewed-by:@me": `[
+			{"url":"https://github.com/chorong-sh/chorong/pull/45","title":"Approved PR","mergeable":"MERGEABLE","latestReviews":[{"author":{"login":"jaeyeom"},"state":"APPROVED"}]},
+			{"url":"https://github.com/chorong-sh/chorong/pull/46","title":"Commented only","mergeable":"MERGEABLE","latestReviews":[{"author":{"login":"jaeyeom"},"state":"COMMENTED"},{"author":{"login":"other"},"state":"APPROVED"}]},
+			{"url":"https://github.com/chorong-sh/chorong/pull/47","title":"Changes requested","mergeable":"MERGEABLE","latestReviews":[{"author":{"login":"jaeyeom"},"state":"CHANGES_REQUESTED"}]},
+			{"url":"https://github.com/chorong-sh/chorong/pull/48","title":"Case insensitive","mergeable":"CONFLICTING","latestReviews":[{"author":{"login":"Jaeyeom"},"state":"APPROVED"}]}
+		]`,
+	}}
+	client := NewClientWithExecutor(exec)
+	prs, err := client.GetApprovedPullRequests()
+	if err != nil {
+		t.Fatalf("GetApprovedPullRequests() error = %v", err)
+	}
+	if len(prs) != 2 {
+		t.Fatalf("got %d PRs (%+v), want 2", len(prs), prs)
+	}
+	if prs[0].URL != "https://github.com/chorong-sh/chorong/pull/45" || prs[1].URL != "https://github.com/chorong-sh/chorong/pull/48" {
+		t.Fatalf("unexpected PR URLs: %+v", prs)
+	}
 }
 
 // mockExecutor is a test helper that mocks command execution.

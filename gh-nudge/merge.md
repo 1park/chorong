@@ -38,10 +38,14 @@ merge these PRs and optionally delete the source branch after merging.
   gh-merge --auto
 
   # Merge and delete branches after merging
-  gh-merge --auto -d
+  gh-merge merge -d
+
+  # List or merge pull requests approved by you (using squash merge)
+  gh-merge -scope approved-by-me list
+  gh-merge -scope approved-by-me -method squash merge
 
   # Dry run to preview what would be merged
-  gh-merge --auto --dry-run
+  gh-merge merge --dry-run
 
   # Use a custom config file
   gh-merge --config /path/to/config.pkl
@@ -292,13 +296,18 @@ repo_settings {
     required_checks {
       "lint"
     }
+    // Which PRs `list` and `merge` consider:
+    // "authored" (default), "approved-by-me", or "authored-or-approved".
+    merge_scope = "approved-by-me"
+    // Merge strategy passed to `gh pr merge`: "", "merge", "squash", or "rebase".
+    merge_method = "squash"
   }
 }
 ```
 
 `gh-nudge` ignores `block_merge_labels`. The other merge keys
 (`required_checks`, `flake_signatures`, `rca_marker`, `max_requeues`,
-`repo_settings`) are on this page. Nudge keys are in
+`merge_scope`, `merge_method`, `repo_settings`) are on this page. Nudge keys are in
 [Config.pkl](pkl/Config.pkl) and [the suite guide](README.md).
 
 ### Known Issues

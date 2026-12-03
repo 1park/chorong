@@ -1123,3 +1123,139 @@ func (f *failingChecks) ExecuteSeparated(cmd string, args ...string) (string, st
 	}
 	return f.sweepExec.ExecuteSeparated(cmd, args...)
 }
+
+type approvedScopeClient struct {
+	authored     []models.PullRequest
+	approved     []models.PullRequest
+	mergedURLs   []string
+	mergedMethod []string
+}
+
+func (a *approvedScopeClient) GetMergeablePullRequests() ([]models.PullRequest, error) {
+	return a.authored, nil
+}
+
+func (a *approvedScopeClient) GetAuthoredPullRequests() ([]models.PullRequest, error) {
+	return a.authored, nil
+}
+
+func (a *approvedScopeClient) GetApprovedPullRequests() ([]models.PullRequest, error) {
+	return a.approved, nil
+}
+
+func (a *approvedScopeClient) MergePullRequest(prURL string, _ bool) error {
+	a.mergedURLs = append(a.mergedURLs, prURL)
+	a.mergedMethod = append(a.mergedMethod, "")
+	return nil
+}
+
+func (a *approvedScopeClient) MergePullRequestWithMethod(prURL string, _ bool, method string) error {
+	a.mergedURLs = append(a.mergedURLs, prURL)
+	a.mergedMethod = append(a.mergedMethod, method)
+	return nil
+}
+
+func withScopeAndMethodFlags(t *testing.T, scope, method string) {
+	t.Helper()
+	prevScope, prevMethod := mergeScopeFlag, mergeMethodFlag
+	mergeScopeFlag, mergeMethodFlag = scope, method
+	t.Cleanup(func() {
+		mergeScopeFlag, mergeMethodFlag = prevScope, prevMethod
+	})
+}
+
+func TestMergePRsApprovedByMeScopeAndMethod(t *testing.T) {
+	withMergeFlags(t, false, false, false)
+	withScopeAndMethodFlags(t, "", "")
+
+	ready := mergeFixture("Approved ready", "https://github.com/chorong-sh/chorong/pull/45")
+	ready.StatusCheckRollup = []models.StatusCheck{
+		{Name: "Bazel Tests", Status: "COMPLETED", Conclusion: "SUCCESS"},
+	}
+	conflicting := mergeFixture("Approved conflicting", "https://github.com/chorong-sh/chorong/pull/43")
+	conflicting.Mergeable = "CONFLICTING"
+	missingChecks := mergeFixture("Approved missing checks", "https://github.com/chorong-sh/chorong/pull/50")
+
+	client := &approvedScopeClient{
+		authored: []models.PullRequest{
+			mergeFixture("My authored PR", "https://github.com/chorong-sh/chorong/pull/1"),
+		},
+		approved: []models.PullRequest{ready, conflicting, missingChecks},
+	}
+	cfg := &config.Config{
+		Settings: config.SettingsConfig{
+			MergeScope:     config.MergeScopeApprovedByMe,
+			MergeMethod:    config.MergeMethodSquash,
+			RequiredChecks: []string{"Bazel Tests"},
+		},
+	}
+
+	output := captureStdout(t, func() {
+		if err := mergePRs(client, cfg); err != nil {
+			t.Fatalf("mergePRs() error = %v", err)
+		}
+	})
+
+	if len(client.mergedURLs) != 1 || client.mergedURLs[0] != ready.URL {
+		t.Fatalf("mergedURLs = %v, want [%s]\noutput:\n%s", client.mergedURLs, ready.URL, output)
+	}
+	if len(client.mergedMethod) != 1 || client.mergedMethod[0] != config.MergeMethodSquash {
+		t.Fatalf("mergedMethod = %v, want [squash]", client.mergedMethod)
+	}
+	if !strings.Contains(output, "required CI checks missing or failed") {
+		t.Fatalf("expected missing required check skip message:\n%s", output)
+	}
+}
+
+func TestListApprovedByMeAndAuthoredOrApprovedScope(t *testing.T) {
+	withScopeAndMethodFlags(t, "", "")
+
+	authoredPR := mergeFixture("Mine", "https://github.com/chorong-sh/chorong/pull/10")
+	approvedPR := mergeFixture("Reviewed", "https://github.com/chorong-sh/chorong/pull/45")
+	client := &approvedScopeClient{
+		authored: []models.PullRequest{authoredPR},
+		approved: []models.PullRequest{approvedPR, authoredPR},
+	}
+
+	t.Run("approved-by-me lists only approved PRs", func(t *testing.T) {
+		cfg := &config.Config{Settings: config.SettingsConfig{MergeScope: config.MergeScopeApprovedByMe}}
+		output := captureStdout(t, func() {
+			if err := listMergeablePRs(client, cfg); err != nil {
+				t.Fatalf("listMergeablePRs() error = %v", err)
+			}
+		})
+		if !strings.Contains(output, approvedPR.URL) {
+			t.Fatalf("missing approved PR:\n%s", output)
+		}
+	})
+
+	t.Run("authored-or-approved deduplicates by URL", func(t *testing.T) {
+		cfg := &config.Config{Settings: config.SettingsConfig{MergeScope: config.MergeScopeAuthoredOrApproved}}
+		output := captureStdout(t, func() {
+			if err := listMergeablePRs(client, cfg); err != nil {
+				t.Fatalf("listMergeablePRs() error = %v", err)
+			}
+		})
+		if strings.Count(output, authoredPR.URL) != 1 {
+			t.Fatalf("authored PR appeared %d times, want 1:\n%s", strings.Count(output, authoredPR.URL), output)
+		}
+		if !strings.Contains(output, approvedPR.URL) {
+			t.Fatalf("missing approved PR:\n%s", output)
+		}
+	})
+}
+
+func TestValidateMergeCLIOptions(t *testing.T) {
+	withScopeAndMethodFlags(t, "approved-by-me", "squash")
+	if err := validateMergeCLIOptions(); err != nil {
+		t.Fatalf("valid flags returned error: %v", err)
+	}
+	withScopeAndMethodFlags(t, "bogus", "")
+	if err := validateMergeCLIOptions(); err == nil {
+		t.Fatal("invalid -scope returned nil error")
+	}
+	withScopeAndMethodFlags(t, "", "bogus")
+	if err := validateMergeCLIOptions(); err == nil {
+		t.Fatal("invalid -method returned nil error")
+	}
+}

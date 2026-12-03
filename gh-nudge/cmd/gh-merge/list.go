@@ -150,7 +150,7 @@ func parseListArgs(args []string, opts *listOptions) error {
 			} else {
 				verbose = true
 			}
-		case "pr", "timeout", "log-level", "config":
+		case "pr", "timeout", "log-level", "config", "scope":
 			if !hasValue {
 				if i+1 >= len(args) {
 					return fmt.Errorf("%w: missing value for --%s", errListUsage, name)
@@ -187,6 +187,8 @@ func applyListFlagValue(name, value string, opts *listOptions) error {
 		logLevelFlag = value
 	case "config":
 		configPath = value
+	case "scope":
+		mergeScopeFlag = value
 	}
 	return nil
 }
@@ -278,7 +280,7 @@ func listPullRequests(ctx context.Context, githubClient mergeClient, cfg *config
 
 	totalStart := time.Now()
 	fetchStart := time.Now()
-	fetched, checksLoaded, refresh, err := fetchListCandidates(ctx, githubClient, opts)
+	fetched, checksLoaded, refresh, err := fetchListCandidates(ctx, githubClient, cfg, opts)
 	slog.Debug("list phase",
 		"phase", "fetch_prs",
 		"duration", time.Since(fetchStart).Round(time.Millisecond),
@@ -385,7 +387,7 @@ func eligibleCandidate(cfg *config.Config, pr *models.PullRequest) bool {
 	}
 }
 
-func fetchListCandidates(ctx context.Context, githubClient mergeClient, opts listOptions) ([]models.PullRequest, bool, func(string) (string, error), error) {
+func fetchListCandidates(ctx context.Context, githubClient mergeClient, cfg *config.Config, opts listOptions) ([]models.PullRequest, bool, func(string) (string, error), error) {
 	var refs []github.PullRef
 	var err error
 	if len(opts.prRefs) > 0 {
@@ -402,7 +404,7 @@ func fetchListCandidates(ctx context.Context, githubClient mergeClient, opts lis
 		}
 	}
 
-	fetched, refresh, err := fetchListPullRequestsContext(ctx, githubClient)
+	fetched, refresh, err := fetchPullRequestsForScope(ctx, githubClient, effectiveMergeScope(cfg))
 	if err != nil {
 		return nil, false, nil, err
 	}
@@ -459,6 +461,64 @@ func pullRefFromURL(prURL string) (string, string, int, bool) {
 		return "", "", 0, false
 	}
 	return ref.Owner, ref.Repo, ref.Number, true
+}
+
+func fetchPullRequestsForScope(ctx context.Context, githubClient mergeClient, scope string) ([]models.PullRequest, func(string) (string, error), error) {
+	switch scope {
+	case "", config.MergeScopeAuthored:
+		return fetchListPullRequestsContext(ctx, githubClient)
+	case config.MergeScopeApprovedByMe:
+		prs, err := fetchApprovedPullRequestsContext(ctx, githubClient)
+		if err != nil {
+			return nil, nil, err
+		}
+		return prs, mergeableRefreshFunc(ctx, githubClient), nil
+	case config.MergeScopeAuthoredOrApproved:
+		authored, refresh, err := fetchListPullRequestsContext(ctx, githubClient)
+		if err != nil {
+			return nil, nil, err
+		}
+		approved, err := fetchApprovedPullRequestsContext(ctx, githubClient)
+		if err != nil {
+			return nil, nil, err
+		}
+		return dedupePullRequestsByURL(authored, approved), refresh, nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported merge_scope %q", scope)
+	}
+}
+
+func fetchApprovedPullRequestsContext(ctx context.Context, githubClient mergeClient) ([]models.PullRequest, error) {
+	if approvedCtx, ok := githubClient.(approvedPullRequestsContext); ok {
+		prs, err := approvedCtx.GetApprovedPullRequestsContext(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("get approved pull requests: %w", err)
+		}
+		return prs, nil
+	}
+	if approved, ok := githubClient.(approvedPullRequests); ok {
+		prs, err := approved.GetApprovedPullRequests()
+		if err != nil {
+			return nil, fmt.Errorf("get approved pull requests: %w", err)
+		}
+		return prs, nil
+	}
+	return nil, fmt.Errorf("client does not support approved-by-me pull request listing")
+}
+
+func dedupePullRequestsByURL(groups ...[]models.PullRequest) []models.PullRequest {
+	seen := make(map[string]struct{})
+	var merged []models.PullRequest
+	for _, prs := range groups {
+		for _, pr := range prs {
+			if _, ok := seen[pr.URL]; ok {
+				continue
+			}
+			seen[pr.URL] = struct{}{}
+			merged = append(merged, pr)
+		}
+	}
+	return merged
 }
 
 func fetchListPullRequestsContext(ctx context.Context, githubClient mergeClient) ([]models.PullRequest, func(string) (string, error), error) {

@@ -77,4 +77,12 @@ type SettingsConfig struct {
 	// Ignored when CIRCLE_TOKEN is set in the environment.
 	// A missing file at the default path falls back to the circleci CLI's own login.
 	CircleciTokenFile string `pkl:"circleci_token_file"`
+
+	// Which pull requests gh-merge list and merge consider:
+	// authored (default), approved-by-me, or authored-or-approved.
+	MergeScope string `pkl:"merge_scope"`
+
+	// Merge method passed to gh pr merge: "", merge, squash, or rebase.
+	// Empty lets gh pr merge use its default.
+	MergeMethod string `pkl:"merge_method"`
 }
