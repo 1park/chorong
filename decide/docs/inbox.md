@@ -27,7 +27,7 @@ navigation only and never change data.
 | `g` then `i` `z` `a` `d` `w`          | any                          | Inbox, Snoozed, Answered, Done, Withdrawn.                                   |
 | `g` then `s` / `c` / `k` / `,`        | any                          | Status, Contacts, Asks (if enabled), or Settings.                            |
 | `g g` / `G` / `end`                   | list, item, status, contacts | Top or bottom of the list or item.                                           |
-| `G` / `end`                           | item                         | Scroll to the end.                                                           |
+| `G` / `end`                           | item                         | Jump to the end and select the last message.                                 |
 | `pgup` / `pgdn`, `home` / `G` / `end` | list and item                | Page, or jump.                                                               |
 | `o` / `enter`                         | list                         | Open the row.                                                                |
 | `u` / `esc`                           | item, status, contacts       | Back to the list.                                                            |
@@ -85,8 +85,11 @@ is under [Customizing](../README.md#customizing).
 A title line is pinned to the top of the item pane: the id and the first
 line of the question (or of the verbatim text), with the state on the
 right when it fits. It never wraps, cuts the question with `…` and never
-the id, and drops the state before squeezing the question. Clicking it or
-`g g` goes to the top of the thread.
+the id, and drops the state before squeezing the question. Clicking it,
+`home`, or `g g` goes to the top of the thread and selects the first message
+(`g g` is bound globally to `goto.top` rather than `detail.top`, since `g`
+chords are reserved for global navigation); `G` or `end` goes to the end and
+selects the last message.
 
 The reply box is pinned to the bottom of the item pane outside the
 scrolling thread, so scrolling the thread never jumps back to the box.

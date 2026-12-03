@@ -12,13 +12,18 @@ class FakeEl {
     this.value = '';
     this.hidden = false;
     this.style = {};
+    this.scrollTop = 0;
     this.scrollHeight = 40;
+    this.scrolledIntoView = 0;
     const self = this;
     this.classList = {
       toggle(c, on) {
         const set = new Set(self.className.split(/\s+/).filter(Boolean));
         if (on === undefined ? !set.has(c) : on) set.add(c); else set.delete(c);
         self.className = [...set].join(' ');
+      },
+      contains(c) {
+        return self.className.split(/\s+/).filter(Boolean).includes(c);
       },
     };
   }
@@ -28,7 +33,10 @@ class FakeEl {
   }
   addEventListener() {}
   focus() {}
-  scrollIntoView() {}
+  showModal() {}
+  close() {}
+  remove() {}
+  scrollIntoView() { this.scrolledIntoView++; }
   contains(node) { return node === this || this.children.some((c) => c.contains?.(node)); }
   get childNodes() { return this.children; }
   append(...nodes) {
@@ -43,6 +51,7 @@ class FakeEl {
     const out = [];
     this.walk((n) => {
       if (sel === 'button' && n.tagName === 'BUTTON') out.push(n);
+      if (sel === 'li.msg' && n.tagName === 'LI' && n.className.split(/\s+/).includes('msg')) out.push(n);
     });
     return out;
   }
@@ -53,9 +62,11 @@ class FakeEl {
   }
 }
 
-async function renderThread(item) {
+async function mountThread(item) {
   const saved = { document: globalThis.document, window: globalThis.window, raf: globalThis.requestAnimationFrame, location: globalThis.location };
+  const body = new FakeEl('body');
   globalThis.document = {
+    body,
     createElement: (tag) => new FakeEl(tag),
     createTextNode: (t) => ({ textContent: String(t), children: [], className: '', tagName: '#TEXT' }),
     addEventListener: () => {},
@@ -65,18 +76,29 @@ async function renderThread(item) {
   globalThis.window = { addEventListener: () => {}, innerHeight: 800 };
   globalThis.requestAnimationFrame = () => {};
   globalThis.location = { origin: 'http://localhost', hash: '#/item/' + item.id };
-  try {
-    const { createThreadView } = await import('./thread_view.js');
-    const root = new FakeEl('div');
-    createThreadView({ root, toast: () => {}, hint: () => '' })
-      .render({ items: [item], drafts: [], display: {}, busHealth: null }, { name: 'item', arg: item.id });
-    return root;
-  } finally {
+  const cleanup = () => {
     globalThis.document = saved.document;
     globalThis.window = saved.window;
     globalThis.requestAnimationFrame = saved.raf;
     globalThis.location = saved.location;
+  };
+  try {
+    const { createThreadView } = await import('./thread_view.js');
+    const root = new FakeEl('div');
+    root.scrollHeight = 500;
+    const view = createThreadView({ root, toast: () => {}, hint: () => '' });
+    view.render({ items: [item], drafts: [], display: {}, busHealth: null }, { name: 'item', arg: item.id });
+    return { root, body, view, cleanup };
+  } catch (e) {
+    cleanup();
+    throw e;
   }
+}
+
+async function renderThread(item) {
+  const { root, cleanup } = await mountThread(item);
+  cleanup();
+  return root;
 }
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (n.attrs && pred(n)) out.push(n); }); return out; };
@@ -141,5 +163,61 @@ test('the thread follows new messages like a chat, and shows a pill when I have 
     assert.equal(pill().hidden, true);
   } finally {
     Object.assign(globalThis, { document: saved.document, window: saved.window, requestAnimationFrame: saved.raf, location: saved.location, getComputedStyle: saved.gcs });
+  }
+});
+
+test('scrollTo bottom and top move message selection on multi-message threads', async () => {
+  const now = new Date().toISOString();
+  const { root, body, view, cleanup } = await mountThread({
+    id: 'D-2', kind: 'relay', state: 'open', owner: 'ada', question: 'first agent msg', createdAt: now,
+    messages: [
+      { author: 'ada', time: now, text: 'first agent msg' },
+      { author: 'human', time: now, text: 'human reply' },
+      { author: 'ada', time: now, text: 'last agent msg' },
+    ],
+  });
+  try {
+    const msgs = root.querySelectorAll('li.msg');
+    assert.equal(msgs.length, 3);
+
+    view.scrollTo('bottom');
+    assert.equal(root.scrollTop, root.scrollHeight);
+    assert.deepEqual(msgs.map((m) => m.classList.contains('msg-active')), [false, false, true]);
+    assert.ok(msgs[2].scrolledIntoView > 0, 'last message scrolled into view');
+    body.replaceChildren();
+    view.good();
+    assert.ok(body.allText().includes('last agent msg'), 'good() after scrollTo bottom targets last message');
+
+    view.scrollTo('top');
+    assert.equal(root.scrollTop, 0);
+    assert.deepEqual(msgs.map((m) => m.classList.contains('msg-active')), [true, false, false]);
+    assert.ok(msgs[0].scrolledIntoView > 0, 'first message scrolled into view');
+    body.replaceChildren();
+    view.good();
+    assert.ok(body.allText().includes('first agent msg'), 'good() after scrollTo top targets first message');
+  } finally {
+    cleanup();
+  }
+});
+
+test('scrollTo on a single-message thread keeps existing scroll-only behavior', async () => {
+  const now = new Date().toISOString();
+  const { root, view, cleanup } = await mountThread({
+    id: 'D-3', kind: 'relay', state: 'open', owner: 'ada', question: 'only msg', createdAt: now,
+    messages: [{ author: 'ada', time: now, text: 'only msg' }],
+  });
+  try {
+    const msgs = root.querySelectorAll('li.msg');
+    assert.equal(msgs.length, 1);
+
+    view.scrollTo('bottom');
+    assert.equal(root.scrollTop, root.scrollHeight);
+    assert.equal(msgs[0].classList.contains('msg-active'), false);
+
+    view.scrollTo('top');
+    assert.equal(root.scrollTop, 0);
+    assert.equal(msgs[0].classList.contains('msg-active'), false);
+  } finally {
+    cleanup();
   }
 });

@@ -965,3 +965,178 @@ func TestHelpListsGGForThread(t *testing.T) {
 		t.Fatalf("thread help lacks gg\n%s", m.View())
 	}
 }
+
+func TestDetailBottomAndTopMoveSelection(t *testing.T) {
+	t.Parallel()
+
+	newMultiThread := func(t *testing.T) *Model {
+		t.Helper()
+		dir := t.TempDir()
+		led := openLedger(t, dir)
+		t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+		filler := strings.Repeat("- body line\n", 12)
+		mustCreate(t, led, &decide.Item{
+			Owner:     "ada",
+			Kind:      decide.KindRelay,
+			State:     decide.StateOpen,
+			Question:  "first agent msg",
+			CreatedAt: t0,
+			Messages: []decide.Message{
+				{Author: "ada", Time: t0, Text: "first agent msg\n\n" + filler},
+				{Author: decide.Human, Time: t0.Add(time.Minute), Text: "human reply\n\n" + filler},
+				{Author: "ada", Time: t0.Add(2 * time.Minute), Text: "last agent msg\n\n" + filler + "- thread-tail"},
+			},
+		})
+		m := openThread(t, dir)
+		m.width, m.height = 100, 20
+		m.View()
+		return m
+	}
+
+	assertPerMessageActionsTarget := func(t *testing.T, m *Model, wantIdx int) {
+		t.Helper()
+		press(t, m, "!")
+		if !m.flagging || m.flagMsgIdx == nil || *m.flagMsgIdx != wantIdx {
+			t.Fatalf("flag: flagging=%v msgIdx=%v, want %d", m.flagging, m.flagMsgIdx, wantIdx)
+		}
+		press(t, m, "\x1b")
+		press(t, m, "+")
+		if !m.gooding || m.goodMsgIdx == nil || *m.goodMsgIdx != wantIdx {
+			t.Fatalf("good: gooding=%v msgIdx=%v, want %d", m.gooding, m.goodMsgIdx, wantIdx)
+		}
+		press(t, m, "\x1b")
+	}
+
+	t.Run("G and home move selection and target per-message actions", func(t *testing.T) {
+		m := newMultiThread(t)
+		if m.message != 0 {
+			t.Fatalf("initial message = %d, want 0", m.message)
+		}
+
+		press(t, m, "G")
+		view := m.View()
+		if m.message != 2 {
+			t.Fatalf("after G: message = %d, want 2", m.message)
+		}
+		if !strings.Contains(view, "thread-tail") {
+			t.Fatalf("after G: tail not scrolled into view\n%s", view)
+		}
+		assertPerMessageActionsTarget(t, m, 2)
+
+		m.Update(tea.KeyMsg{Type: tea.KeyHome})
+		view = m.View()
+		if m.message != 0 || m.scroll != 0 {
+			t.Fatalf("after home: message = %d scroll = %d, want 0 0", m.message, m.scroll)
+		}
+		if !strings.Contains(view, "first agent msg") {
+			t.Fatalf("after home: first message not scrolled into view\n%s", view)
+		}
+		assertPerMessageActionsTarget(t, m, 0)
+	})
+
+	t.Run("end and gg move selection and target per-message actions", func(t *testing.T) {
+		m := newMultiThread(t)
+
+		m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+		view := m.View()
+		if m.message != 2 {
+			t.Fatalf("after end: message = %d, want 2", m.message)
+		}
+		if !strings.Contains(view, "thread-tail") {
+			t.Fatalf("after end: tail not scrolled into view\n%s", view)
+		}
+		assertPerMessageActionsTarget(t, m, 2)
+
+		press(t, m, "gg")
+		view = m.View()
+		if m.message != 0 || m.scroll != 0 {
+			t.Fatalf("after gg: message = %d scroll = %d, want 0 0", m.message, m.scroll)
+		}
+		if !strings.Contains(view, "first agent msg") {
+			t.Fatalf("after gg: first message not scrolled into view\n%s", view)
+		}
+		assertPerMessageActionsTarget(t, m, 0)
+	})
+
+	t.Run("home moves selection from later message back to first", func(t *testing.T) {
+		m := newMultiThread(t)
+		press(t, m, "nn")
+		if m.message != 2 {
+			t.Fatalf("setup nn: message = %d, want 2", m.message)
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyHome})
+		view := m.View()
+		if m.message != 0 || m.scroll != 0 {
+			t.Fatalf("after home: message = %d scroll = %d, want 0 0", m.message, m.scroll)
+		}
+		if !strings.Contains(view, "first agent msg") {
+			t.Fatalf("after home: first message not scrolled into view\n%s", view)
+		}
+		assertPerMessageActionsTarget(t, m, 0)
+	})
+
+	t.Run("single message thread keeps existing scroll behavior", func(t *testing.T) {
+		dir := t.TempDir()
+		led := openLedger(t, dir)
+		t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+		body := "only-top\n\n" + strings.Repeat("- filler line\n", 40) + "- only-bottom"
+		mustCreate(t, led, &decide.Item{
+			Owner:     "ada",
+			Kind:      decide.KindRelay,
+			State:     decide.StateOpen,
+			Question:  body,
+			CreatedAt: t0,
+			Messages:  []decide.Message{{Author: "ada", Time: t0, Text: body}},
+		})
+		m := openThread(t, dir)
+		m.width, m.height = 100, 20
+		m.View()
+
+		press(t, m, "G")
+		view := m.View()
+		if m.message != 0 || m.scroll == 0 || !strings.Contains(view, "only-bottom") {
+			t.Fatalf("single-message G: message=%d scroll=%d\n%s", m.message, m.scroll, view)
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyHome})
+		view = m.View()
+		if m.message != 0 || m.scroll != 0 || !strings.Contains(view, "only-top") {
+			t.Fatalf("single-message home: message=%d scroll=%d\n%s", m.message, m.scroll, view)
+		}
+	})
+
+	t.Run("list.bottom and list.top remain unchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		led := openLedger(t, dir)
+		t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+		for i := range 5 {
+			mustCreate(t, led, &decide.Item{
+				Owner:     "ada",
+				Kind:      decide.KindRelay,
+				State:     decide.StateOpen,
+				Question:  "item " + string(rune('a'+i)),
+				CreatedAt: t0.Add(time.Duration(i) * time.Minute),
+			})
+		}
+		m := New(dir)
+		m.width, m.height = 100, 14
+		if err := m.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		press(t, m, "G")
+		if m.cursor != 4 {
+			t.Fatalf("list G: cursor = %d, want 4", m.cursor)
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyHome})
+		if m.cursor != 0 {
+			t.Fatalf("list home: cursor = %d, want 0", m.cursor)
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+		if m.cursor != 4 {
+			t.Fatalf("list end: cursor = %d, want 4", m.cursor)
+		}
+		press(t, m, "gg")
+		if m.cursor != 0 {
+			t.Fatalf("list gg: cursor = %d, want 0", m.cursor)
+		}
+	})
+}

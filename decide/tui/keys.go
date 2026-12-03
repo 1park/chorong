@@ -391,7 +391,7 @@ func (m *Model) runAction(action string) (bool, error) {
 		"detail.pageDown":      func() (bool, error) { m.scrollPage(true); return false, nil },
 		"detail.pageUp":        func() (bool, error) { m.scrollPage(false); return false, nil },
 		"detail.top":           func() (bool, error) { return m.runDetailTop() },
-		"detail.bottom":        func() (bool, error) { m.scrollEnd(); return false, nil },
+		"detail.bottom":        func() (bool, error) { return m.runDetailBottom() },
 		"detail.nextMessage":   func() (bool, error) { m.moveMessage(1); return false, nil },
 		"detail.prevMessage":   func() (bool, error) { m.moveMessage(-1); return false, nil },
 		"detail.archive":       func() (bool, error) { return false, m.archiveSelected() },
@@ -463,6 +463,16 @@ func (m *Model) runDetailTop() (bool, error) {
 	m.scrollHome()
 	if m.detail != nil && !m.help {
 		m.message = 0
+	}
+	return false, nil
+}
+
+// runDetailBottom scrolls the thread to the end and selects its last message.
+func (m *Model) runDetailBottom() (bool, error) {
+	m.scrollEnd()
+	if m.detail != nil && !m.help && len(m.detail.Messages) > 0 {
+		m.message = len(m.detail.Messages) - 1
+		m.newMessages = 0
 	}
 	return false, nil
 }

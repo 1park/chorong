@@ -580,6 +580,18 @@ export function createThreadView({ root, toast, hint = () => '' }) {
   document.addEventListener('visibilitychange', () => { if (cur && document.visibilityState === 'hidden') cur.sync.flush(); });
   window.addEventListener('pagehide', () => { cur?.sync.flush(); });
 
+  function scrollTo(where) {
+    const bottom = where === 'bottom';
+    root.scrollTop = bottom ? root.scrollHeight : 0;
+    if (!cur) return;
+    const msgs = [...cur.refs.body.querySelectorAll('li.msg')];
+    if (msgs.length <= 1) return;
+    const next = bottom ? msgs.length - 1 : 0;
+    cur.msgIdx = next;
+    msgs.forEach((m, i) => m.classList.toggle('msg-active', i === next));
+    msgs[next].scrollIntoView({ block: 'nearest' });
+  }
+
   function stepMessage(delta) {
     if (!cur) return;
     const msgs = [...cur.refs.body.querySelectorAll('li.msg')];
@@ -619,7 +631,7 @@ export function createThreadView({ root, toast, hint = () => '' }) {
     leave,
     refreshHints,
     scrollBy(px) { root.scrollBy?.({ top: px, behavior: 'auto' }); },
-    scrollTo(where) { root.scrollTop = where === 'bottom' ? root.scrollHeight : 0; },
+    scrollTo,
     stepMessage,
     answerOption,
     focusReply() { cur?.refs.ta.focus(); },

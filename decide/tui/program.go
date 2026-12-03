@@ -721,9 +721,9 @@ func (m *Model) scrollNav(k tea.KeyMsg) {
 	case tea.KeyPgDown:
 		m.scrollPage(true)
 	case tea.KeyHome:
-		m.scrollHome()
+		_, _ = m.runDetailTop()
 	case tea.KeyEnd:
-		m.scrollEnd()
+		_, _ = m.runDetailBottom()
 	}
 }
 
