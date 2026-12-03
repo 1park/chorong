@@ -9,7 +9,7 @@ import { badgeOf, classLabel, effectiveClass, hasUnread, readCovers, deadlineLab
 import { renderUI } from './ui_view.js';
 import { inputSummary } from './ui_model.js';
 import {
-  openAtIndex, newDividerLabel, deliveryMark, approvalCardFor, canSendAndArchive, hasOtherWorker,
+  openAtIndex, newDividerLabel, deliveryMark, approvalCardFor, approvalStep, canSendAndArchive, hasOtherWorker,
   routeWarning, replyOnBus, answerPlan, replyPlan, messagesOf, threadText, hhmm, isOpenQuestion,
   closedCard, nearBottom, scrollAfterUpdate, answerLine,
 } from './thread_model.js';
@@ -63,53 +63,76 @@ export function createThreadView({ root, toast, hint = () => '', advance = () =>
     } catch (e) {
       const msg = e?.data?.error;
       toast(api.conflict(e) ? `Not sent: ${msg}. Review and try again.` : (msg || 'Could not send. Try again.'));
+      if (cur?.approval?.id === target.id) cur.approval = { id: target.id, mode: 'idle' };
     }
     if (cur) update();
   }
 
-  function approveSheet(card) {
-    openSheet({
-      title: `Approve ${card.id}?`,
-      body: [el('p', { text: 'This authorizes the exact text above.' }),
-        verbatimCard(card.verbatim || card.question || '')],
-      actions: [{ label: 'Confirm Approve', primary: true, armMs: 600, run: () => submitAnswer(card, 'yes') }],
-    });
-  }
-  function declineSheet(card) {
-    openSheet({
-      title: `Decline ${card.id}?`,
-      body: [verbatimCard(card.verbatim || card.question || '')],
-      actions: [{ label: 'Confirm Decline', danger: true, run: () => submitAnswer(card, 'no') }],
-    });
-  }
   function startPending(target, value) {
     cur.pending = { item: target, value };
     cur.refs.ta.focus();
     updateReplyChrome();
   }
 
-  function approvalCard(card) {
-    return el('section', { class: 'approval-card', 'aria-label': `Approval ${card.id}` },
-      el('h2', { text: `Approval ${card.id}` }),
-      card.question ? renderText(card.question) : '',
+  // A confirm button ignores clicks this soon after it appears, so a double
+  // click on Approve cannot also confirm.
+  const CONFIRM_ARM_MS = 600;
+
+  // approvalBubble is an open approval as my pending answer at the end of the
+  // thread: the exact text, then Approve, Edit and Decline. Approve and
+  // Decline turn the bubble into a confirm step in place.
+  function approvalBubble(card, it) {
+    if (cur.approval?.id !== card.id) cur.approval = { id: card.id, mode: 'idle' };
+    const step = (ev) => {
+      const next = approvalStep(cur.approval, ev);
+      cur.approval = { ...next, id: card.id, armedAt: Date.now() + CONFIRM_ARM_MS };
+      if (next.mode === 'sent') submitAnswer(card, next.value);
+      else update();
+      if (next.mode !== 'idle') cur.refs.body.querySelectorAll('.approval-confirm')[0]?.focus();
+    };
+    const { mode } = cur.approval;
+    const confirming = mode === 'approve' || mode === 'decline';
+    const actions = confirming
+      ? [btn(mode === 'approve' ? 'Confirm Approve' : 'Confirm Decline', () => {
+          if (Date.now() >= cur.approval.armedAt) step('confirm');
+        }, 'option approval-confirm' + (mode === 'approve' ? ' primary' : ' danger')),
+        btn('Cancel', () => step('cancel'), 'option')]
+      : [btn('Approve', () => step('approve'), 'option primary'),
+        btn('Edit', () => startPending(card, 'edit'), 'option'),
+        btn('Decline', () => step('decline'), 'option')];
+    for (const b of actions) b.disabled = mode === 'sent';
+    const li = el('li', { class: 'msg mine pending-answer approval-answer', 'aria-label': `Approval ${card.id}` },
+      el('div', { class: 'msg-head' }, el('span', { class: 'who', text: confirming ? `${mode === 'approve' ? 'Approve' : 'Decline'} ${card.id}?` : 'Your answer' })),
+      ...(card.id !== it.id && card.question ? [renderText(card.question)] : []),
+      ...(confirming && mode === 'approve' ? [el('p', { class: 'option-hint', text: 'This authorizes the exact text below.' })] : []),
       verbatimCard(card.verbatim || '(no exact text attached)'),
-      el('div', { class: 'approval-actions' },
-        btn('Approve', () => approveSheet(card), 'primary'),
-        btn('Edit', () => startPending(card, 'edit')),
-        btn('Decline', () => declineSheet(card), 'danger')));
+      el('div', { class: 'approval-actions', role: 'group', 'aria-label': 'Approval' }, ...actions));
+    li.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !confirming) return;
+      e.preventDefault(); e.stopPropagation();
+      step('cancel');
+    });
+    return li;
   }
 
-  function optionsPanel(it) {
-    const box = el('section', { class: 'options', 'aria-label': 'Options' });
+  // answerBubble shows an open question's options as my pending answer at
+  // the end of the thread, one row per option. With text in the composer a
+  // row answers with that text as its note.
+  function answerBubble(it) {
+    const rows = el('div', { class: 'answer-options', role: 'group', 'aria-label': 'Options' });
     for (const o of it.options) {
-      const main = btn('', () => { for (const b of box.querySelectorAll('button')) b.disabled = true; submitAnswer(it, o.key); }, 'option');
-      main.append(el('span', { class: 'key mono', text: o.key }), el('span', { class: 'label', text: o.label }));
-      if (o.recommended) main.append(el('span', { class: 'pill rec', text: 'Recommended' }));
-      main.setAttribute('aria-label', `${o.key}: ${o.label}${o.recommended ? ' (recommended)' : ''}`);
-      const note = btn('+ note', () => startPending(it, o.key), 'note-btn', { 'aria-label': `Answer ${o.key} with a note` });
-      box.append(el('div', { class: 'option-row' }, main, note));
+      const row = btn('', () => {
+        if (cur.refs.ta.value.trim()) { cur.pending = { item: it, value: o.key }; send(false); return; }
+        for (const b of rows.querySelectorAll('button')) b.disabled = true;
+        submitAnswer(it, o.key);
+      }, 'option', { 'aria-label': `Answer ${o.key}: ${o.label}${o.recommended ? ' (recommended)' : ''}` });
+      row.append(el('kbd', { class: 'key mono', text: o.key }), el('span', { class: 'label', text: o.label }),
+        ...(o.recommended ? [el('span', { class: 'rec', text: 'Recommended' })] : []));
+      rows.append(row);
     }
-    return box;
+    return el('li', { class: 'msg mine pending-answer' },
+      el('div', { class: 'msg-head' }, el('span', { class: 'who', text: 'Your answer' })),
+      rows, el('p', { class: 'muted option-hint', text: 'Type in the reply box first to add a note' }));
   }
 
   function closedOutcomeCard(card) {
@@ -340,15 +363,16 @@ export function createThreadView({ root, toast, hint = () => '', advance = () =>
     const count = it.messages?.length ?? 0;
     const parts = [];
     if (cur.notice) parts.push(el('p', { class: 'notice error', role: 'alert', text: cur.notice }));
-    if (card) parts.push(approvalCard(card));
     const closed = closedCard(it);
     if (closed) parts.push(closedOutcomeCard(closed));
-    if (it.kind === 'relay' && it.state === 'open' && it.options?.length && effectiveClass(it) !== 'approval') parts.push(optionsPanel(it));
     if (it.kind === 'type-in' && it.state === 'open' && it.typeText) parts.push(typeInPanel(it));
     const w = routeWarning(it);
     if (w) parts.push(el('p', { class: 'muted', text: w }));
     if (it.digestDate && it.question) parts.push(el('h2', { class: 'digest-title', text: it.question }));
-    parts.push(messages(it));
+    const thread = messages(it);
+    if (card) thread.append(approvalBubble(card, it));
+    else if (it.kind === 'relay' && it.state === 'open' && it.options?.length && effectiveClass(it) !== 'approval') thread.append(answerBubble(it));
+    parts.push(thread);
     cur.refs.head.replaceChildren(...header(it).childNodes);
     cur.refs.body.replaceChildren(...parts);
     if (cur.shown >= 0) {
@@ -617,13 +641,13 @@ export function createThreadView({ root, toast, hint = () => '', advance = () =>
 
   function answerOption(index) {
     if (!cur) return;
-    const buttons = cur.refs.body.querySelectorAll('.options button.option');
+    const buttons = cur.refs.body.querySelectorAll('.pending-answer button.option');
     if (buttons.length) {
       const target = buttons[index - 1];
       if (target && !target.disabled) target.click();
       return;
     }
-    const approvalBtns = cur.refs.body.querySelectorAll('.approval-card .approval-actions button');
+    const approvalBtns = cur.refs.body.querySelectorAll('.approval-actions button');
     const target = approvalBtns[index - 1];
     if (target && !target.disabled) target.click();
   }
