@@ -153,6 +153,12 @@ func TestPaneCallsByHandleRunOnTheHandlesMachine(t *testing.T) {
 	if err := ad.PaneRun(ctx, remote, "cd /src && claude"); err != nil {
 		t.Fatal(err)
 	}
+	if err := ad.PaneSendText(ctx, remote, "/exit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ad.PaneSendKeys(ctx, remote, "enter"); err != nil {
+		t.Fatal(err)
+	}
 	a, ok, err := ad.PaneAgent(ctx, remote)
 	if err != nil || !ok || a.Kind != "claude" || a.Status != "idle" || a.SessionID != "s1" {
 		t.Fatalf("PaneAgent() = %+v, %v, %v", a, ok, err)
@@ -163,6 +169,8 @@ func TestPaneCallsByHandleRunOnTheHandlesMachine(t *testing.T) {
 	want := []string{
 		"--machine m2 pane process-info --pane w1:p1",
 		"--machine m2 pane run w1:p1 cd /src && claude",
+		"--machine m2 pane send-text w1:p1 /exit",
+		"--machine m2 pane send-keys w1:p1 enter",
 		"--machine m2 agent list",
 		"agent list",
 	}

@@ -39,6 +39,7 @@ var tunnelCommands = map[string]bool{
 	"asks":        true,
 	"dialogs":     true,
 	"wake":        true,
+	"restart":     true,
 	"hook":        true,
 	"prompt-hook": true,
 	// lease runs here even in hub mode and opens the tunnel itself for

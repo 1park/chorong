@@ -268,6 +268,46 @@ hub's daemon reaches the pane with `herdr --machine <machine>`, as it
 does to deliver, so `agentbus wake` runs on the hub like `send`. Any
 caller may wake any agent, since a message would wake it anyway.
 
+# Restart an agent
+
+`agentbus restart <name> [--fresh | --resume] [--model M] [--machine <m>] [--handoff-timeout 10m] [--no-handoff] [--no-resend] [--dry-run]`
+runs the full restart workflow in one command and accounts for every
+message:
+
+1. **Handoff.** Sends `"write your handoff note, then reply done"` and
+   waits for the agent's reply up to `--handoff-timeout` (default `10m`).
+   `--no-handoff` skips this step.
+2. **Park.** Runs the `hibernate --hold` checks (`idle`/`done`, empty
+   composer, no lease, no pending dialog, not exempt, and local process
+   checks on local panes). If any check fails, it stops with no change
+   and names the failed check.
+3. **Relaunch in the same pane.** Prints the full launch command (with or
+   without `--dry-run`).
+   - `--resume` (the default) uses the existing `wake` path.
+   - `--fresh` starts a new session using flags from `restart_launch`
+     (exact name or glob prefix table), the model from `--model`, then
+     `wake_model_by_name`, then the record, and the start prompt from
+     `restart_prompt` (default `"read your brief and handoff note, then agentbus register <name>"`).
+4. **Wait.** Waits up to `wake_timeout` until `<name>` is held by the new
+   handle and reports the old and new handles.
+5. **Account for messages.** Flushes parked messages to the new holder,
+   checks messages delivered to the old handle after the handoff request
+   that have no later assistant turn in the old session, and re-queues
+   them to the new holder marked as resent (`--no-resend` only lists
+   them). Prints three groups with senders: `delivered to new holder`,
+   `resent`, and `still held`.
+
+```toml
+# restart_launch = { "team-a/*" = ["--settings", "~/.config/agents/team-a.json"], "x/y" = ["--permission-mode", "plan"] }
+# restart_prompt = "read your brief and handoff note, then agentbus register <name>"
+```
+
+Remote panes (remote handles or `--machine <m>`, including hub mode) use
+the same `herdr --machine` path as `wake`. If a step cannot run remotely,
+restart fails before parking and names the step. If anything fails after
+parking, the agent stays parked and restart prints the next command to
+run (`agentbus wake <name>` or the launch command).
+
 # Hibernate under memory pressure
 
 The daemon can hibernate idle agents by itself when the machine runs

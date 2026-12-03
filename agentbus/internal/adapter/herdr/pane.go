@@ -97,6 +97,26 @@ func (a *Adapter) PaneRun(ctx context.Context, raw, command string) error {
 	return err
 }
 
+// PaneSendText types text into the pane of the handle raw, without Enter.
+func (a *Adapter) PaneSendText(ctx context.Context, raw, text string) error {
+	machine, _, pane, err := parseHandle(raw)
+	if err != nil {
+		return err
+	}
+	_, err = a.paneCallOn(ctx, machine, "pane send-text", []string{"pane", "send-text", pane, text})
+	return err
+}
+
+// PaneSendKeys presses keys in the pane of the handle raw.
+func (a *Adapter) PaneSendKeys(ctx context.Context, raw string, keys ...string) error {
+	machine, _, pane, err := parseHandle(raw)
+	if err != nil {
+		return err
+	}
+	_, err = a.paneCallOn(ctx, machine, "pane send-keys", append([]string{"pane", "send-keys", pane}, keys...))
+	return err
+}
+
 // PaneAgent is the agent herdr lists in the pane of the handle raw, whatever
 // its session. ok is false when herdr lists none there.
 func (a *Adapter) PaneAgent(ctx context.Context, raw string) (adapter.Agent, bool, error) {

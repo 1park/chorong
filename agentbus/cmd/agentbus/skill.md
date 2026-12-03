@@ -13,6 +13,7 @@ Common commands:
 - `agentbus send <name|handle> "<body>" [--expect-reply]` — send a message (`--expect-reply` marks it for `asks`).
 - `agentbus reply <id> "<body>"` — reply to a message.
 - `agentbus list [--json]` — list registered agents.
+- `agentbus restart <name> [--fresh | --resume] [--model M] [--machine <m>] [--handoff-timeout 10m] [--no-handoff] [--no-resend] [--dry-run]` — hand off, park, relaunch, wait for the new holder, and account for messages.
 - `agentbus held|asks|dialogs [--json]` — health checks for stuck holds, unanswered asks, and pending dialogs (exit 0 none, 1 matched, 2 error).
 - `agentbus doctor [--json] [--offline]` — run diagnostics.
 - `agentbus report-failure [--msg <id>] [--name <name>] [--since 30m] [--output <file>] [--bodies] [-- <cmd...>]` — bundle a bus failure into one issue-ready Markdown block on stdout (works when the daemon is down; redacts message bodies unless `--bodies`).

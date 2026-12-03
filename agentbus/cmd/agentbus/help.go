@@ -231,6 +231,24 @@ func commands() []command {
 			run:     noStdin(cmdWake),
 		},
 		{
+			name: "restart",
+			summary: "Hand off, park (hibernate --hold), relaunch in the same pane, wait for the new holder, " +
+				"and account for every parked, resent, and still-held message. " +
+				"Works for local and remote panes. If a step fails after parking, the agent stays parked " +
+				"and the next command to run is printed.",
+			usage: restartUsage,
+			flags: "--fresh                start a new session with restart_launch flags, model, and restart_prompt (default: false)\n" +
+				"--resume               resume the existing session through the wake path (default: true)\n" +
+				"--model <m>            override the model for relaunch (\"keep\" keeps the original; default: config/record)\n" +
+				"--machine <m>          target machine label (local for this machine; default: none)\n" +
+				"--handoff-timeout <d>  how long to wait for the handoff reply (default: 10m)\n" +
+				"--no-handoff           skip the handoff request and reply wait (default: false)\n" +
+				"--no-resend            only list unread post-handoff messages without resending (default: false)\n" +
+				"--dry-run              run park checks and print the resolved launch command without changing anything (default: false)",
+			example: "agentbus restart team-a/bot --fresh --dry-run",
+			run:     noStdin(cmdRestart),
+		},
+		{
 			name:    "release-held",
 			summary: "Clear a login-expired hold on a recipient and flush held messages.",
 			usage:   "agentbus release-held <name>",
@@ -499,6 +517,10 @@ Config ($XDG_CONFIG_HOME/agentbus/config.toml):
                           resumes on ("keep" keeps the original)
   wake_model_by_name = {"ops/*" = "keep"}
                           per-name/handle/glob overrides for wake_model (first match wins)
+  restart_launch = {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}
+                          per-name/prefix launch flags for 'agentbus restart --fresh'
+  restart_prompt = "read your brief and handoff note, then agentbus register <name>"
+                          start prompt for 'agentbus restart --fresh'
   dialog_rules = {"trust" = 'Do you trust'}
                           extra regex rules for 'agentbus dialogs' and hibernate
   expect_reply_senders = ["ops/reviewer"]

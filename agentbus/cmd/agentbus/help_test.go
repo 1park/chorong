@@ -95,6 +95,7 @@ func TestCommandHelpListsFlagsWithDefaults(t *testing.T) {
 		{"held", []string{"--older-than", "--reason", "--not-reason", "--to", "--json"}},
 		{"asks", []string{"--unanswered", "--from", "--to", "--json"}},
 		{"dialogs", []string{"--machine", "--json"}},
+		{"restart", []string{"--fresh", "--resume", "--model", "--machine", "--handoff-timeout", "--no-handoff", "--no-resend", "--dry-run"}},
 		{"report-failure", []string{"--msg", "--name", "--since", "--output", "--bodies", "--"}},
 	} {
 		_, stdout, _ := runHelp(tt.cmd, "--help")

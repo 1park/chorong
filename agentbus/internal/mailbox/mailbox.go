@@ -69,6 +69,7 @@ type message struct {
 	SentAt      time.Time `json:"sentAt"`
 	Body        string    `json:"body"`
 	Replyable   bool      `json:"replyable"`
+	DaemonSink  bool      `json:"daemonSink,omitempty"`
 	ExpectReply bool      `json:"expectReply,omitempty"`
 	State       string    `json:"state"`
 	Handle      string    `json:"handle"`
@@ -323,6 +324,9 @@ func (m *Mailbox) Reply(ctx context.Context, env []string, peerPID int, id, body
 		return Result{}, errors.New("no reply address")
 	}
 	from, sender, names, replyable, anonHerdr := m.stamp(ctx, env, peerPID)
+	if orig.DaemonSink {
+		return m.replyToDaemonSink(from, sender, names, replyable, anonHerdr, orig, body, opt)
+	}
 	to, handle, err := m.replyTarget(ctx, orig)
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve reply target: %w", unknownTarget{err})

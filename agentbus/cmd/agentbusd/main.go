@@ -99,6 +99,10 @@ Config file ($XDG_CONFIG_HOME/agentbus/config.toml, optional):
                           ("keep" keeps the original)
   wake_model_by_name = {"ops/*" = "keep"}
                           per-name/handle/glob overrides for wake_model
+  restart_launch = {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}
+                          per-name/prefix launch flags for 'agentbus restart --fresh'
+  restart_prompt = "read your brief and handoff note, then agentbus register <name>"
+                          start prompt for 'agentbus restart --fresh'
   hibernate_policy = "off"
                           "on" hibernates idle agents on this machine while
                           its available memory is low; "dry-run" only logs
@@ -231,6 +235,10 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 		Waker:              &hibernate.Waker{Panes: ad, Clock: hibernate.RealClock{}, Timeout: cfg.WakeTimeout},
 		WakeModel:          cfg.WakeModel,
 		WakeModelByName:    cfg.WakeModelByName,
+		WakeTimeout:        cfg.WakeTimeout,
+		HibernateExempt:    cfg.HibernateExempt,
+		RestartLaunch:      cfg.RestartLaunch,
+		RestartPrompt:      cfg.RestartPrompt,
 		InlineBytes:        inline,
 		ListLivenessMaxAge: cfg.ListLivenessMaxAge,
 		HubCaller:          herdr.HubCaller,

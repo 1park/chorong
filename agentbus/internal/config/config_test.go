@@ -375,6 +375,55 @@ routine = "haiku"
 	}
 }
 
+func TestParseRestartLaunchAndPrompt(t *testing.T) {
+	got, err := Parse(`restart_launch = { "team-a/*" = ["--settings", "~/.config/agents/team-a.json"], "x/y" = ["--permission-mode", "plan"] } # comment
+restart_prompt = "read handoff, then register <name>"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RestartLaunchRule{
+		{Pattern: "team-a/*", Flags: []string{"--settings", "~/.config/agents/team-a.json"}},
+		{Pattern: "x/y", Flags: []string{"--permission-mode", "plan"}},
+	}
+	if !reflect.DeepEqual(got.RestartLaunch, want) {
+		t.Fatalf("RestartLaunch = %+v, want %+v", got.RestartLaunch, want)
+	}
+	if got.RestartPrompt != "read handoff, then register <name>" {
+		t.Fatalf("RestartPrompt = %q", got.RestartPrompt)
+	}
+
+	gotSec, err := Parse(`[restart_launch]
+"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]
+bot = []
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSec := []RestartLaunchRule{
+		{Pattern: "team-a/*", Flags: []string{"--settings", "~/.config/agents/team-a.json"}},
+		{Pattern: "bot", Flags: []string{}},
+	}
+	if !reflect.DeepEqual(gotSec.RestartLaunch, wantSec) {
+		t.Fatalf("gotSec.RestartLaunch = %+v, want %+v", gotSec.RestartLaunch, wantSec)
+	}
+
+	for _, bad := range []string{
+		`restart_launch = ["--settings"]`,
+		`restart_launch = { "" = ["--a"] }`,
+		`restart_launch = { "a/*" = "--a" }`,
+		`restart_launch = { "a/*" = [""] }`,
+		"restart_launch = {}\n[restart_launch]\na = [\"--x\"]\n",
+		`restart_prompt = ""`,
+		`restart_prompt = "   "`,
+		`restart_prompt = unquoted`,
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Fatalf("Parse(%q) succeeded, want error", bad)
+		}
+	}
+}
+
 func TestParseListLivenessMaxAge(t *testing.T) {
 	got, err := Parse("list_liveness_max_age = \"30s\"\n")
 	if err != nil || got.ListLivenessMaxAge != 30*time.Second {

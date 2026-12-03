@@ -29,6 +29,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 	"github.com/chorong-sh/chorong/agentbus/internal/registry"
+	"github.com/chorong-sh/chorong/pkg/procinfo"
 	"github.com/chorong-sh/chorong/pkg/version"
 )
 
@@ -72,6 +73,21 @@ type Config struct {
 	// resumes on.
 	WakeModel       string
 	WakeModelByName []config.WakeModelRule
+	// WakeTimeout is how long wake and restart wait for the relaunched
+	// agent. Zero uses hibernate.DefaultWakeTimeout.
+	WakeTimeout time.Duration
+	// HibernateExempt are names, handles, or globs never stopped by
+	// hibernate or restart.
+	HibernateExempt []string
+	// RestartLaunch and RestartPrompt configure `agentbus restart --fresh`.
+	RestartLaunch []config.RestartLaunchRule
+	RestartPrompt string
+	// RestartPanes, RestartClock, RestartProcs, and RestartCwd override
+	// the dependencies used by `agentbus restart` in tests.
+	RestartPanes hibernate.RestartPanes
+	RestartClock hibernate.Clock
+	RestartProcs func(context.Context) ([]procinfo.Process, error)
+	RestartCwd   procinfo.CwdFunc
 	// HibernatePolicy, when not nil, makes the memory-pressure
 	// hibernation policy from the daemon's own hibernate ops. Serve runs
 	// it on PolicyTicks, or every PolicyInterval.
@@ -181,6 +197,8 @@ type Request struct {
 	Jobs *jobs.Args `json:"jobs,omitempty"`
 	// Hibernate carries the arguments of the hibernate-* ops.
 	Hibernate *hibernate.Args `json:"hibernate,omitempty"`
+	// Restart carries the arguments of op restart.
+	Restart *RestartArgs `json:"restart,omitempty"`
 	// Fresh makes list probe liveness now instead of answering from
 	// the cache. A daemon that predates it always probes.
 	Fresh bool `json:"fresh,omitempty"`
@@ -278,6 +296,8 @@ type Response struct {
 	Jobs *jobs.Reply `json:"jobs,omitempty"`
 	// Hibernate is the answer to a hibernate-* op.
 	Hibernate *hibernate.Reply `json:"hibernate,omitempty"`
+	// Restart is the answer to op restart.
+	Restart *RestartReply `json:"restart,omitempty"`
 	// Wake is the resume command for an in-place wake (State == WakeInPlace).
 	Wake *hibernate.WakeExec `json:"wake,omitempty"`
 	// Unreachable is set when a stored send is held because the transport
@@ -493,6 +513,11 @@ func newServer(ctx context.Context, stateDir string, cfg Config, lg *eventlog.Lo
 		adapters: cfg.Adapters, timing: cfg.LeaseTiming.WithDefaults(),
 		leaseNotify: slices.Clone(cfg.LeaseNotify), notify: cfg.Notify,
 		clock: cfg.Now, dialogRules: cfg.DialogRules,
+		wakeTimeout: cfg.WakeTimeout, wakeModelByName: slices.Clone(cfg.WakeModelByName),
+		hibernateExempt: slices.Clone(cfg.HibernateExempt),
+		restartLaunch:   slices.Clone(cfg.RestartLaunch), restartPrompt: cfg.RestartPrompt,
+		restartPanesOverride: cfg.RestartPanes, restartClockOverride: cfg.RestartClock,
+		restartProcsOverride: cfg.RestartProcs, restartCwdOverride: cfg.RestartCwd,
 		revision: cmp.Or(cfg.Revision, version.ReadInfo().Revision()),
 	}
 	queue.SetLeaser(jobLeases{srv})
@@ -600,9 +625,18 @@ type server struct {
 	// this machine. A change that can take that answer away drops it.
 	leaseCache leasecache.Cache
 	// clock is the Config's Now. Nil uses time.Now.
-	clock       func() time.Time
-	dialogRules []config.DialogRule
-	revision    string
+	clock                func() time.Time
+	dialogRules          []config.DialogRule
+	wakeTimeout          time.Duration
+	wakeModelByName      []config.WakeModelRule
+	hibernateExempt      []string
+	restartLaunch        []config.RestartLaunchRule
+	restartPrompt        string
+	restartPanesOverride hibernate.RestartPanes
+	restartClockOverride hibernate.Clock
+	restartProcsOverride func(context.Context) ([]procinfo.Process, error)
+	restartCwdOverride   procinfo.CwdFunc
+	revision             string
 }
 
 func (s *server) now() time.Time {
@@ -799,7 +833,7 @@ func (s *server) dispatchMessage(req Request, pid int) Response {
 		return s.bypass(req)
 	case "requeue":
 		return s.requeue(req)
-	case "wake", "forget":
+	case "wake", "forget", "restart":
 		return s.dispatchWake(req)
 	default:
 		return s.dispatchPrefixed(req)
@@ -820,10 +854,14 @@ func (s *server) dispatchPrefixed(req Request) Response {
 }
 
 func (s *server) dispatchWake(req Request) Response {
-	if req.Op == "forget" {
+	switch req.Op {
+	case "forget":
 		return s.forgetAgent(req)
+	case "restart":
+		return s.restartAgent(req)
+	default:
+		return s.wakeAgent(req)
 	}
-	return s.wakeAgent(req)
 }
 
 func (s *server) dispatchDeliveryRecovery(req Request) Response {

@@ -440,6 +440,8 @@ lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", 
 wake_timeout = "60s"              # how long a relaunched agent has to get ready
 # wake_model = "sonnet"           # model a woken Claude Code agent resumes on ("keep" keeps original)
 # wake_model_by_name = {"ops/*" = "keep", "routine/*" = "haiku"}  # first match wins
+# restart_launch = {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}
+# restart_prompt = "read your brief and handoff note, then agentbus register <name>"
 # hibernate_exempt = ["ops/*"]    # default: none
 hibernate_policy = "off"          # "dry-run" or "on"
 # hibernate_below = "1.5GiB"      # required before dry-run or on acts
@@ -466,6 +468,9 @@ for a manual wake (`--model keep` forces the original). Example:
 wake_model = "sonnet"
 wake_model_by_name = {"ops/*" = "keep", "routine/*" = "haiku"}
 ```
+
+`agentbus restart <name> [--fresh | --resume] [--model M] [--machine <m>] [--handoff-timeout 10m] [--no-handoff] [--no-resend] [--dry-run]`
+automates the five-step restart sequence (handoff request, `hibernate --hold` park checks, relaunch in the same pane, wait for the new holder, and message accounting for delivered, resent, and still-held messages). See [hibernation and restart](docs/hibernate.md#restart-an-agent).
 
 ## Troubleshooting
 

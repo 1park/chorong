@@ -23,6 +23,8 @@
 //	wake_timeout = "60s"          # how long a woken agent has to get ready
 //	wake_model = "sonnet"         # model a woken Claude Code agent resumes on
 //	wake_model_by_name = {"ops/*" = "keep", "routine/*" = "haiku"}
+//	restart_launch = {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}
+//	restart_prompt = "read your brief and handoff note, then agentbus register <name>"
 //	hold_notice_after = "10m"    # one notice after a hold this long; "0s" sends none
 //	gone_after = "1h"            # a raw handle gone this long: its message expires
 //	hibernate_policy = "dry-run"  # "on" hibernates under memory pressure; "dry-run" only logs
@@ -124,6 +126,12 @@ type Config struct {
 	// WakeModelByName overrides WakeModel for matching names, handles, or
 	// globs, in file order (first match wins).
 	WakeModelByName []WakeModelRule
+	// RestartLaunch maps names, handles, or globs to extra launch flags
+	// used by `agentbus restart --fresh`, in file order.
+	RestartLaunch []RestartLaunchRule
+	// RestartPrompt is the start prompt passed by `agentbus restart --fresh`.
+	// Empty uses the default prompt.
+	RestartPrompt string
 	// HibernatePolicy is hibernate_policy as written when it is "off",
 	// "dry-run", or "on", else empty. Read it through Policy.
 	HibernatePolicy string
@@ -188,6 +196,13 @@ type DialogRule struct {
 type WakeModelRule struct {
 	Pattern string
 	Model   string
+}
+
+// RestartLaunchRule maps a name, handle, or glob pattern to launch flags
+// for `agentbus restart --fresh`.
+type RestartLaunchRule struct {
+	Pattern string   `json:"pattern"`
+	Flags   []string `json:"flags"`
 }
 
 // ValidateWakeModel rejects an empty model or one starting with "-" to
@@ -381,6 +396,7 @@ func Parse(text string) (Config, error) {
 type parseState struct {
 	section             string
 	seenWakeModelByName bool
+	seenRestartLaunch   bool
 	seenDialogRules     bool
 	seenService         bool
 	seenNotify          bool
@@ -420,6 +436,11 @@ func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notif
 				return errors.New("duplicate wake_model_by_name")
 			}
 			state.seenWakeModelByName = true
+		case "restart_launch":
+			if state.seenRestartLaunch {
+				return errors.New("duplicate restart_launch")
+			}
+			state.seenRestartLaunch = true
 		case "dialog_rules":
 			if state.seenDialogRules {
 				return errors.New("duplicate dialog_rules")
@@ -443,6 +464,13 @@ func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notif
 			return err
 		}
 		cfg.WakeModelByName = append(cfg.WakeModelByName, rule)
+		return nil
+	case "restart_launch":
+		rule, err := parseRestartLaunchEntry(line)
+		if err != nil {
+			return err
+		}
+		cfg.RestartLaunch = append(cfg.RestartLaunch, rule)
 		return nil
 	case "dialog_rules":
 		rule, err := parseDialogRuleEntry(line)
@@ -492,6 +520,10 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 		return parseWakeModel(cfg, value)
 	case "wake_model_by_name":
 		return parseUniqueKey(&state.seenWakeModelByName, "wake_model_by_name", func() error { return parseWakeModelByName(cfg, value) })
+	case "restart_launch":
+		return parseUniqueKey(&state.seenRestartLaunch, "restart_launch", func() error { return parseRestartLaunch(cfg, value) })
+	case "restart_prompt":
+		return parseRestartPrompt(cfg, value)
 	case "hibernate_policy", "hibernate_below", "hibernate_target", "hibernate_exempt":
 		return parseHibernateKey(cfg, key, value)
 	case "lease_checkouts", "lease_takeover", "lease_notify", "lease_ignore_procs":
@@ -730,6 +762,70 @@ func parseWakeModelEntry(line string) (WakeModelRule, error) {
 		return WakeModelRule{}, fmt.Errorf("wake_model_by_name[%q]: %w", pattern, err)
 	}
 	return WakeModelRule{Pattern: pattern, Model: model}, nil
+}
+
+// parseRestartPrompt reads restart_prompt, a non-empty quoted string.
+func parseRestartPrompt(cfg *Config, value string) error {
+	raw, rest, ok := parsePatternString(value)
+	if !ok || strings.TrimSpace(raw) == "" || !blankOrComment(rest) {
+		return errors.New(`restart_prompt must be a non-empty string`)
+	}
+	cfg.RestartPrompt = raw
+	return nil
+}
+
+// parseRestartLaunch reads restart_launch = {"team-a/*" = ["--settings", "..."], ...}.
+func parseRestartLaunch(cfg *Config, value string) error {
+	rest, ok := strings.CutPrefix(value, "{")
+	if !ok {
+		return errors.New(`restart_launch must be an inline table, such as {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}`)
+	}
+	for {
+		rest = strings.TrimSpace(rest)
+		if after, done := strings.CutPrefix(rest, "}"); done {
+			if !blankOrComment(after) {
+				return errors.New(`restart_launch must be an inline table, such as {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}`)
+			}
+			return nil
+		}
+		pattern, after, ok := parseTableKey(rest)
+		if !ok || pattern == "" {
+			return errors.New(`restart_launch keys must be non-empty strings, such as "team-a/*"`)
+		}
+		after = strings.TrimSpace(after)
+		after, ok = strings.CutPrefix(after, "=")
+		if !ok {
+			return errors.New(`restart_launch entries must be pattern = ["--flag", ...]`)
+		}
+		flags, after, ok := parseListPrefix(strings.TrimSpace(after))
+		if !ok {
+			return fmt.Errorf(`restart_launch[%q]: value must be a list of non-empty strings`, pattern)
+		}
+		cfg.RestartLaunch = append(cfg.RestartLaunch, RestartLaunchRule{Pattern: pattern, Flags: flags})
+		rest = strings.TrimSpace(after)
+		if after, more := strings.CutPrefix(rest, ","); more {
+			rest = after
+		} else if !strings.HasPrefix(rest, "}") {
+			return errors.New(`restart_launch must be an inline table, such as {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}`)
+		}
+	}
+}
+
+func parseRestartLaunchEntry(line string) (RestartLaunchRule, error) {
+	pattern, after, ok := parseTableKey(line)
+	if !ok || pattern == "" {
+		return RestartLaunchRule{}, errors.New(`restart_launch keys must be non-empty strings, such as "team-a/*"`)
+	}
+	after = strings.TrimSpace(after)
+	after, ok = strings.CutPrefix(after, "=")
+	if !ok {
+		return RestartLaunchRule{}, errors.New("want key = value")
+	}
+	flags, rest, ok := parseListPrefix(strings.TrimSpace(after))
+	if !ok || !blankOrComment(rest) {
+		return RestartLaunchRule{}, fmt.Errorf(`restart_launch[%q]: value must be a list of non-empty strings`, pattern)
+	}
+	return RestartLaunchRule{Pattern: pattern, Flags: flags}, nil
 }
 
 // ValidateDialogRule validates a dialog regex pattern.
@@ -1160,26 +1256,36 @@ func parseName(key, value string) (string, error) {
 // parseList reads ["a", "b"] followed by an optional comment.
 // Every item is a non-empty string.
 func parseList(value string) ([]string, bool) {
+	out, rest, ok := parseListPrefix(value)
+	if !ok || !blankOrComment(rest) {
+		return nil, false
+	}
+	return out, true
+}
+
+// parseListPrefix reads ["a", "b"] and returns the remaining text after "]".
+// Every item is a non-empty string.
+func parseListPrefix(value string) ([]string, string, bool) {
 	rest, ok := strings.CutPrefix(value, "[")
 	if !ok {
-		return nil, false
+		return nil, "", false
 	}
 	out := []string{}
 	for {
 		rest = strings.TrimSpace(rest)
 		if after, done := strings.CutPrefix(rest, "]"); done {
-			return out, blankOrComment(after)
+			return out, after, true
 		}
 		item, after, ok := parseString(rest)
 		if !ok || item == "" {
-			return nil, false
+			return nil, "", false
 		}
 		out = append(out, item)
 		rest = strings.TrimSpace(after)
 		if after, more := strings.CutPrefix(rest, ","); more {
 			rest = after
 		} else if !strings.HasPrefix(rest, "]") {
-			return nil, false
+			return nil, "", false
 		}
 	}
 }
