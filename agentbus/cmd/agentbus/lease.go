@@ -39,7 +39,9 @@ const leaseFlagsHelp = `claim --for <duration> [--urgent] [--why <text>]
          take the checkout if it is free, else join the queue; never
          blocks. Prints "granted until HH:MM; checkout on <branch>"
          ("checkout at <sha> (detached)"; left out when git cannot
-         tell) or "queued, position N (holder X, bid ends HH:MM)". The
+         tell) or "queued, position N (holder X, bid ends HH:MM, ...)"
+         followed by the same holder line status prints (pane state and
+         overdue time). The
          same holder granted again within 1h of a release that switched
          branches gets "(you were on <branch> when you released at
          HH:MM)"; --json adds branch and previous_branch. The wake a
@@ -59,10 +61,14 @@ extend --for <duration>
          over from you: <checkout>; your uncommitted work will be saved
          to <backup ref>" and grants the next waiter as needs-adopt.
          Takeover runs only with lease_takeover = "on"; with "log" (the
-         default) the daemon only logs lease_would_take_over.
+         default) the daemon only logs lease_would_take_over. With
+         lease_notify set, the daemon also messages each listed name on
+         a would-take-over or real takeover (at most once per
+         lease_notify_repeat, default 1h, per holder and reason).
 leave    leave the queue
 status [--all | --guarded]
-         holder, deadline, state, and queue; --all lists every checkout
+         holder (with pane state: busy, idle, gone, or unknown, bid end,
+         and overdue time), state, and queue; --all lists every checkout
          the daemon has seen (default: false, this checkout). Ends with
          "takeover: log" or "takeover: on"; --json has a "takeover"
          field. --guarded only tells whether --path is in a guarded
@@ -374,11 +380,12 @@ func dropLocalCache(env []string, checkout string) {
 func printStatusText(r lease.Reply, env []string, stdout io.Writer) {
 	cfg, _ := hubSettings(env)
 	machine, _ := leaseMachine(cfg, env)
+	now := replyNow(r)
 	for i, s := range r.Leases {
 		if i > 0 {
 			fmt.Fprintln(stdout)
 		}
-		printStatus(stdout, s)
+		printStatus(stdout, s, now)
 		root, local := strings.CutPrefix(s.Checkout, machine+":")
 		if machine == "" || !local {
 			continue
@@ -566,11 +573,15 @@ func printLease(sub string, f leaseFlags, r lease.Reply, branch string, env []st
 		}
 		fmt.Fprintln(stdout, line)
 	case lease.ResultQueued:
-		line := fmt.Sprintf("queued, position %d (holder %s)", r.Position, holderLabel(s.Holder))
+		now := replyNow(r)
+		line := fmt.Sprintf("queued, position %d (holder %s)", r.Position, holderLabel(s.Holder, now))
 		if r.Asked != "" {
 			line += "; asked " + r.Asked + " to finish up and release"
 		}
 		fmt.Fprintln(stdout, line)
+		if s.Holder != nil {
+			fmt.Fprintln(stdout, holderLine(s.Holder, now))
+		}
 		printWith(stdout, s.With)
 	case lease.ResultPaused:
 		fmt.Fprintf(stdout, "paused %s\n", s.Checkout)
@@ -618,7 +629,7 @@ func printCheck(jsonOut bool, r lease.Reply, stdout, stderr io.Writer) int {
 	s := r.Lease
 	out := checkJSON{Allowed: r.Result == lease.ResultAllowed, Guarded: true, Checkout: s.Checkout}
 	if !out.Allowed {
-		out.Reason = denyReason(*s, r.Caller)
+		out.Reason = denyReason(*s, r.Caller, replyNow(r))
 	}
 	if jsonOut {
 		writeJSON(stdout, out)
@@ -632,7 +643,7 @@ func printCheck(jsonOut bool, r lease.Reply, stdout, stderr io.Writer) int {
 }
 
 // denyReason is the one-line reason lease check gives.
-func denyReason(s lease.Status, caller string) string {
+func denyReason(s lease.Status, caller string, now time.Time) string {
 	const hint = "claim it with: agentbus lease claim --for <duration>"
 	switch {
 	case s.Holder == nil:
@@ -640,21 +651,53 @@ func denyReason(s lease.Status, caller string) string {
 	case s.State == lease.StateNeedsAdopt && s.Holder.Handle == caller:
 		return s.Checkout + " needs adopt before any change; run: agentbus lease adopt"
 	case s.State == lease.StateNeedsAdopt:
-		return s.Checkout + " needs adopt by " + who(s.Holder.Handle, s.Holder.Name) + "; " + hint
+		return s.Checkout + " needs adopt by " + holderLabel(s.Holder, now) + "; " + hint
 	case s.Holder.Handle == lease.UserHolder:
 		return s.Checkout + " is paused by the user; " + hint
 	default:
-		return s.Checkout + " is held by " + holderLabel(s.Holder) + "; " + hint
+		return s.Checkout + " is held by " + holderLabel(s.Holder, now) + "; " + hint
 	}
 }
 
-// holderLabel is the holder and, when it has one, its bid's end.
-func holderLabel(h *lease.HolderView) string {
+// holderLabel is the holder, its bid end (and overdue time), and its pane state.
+func holderLabel(h *lease.HolderView, now time.Time) string {
 	out := who(h.Handle, h.Name)
 	if h.Deadline != "" {
 		out += ", bid ends " + clock(h.Deadline)
+		if ov := lease.Overdue(h.Deadline, now); ov != "" {
+			out += ", overdue by " + ov
+		}
+	}
+	if h.Pane != "" {
+		out += ", pane " + string(h.Pane)
 	}
 	return out
+}
+
+func holderLine(h *lease.HolderView, now time.Time) string {
+	line := "holder: " + who(h.Handle, h.Name) + ", since " + clock(h.Since)
+	if h.Deadline != "" {
+		line += ", bid ends " + clock(h.Deadline)
+		if ov := lease.Overdue(h.Deadline, now); ov != "" {
+			line += ", overdue by " + ov
+		}
+	}
+	if h.Pane != "" {
+		line += ", pane " + string(h.Pane)
+	}
+	if h.Why != "" {
+		line += ", why: " + h.Why
+	}
+	return line
+}
+
+func replyNow(r lease.Reply) time.Time {
+	if r.Now != "" {
+		if ts, err := time.Parse(time.RFC3339, r.Now); err == nil {
+			return ts
+		}
+	}
+	return time.Now()
 }
 
 func who(handle, name string) string {
@@ -664,17 +707,10 @@ func who(handle, name string) string {
 	return name + " (" + handle + ")"
 }
 
-func printStatus(w io.Writer, s lease.Status) {
+func printStatus(w io.Writer, s lease.Status, now time.Time) {
 	fmt.Fprintf(w, "%s: %s\n", s.Checkout, s.State)
 	if h := s.Holder; h != nil {
-		line := "holder: " + who(h.Handle, h.Name) + ", since " + clock(h.Since)
-		if h.Deadline != "" {
-			line += ", bid ends " + clock(h.Deadline)
-		}
-		if h.Why != "" {
-			line += ", why: " + h.Why
-		}
-		fmt.Fprintln(w, line)
+		fmt.Fprintln(w, holderLine(h, now))
 	}
 	if s.BackupRef != "" {
 		fmt.Fprintf(w, "backup: %s\n", s.BackupRef)

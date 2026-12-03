@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,8 @@ type Reply struct {
 	// Takeover is the daemon's effective lease_takeover on a status
 	// reply: "log" or "on". An older daemon leaves it empty.
 	Takeover TakeoverMode `json:"takeover,omitempty"`
+	// Now is the daemon's clock when the reply was built, RFC3339.
+	Now string `json:"now,omitempty"`
 	// Asked is the holder a pause asked to finish up and release.
 	Asked string `json:"asked,omitempty"`
 	// PreviousBranch is the branch a claim's caller was on when its
@@ -168,6 +171,7 @@ type HolderView struct {
 	Since    string `json:"since"`
 	Deadline string `json:"deadline"`
 	Why      string `json:"why"`
+	Pane     Pane   `json:"pane,omitempty"`
 }
 
 // WaiterView is one queue entry in Status.
@@ -264,12 +268,16 @@ type holder struct {
 	// because lease_takeover is "log". Zero means not logged yet; it is
 	// logged once per holder until the holder answers.
 	WouldTakeOverAt time.Time `json:"wouldTakeOverAt,omitzero"`
+	// Notified maps canonical takeover reason to when a lease_notify
+	// alert was last emitted for this holder.
+	Notified map[string]time.Time `json:"notified,omitempty"`
 }
 
 // answered resets the check-in timers: the holder answered with a claim
 // or an extend.
 func (h *holder) answered() {
 	h.CheckedIn, h.SilentSince, h.TakeoverAt, h.WouldTakeOverAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+	h.Notified = nil
 }
 
 type waiter struct {
@@ -712,6 +720,7 @@ func (r *record) clone() *record {
 	c := *r
 	if r.Holder != nil {
 		h := *r.Holder
+		h.Notified = maps.Clone(r.Holder.Notified)
 		c.Holder = &h
 	}
 	c.Queue = slices.Clone(r.Queue)
@@ -735,6 +744,23 @@ func Short(d time.Duration) string {
 		s = strings.TrimSuffix(s, "0m")
 	}
 	return s
+}
+
+// Overdue returns how far now is past an RFC3339 deadline, formatted with Short
+// rounded to the second, or "" when deadline is empty, invalid, or not passed.
+func Overdue(deadline string, now time.Time) string {
+	if deadline == "" || now.IsZero() {
+		return ""
+	}
+	ts, err := time.Parse(time.RFC3339, deadline)
+	if err != nil {
+		return ""
+	}
+	d := now.Sub(ts).Round(time.Second)
+	if d <= 0 {
+		return ""
+	}
+	return Short(d)
 }
 
 func stamp(ts time.Time) string {

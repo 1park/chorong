@@ -187,6 +187,29 @@ func TestParseLeaseTakeover(t *testing.T) {
 	}
 }
 
+func TestParseLeaseNotify(t *testing.T) {
+	got, err := Parse("lease_notify = [\"ops/coord\", \"ops/watcher\"]  # alert these\nlease_notify_repeat = \"30m\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ops/coord", "ops/watcher"}; !reflect.DeepEqual(got.LeaseNotify, want) {
+		t.Fatalf("LeaseNotify = %q, want %q", got.LeaseNotify, want)
+	}
+	if got.LeaseNotifyRepeat != 30*time.Minute {
+		t.Fatalf("LeaseNotifyRepeat = %v, want 30m", got.LeaseNotifyRepeat)
+	}
+	empty, err := Parse("lease_notify = []\n")
+	if err != nil || len(empty.LeaseNotify) != 0 {
+		t.Fatalf("empty lease_notify = %+v, %v", empty.LeaseNotify, err)
+	}
+	if _, err := Parse("lease_notify = \"ops/coord\"\n"); err == nil || !strings.Contains(err.Error(), "lease_notify must be a list") {
+		t.Fatalf("not a list: %v", err)
+	}
+	if _, err := Parse("lease_notify_repeat = \"0s\"\n"); err == nil || !strings.Contains(err.Error(), "lease_notify_repeat must be a positive duration") {
+		t.Fatalf("zero repeat: %v", err)
+	}
+}
+
 func TestParseEmpty(t *testing.T) {
 	got, err := Parse("\n# nothing\n")
 	if err != nil || !reflect.DeepEqual(got, Config{}) {

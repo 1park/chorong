@@ -186,7 +186,7 @@ func hookDecide(ctx context.Context, env []string, checks []lease.Args, route fu
 			_ = cache.Put(key, pane, started)
 			continue
 		}
-		return denyReason(*r.Lease, r.Caller), true
+		return denyReason(*r.Lease, r.Caller, replyNow(r)), true
 	}
 	return "", false
 }

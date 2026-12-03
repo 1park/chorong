@@ -33,10 +33,10 @@ agentbus lease install-hook
 
 | Subcommand | What it does |
 |------------|--------------|
-| `claim --for <d> [--urgent] [--why <text>]` | Take a free checkout, or join its queue. Never blocks. Prints `granted until HH:MM; checkout on <branch>` (or `checkout at <sha> (detached)`) or `queued, position N (holder X, bid ends HH:MM)`. Re-claimed by the same holder within 1 hour of a release that switched branches, it adds `(you were on <branch> when you released at HH:MM)`; `--json` adds `branch` and `previous_branch`. |
+| `claim --for <d> [--urgent] [--why <text>]` | Take a free checkout, or join its queue. Never blocks. Prints `granted until HH:MM; checkout on <branch>` (or `checkout at <sha> (detached)`) or `queued, position N (holder X, bid ends HH:MM, ...)` followed by the same `holder:` line `status` prints (showing pane state and overdue time). Re-claimed by the same holder within 1 hour of a release that switched branches, it adds `(you were on <branch> when you released at HH:MM)`; `--json` adds `branch` and `previous_branch`. |
 | `extend --for <d>` | Holder only. Move the soft deadline to now plus `--for`. |
 | `leave` | Leave the queue. |
-| `status [--all]`, `status --guarded` | Holder, deadline, state, and queue. `--all` lists every checkout the daemon has seen. `--guarded` only tells whether `--path` is in a guarded checkout, from this machine's `lease_checkouts`, without contacting the daemon or hub; it exits 0 either way, and `--json` prints `{"guarded": true, "checkout": "<key>"}` or `{"guarded": false}`. Tools such as prsync use it to skip unguarded checkouts. |
+| `status [--all]`, `status --guarded` | Holder (with live pane state `busy`, `idle`, `gone`, or `unknown`, bid end, and `overdue by X`), state, and queue. `--all` lists every checkout the daemon has seen. `--guarded` only tells whether `--path` is in a guarded checkout, from this machine's `lease_checkouts`, without contacting the daemon or hub; it exits 0 either way, and `--json` prints `{"guarded": true, "checkout": "<key>"}` or `{"guarded": false}`. Tools such as prsync use it to skip unguarded checkouts. |
 | `check` | Exit 0 when you hold the lease or the path is not guarded, 1 with a one-line reason when you do not, 3 when it cannot tell. |
 | `release` | Holder only. Leave the checkout clean on the default branch and hand it to the next waiter. See [Release](#release). |
 | `adopt [--force]` | The needs-adopt holder, or the user. Save leftovers to a backup ref, then reset the checkout. See [Takeover and adopt](#takeover-and-adopt). |
@@ -89,7 +89,8 @@ when the checkout is free. `name` is the registered name, or empty.
 ```json
 {"checkout": "local:/home/u/src/repo", "state": "held",
  "holder": {"handle": "...", "name": "...", "since": "RFC3339",
-            "deadline": "RFC3339", "why": "..."},
+            "deadline": "RFC3339", "why": "...",
+            "pane": "busy|idle|gone|unknown (agent holders only)"},
  "queue": [{"handle": "...", "name": "...", "urgent": false,
             "for": "40m", "since": "RFC3339"}],
  "backup_ref": "... (only when there is one)",
@@ -219,6 +220,8 @@ lease_check_interval = "2m"   # how often, and how far a working holder is exten
 lease_checkin_repeat = "15m"  # least time between check-ins
 lease_idle_grace = "5m"       # idle and silent this long: take over
 lease_takeover = "log"        # "on" carries out takeovers; "log" (default) only logs them
+lease_notify = ["ops/coord"]  # bus names told on would-take-over or real takeover (default: none)
+lease_notify_repeat = "1h"    # least time between repeat lease_notify alerts
 ```
 
 ## Staged rollout: `lease_takeover`
@@ -232,10 +235,19 @@ daemon still starts.
 
 With `"log"`, a takeover the daemon would carry out is not: the state,
 the holder, and the queue stay as they are, no backup ref is named, and
-nobody gets a message or a decide note. Instead the daemon logs one
+nobody gets a takeover message or a decide note. Instead the daemon logs one
 `lease_would_take_over` event with the checkout, the holder, the reason,
 and the first waiter. It logs it once per holder: again only after the
 holder claims or extends, the holder changes, or the lease is released.
+When `lease_notify` lists bus names (or handles), the daemon sends one
+bus message to each name whenever it decides a would-take-over in `"log"`
+mode or carries out a real takeover in `"on"` mode. Each notice includes
+the checkout, holder handle and name, reason (`pane gone`, `adopter pane gone`,
+or idle past the bid), how far past the bid (`overdue by X`), the first
+waiter, and the exact command to act (`agentbus lease pause --path ...` or
+`agentbus lease adopt --path ...`). Notices are deduplicated per holder
+and reason and repeat at most once per `lease_notify_repeat` (default `1h`).
+With `lease_notify` empty or unset, no bus notice is sent.
 A takeover that a run with `"on"` decided but did not carry out is not
 carried out either. Everything else stays on: check-ins, silent
 auto-extend, granting a dirty free checkout as `needs-adopt`, and ~lease

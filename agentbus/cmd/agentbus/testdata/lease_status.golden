@@ -6,7 +6,8 @@
     "name": "ops/alice",
     "since": "2026-11-10T09:00:00Z",
     "deadline": "2026-11-10T09:40:00Z",
-    "why": "issue 623"
+    "why": "issue 623",
+    "pane": "busy"
   },
   "queue": [
     {
@@ -35,7 +36,8 @@
       "name": "ops/alice",
       "since": "2026-11-10T09:00:00Z",
       "deadline": "2026-11-10T09:40:00Z",
-      "why": "issue 623"
+      "why": "issue 623",
+      "pane": "busy"
     },
     "queue": [
       {

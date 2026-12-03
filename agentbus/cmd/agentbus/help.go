@@ -480,6 +480,12 @@ Config ($XDG_CONFIG_HOME/agentbus/config.toml):
   lease_takeover = "log"  read by the daemon: "on" carries out takeovers;
                           "log" (the default, and any invalid value) only
                           logs lease_would_take_over once per holder
+  lease_notify = ["ops/coord"]
+                          read by the daemon: bus names sent a message on a
+                          would-take-over or real takeover (default: none)
+  lease_notify_repeat = "1h"
+                          read by the daemon: least time between repeat
+                          lease_notify alerts for the same holder and reason
   lease_ignore_procs = ["zsh", "claude"]
                           programs whose working directory in the checkout
                           does not block lease adopt; replaces the default

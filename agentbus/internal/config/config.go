@@ -16,6 +16,8 @@
 //	lease_checkin_repeat = "15m"  # least time between check-ins
 //	lease_idle_grace = "5m"       # idle and silent this long: take over
 //	lease_takeover = "log"        # "on" carries takeovers out; "log" only logs them
+//	lease_notify = ["ops/coord"]  # bus names told on would-take-over or takeover
+//	lease_notify_repeat = "1h"    # least time between repeat lease_notify alerts
 //	lease_ignore_procs = ["zsh", "claude"]  # adopt's process check ignores these
 //	hibernate_exempt = ["ops/*"]  # names, handles, or globs hibernate never stops
 //	wake_timeout = "60s"          # how long a woken agent has to get ready
@@ -104,6 +106,12 @@ type Config struct {
 	// LeaseTakeover is lease_takeover as written when it is "log" or
 	// "on", else empty. Read it through TakeoverMode.
 	LeaseTakeover string
+	// LeaseNotify are bus names or handles sent a message when the daemon
+	// decides a would-take-over or carries out a takeover. Empty sends none.
+	LeaseNotify []string
+	// LeaseNotifyRepeat is the least time between repeat lease_notify
+	// messages for the same holder and reason. Zero uses the default (1h).
+	LeaseNotifyRepeat time.Duration
 	// HibernateExempt are names, handles, or globs over them that
 	// agentbus hibernate never stops.
 	HibernateExempt []string
@@ -473,7 +481,7 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 	switch key {
 	case "machines":
 		return parseMachines(cfg, value)
-	case "remote_timeout", "list_liveness_max_age", "lease_check_interval", "lease_checkin_repeat", "lease_idle_grace", "wake_timeout",
+	case "remote_timeout", "list_liveness_max_age", "lease_check_interval", "lease_checkin_repeat", "lease_idle_grace", "lease_notify_repeat", "wake_timeout",
 		"hibernate_min_idle", "hibernate_interval", "hold_notice_after", "gone_after", "verify_delivery_within", "stale_composer_after", "hibernate_warn_within":
 		return parseDurationKey(cfg, key, value)
 	case "auth_error_patterns", "composer_placeholders", "expect_reply_senders":
@@ -486,7 +494,7 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 		return parseUniqueKey(&state.seenWakeModelByName, "wake_model_by_name", func() error { return parseWakeModelByName(cfg, value) })
 	case "hibernate_policy", "hibernate_below", "hibernate_target", "hibernate_exempt":
 		return parseHibernateKey(cfg, key, value)
-	case "lease_checkouts", "lease_takeover", "lease_ignore_procs":
+	case "lease_checkouts", "lease_takeover", "lease_notify", "lease_ignore_procs":
 		return parseLeaseKey(cfg, key, value)
 	case "hub", "machine", "hub_socket", "ssh_identity_agent", "ssh_agent_socket", "herdr_path", "jobs_policy":
 		return parseHubKey(cfg, key, value)
@@ -614,6 +622,8 @@ func parseLeaseKey(cfg *Config, key, value string) error {
 	case "lease_takeover":
 		parseLeaseTakeover(cfg, value)
 		return nil
+	case "lease_notify":
+		return parseStringList(&cfg.LeaseNotify, key, value, `["ops/coord"]`)
 	default:
 		return parseLeaseIgnoreProcs(cfg, value)
 	}
@@ -935,6 +945,8 @@ func parseDurationKey(cfg *Config, key, value string) error {
 		return parseDuration(&cfg.LeaseCheckinRepeat, key, value, "15m")
 	case "lease_idle_grace":
 		return parseDuration(&cfg.LeaseIdleGrace, key, value, "5m")
+	case "lease_notify_repeat":
+		return parseDuration(&cfg.LeaseNotifyRepeat, key, value, "1h")
 	case "hibernate_min_idle":
 		return parseDuration(&cfg.HibernateMinIdle, key, value, "30m")
 	case "hibernate_interval":

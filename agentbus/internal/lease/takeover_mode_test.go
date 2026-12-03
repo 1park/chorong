@@ -156,3 +156,121 @@ func TestObserveLogOnlyDoesNotRetryAPendingTakeover(t *testing.T) {
 		t.Fatalf("status = %+v", s)
 	}
 }
+
+func TestObserveLogOnlyNotifyGoneDeduplicatesAndRepeatsAfterInterval(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{now: t0()}
+	names := map[string]string{alice: "ops/alice", bob: "ops/bob"}
+	tbl, err := Open(dir, eventlog.Open(dir), c.Now, func(h string) string { return names[h] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	mustClaim(t, tbl, bob, Args{For: "20m"})
+
+	tm := logTiming
+	tm.NotifyRepeat = 30 * time.Minute
+	c.now = t0().Add(10 * time.Minute)
+	d, err := tbl.Observe(Watch{Checkout: key, Holder: alice}, PaneGone, tm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{key, "ops/alice", alice, "pane gone", "ops/bob", bob, "agentbus lease pause --path /home/u/src/repo"} {
+		if !strings.Contains(d.Notify, want) {
+			t.Errorf("first notify = %q, missing %q", d.Notify, want)
+		}
+	}
+	// Within the repeat interval: suppressed.
+	for _, m := range []int{12, 20, 39} {
+		c.now = t0().Add(time.Duration(m) * time.Minute)
+		d, err := tbl.Observe(Watch{Checkout: key, Holder: alice}, PaneGone, tm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Notify != "" {
+			t.Fatalf("at %dm within repeat interval: got unexpected notify %q", m, d.Notify)
+		}
+	}
+	// After the 30m repeat interval (40m since t0 = 30m since 10m): repeats.
+	c.now = t0().Add(40 * time.Minute)
+	d, err = tbl.Observe(Watch{Checkout: key, Holder: alice}, PaneGone, tm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(d.Notify, "pane gone") {
+		t.Fatalf("repeat notify = %q, want pane gone notice", d.Notify)
+	}
+}
+
+func TestObserveLogOnlyNotifyIdleReportsOverdueAndDeduplicatesAcrossTicks(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{now: t0()}
+	names := map[string]string{alice: "ops/alice", bob: "ops/bob"}
+	tbl, err := Open(dir, eventlog.Open(dir), c.Now, func(h string) string { return names[h] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	mustClaim(t, tbl, bob, Args{For: "20m"})
+	deadline := t0().Add(40 * time.Minute)
+
+	// At deadline: check-in sent, silence starts, no notice yet.
+	c.now = deadline
+	if d := observeLog(t, tbl, PaneIdle); d.Notify != "" {
+		t.Fatalf("notify at deadline = %q", d.Notify)
+	}
+	// At deadline+5m (grace reached): notice sent with overdue by 5m.
+	c.now = deadline.Add(5 * time.Minute)
+	d := observeLog(t, tbl, PaneIdle)
+	for _, want := range []string{key, "ops/alice", alice, "idle", "overdue by 5m", "ops/bob", bob, "agentbus lease pause --path /home/u/src/repo"} {
+		if !strings.Contains(d.Notify, want) {
+			t.Errorf("idle notify = %q, missing %q", d.Notify, want)
+		}
+	}
+	// Subsequent ticks within the default 1h interval do not repeat even though silence grows.
+	for _, m := range []int{7, 15} {
+		c.now = deadline.Add(time.Duration(m) * time.Minute)
+		if d := observeLog(t, tbl, PaneIdle); d.Notify != "" {
+			t.Fatalf("at deadline+%dm: unexpected repeat notify %q", m, d.Notify)
+		}
+	}
+	// A different reason (pane gone) is NOT suppressed by the idle notice.
+	c.now = deadline.Add(20 * time.Minute)
+	d = observeLog(t, tbl, PaneGone)
+	if !strings.Contains(d.Notify, "pane gone") || !strings.Contains(d.Notify, "overdue by 20m") {
+		t.Fatalf("reason change notify = %q, want pane gone and overdue by 20m", d.Notify)
+	}
+	// Still within 1h of the first idle notice: idle stays suppressed.
+	c.now = deadline.Add(64 * time.Minute)
+	if d := observeLog(t, tbl, PaneIdle); d.Notify != "" {
+		t.Fatalf("at deadline+64m: unexpected repeat notify %q", d.Notify)
+	}
+	// After 1h from the first idle notice (deadline+65m), idle repeats with updated overdue.
+	c.now = deadline.Add(65 * time.Minute)
+	d = observeLog(t, tbl, PaneIdle)
+	if !strings.Contains(d.Notify, "overdue by 1h5m") {
+		t.Fatalf("hourly repeat notify = %q, want overdue by 1h5m", d.Notify)
+	}
+}
+
+func TestTakeOverBuildsNotifyMessage(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{now: t0()}
+	names := map[string]string{alice: "ops/alice", bob: "ops/bob"}
+	tbl, err := Open(dir, eventlog.Open(dir), c.Now, func(h string) string { return names[h] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	mustClaim(t, tbl, bob, Args{For: "20m"})
+	c.now = t0().Add(45 * time.Minute)
+	tk, err := tbl.TakeOver(Watch{Checkout: key, Holder: alice}, "idle and silent for 5m after the check-in", func(string) bool { return false })
+	if err != nil || !tk.Done {
+		t.Fatalf("TakeOver = %+v, %v", tk, err)
+	}
+	for _, want := range []string{key, "ops/alice", alice, "idle", "overdue by 5m", "ops/bob", bob, tk.BackupRef, "agentbus lease adopt --path /home/u/src/repo"} {
+		if !strings.Contains(tk.Notify, want) {
+			t.Errorf("takeover notify = %q, missing %q", tk.Notify, want)
+		}
+	}
+}

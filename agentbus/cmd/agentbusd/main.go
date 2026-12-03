@@ -86,6 +86,12 @@ Config file ($XDG_CONFIG_HOME/agentbus/config.toml, optional):
                           and keeps check-ins, auto-extend and adopt.
                           Missing or any other value is "log", with a
                           warning for an invalid one (default: log)
+  lease_notify = ["ops/coord"]
+                          bus names (or handles) sent a message on a
+                          would-take-over or real takeover (default: none)
+  lease_notify_repeat = "1h"
+                          least time between repeat lease_notify alerts
+                          for the same holder and reason (default: 1h)
   wake_timeout = "60s"    how long a hibernated agent relaunched on
                           delivery or by 'agentbus wake' has to become idle
                           or done in its pane (default: 60s)
@@ -229,6 +235,7 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 		ListLivenessMaxAge: cfg.ListLivenessMaxAge,
 		HubCaller:          herdr.HubCaller,
 		LeaseTiming:        leaseTiming(cfg, stderr),
+		LeaseNotify:        cfg.LeaseNotify,
 		Notify:             notifyFn,
 		// The policy runs only in this daemon, so only on a machine that
 		// is not in hub mode: it measures and stops this machine's agents.
@@ -269,10 +276,11 @@ func leaseTiming(cfg config.Config, stderr io.Writer) lease.Timing {
 	mode := cfg.TakeoverMode()
 	fmt.Fprintf(stderr, "agentbusd: lease_takeover=%s\n", mode)
 	return lease.Timing{
-		Interval: cfg.LeaseCheckInterval,
-		Repeat:   cfg.LeaseCheckinRepeat,
-		Grace:    cfg.LeaseIdleGrace,
-		Takeover: lease.TakeoverMode(mode),
+		Interval:     cfg.LeaseCheckInterval,
+		Repeat:       cfg.LeaseCheckinRepeat,
+		Grace:        cfg.LeaseIdleGrace,
+		NotifyRepeat: cfg.LeaseNotifyRepeat,
+		Takeover:     lease.TakeoverMode(mode),
 	}
 }
 

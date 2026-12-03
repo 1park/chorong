@@ -29,6 +29,8 @@ type Takeover struct {
 	Skipped []string
 	// Lease is the checkout after the takeover.
 	Lease Status
+	// Notify is the alert message for lease_notify recipients.
+	Notify string
 }
 
 // BackupRef names the ref adopt saves leftovers to: the UTC time and the
@@ -95,6 +97,7 @@ func (t *Table) TakeOver(w Watch, reason string, gone func(handle string) bool) 
 		if !paneHolder(h) || h.Handle != w.Holder || !takeable(rec.State) {
 			return Reply{}, nil, nil
 		}
+		oldHolder := *h
 		tk = Takeover{Done: true, From: h.Handle, FromHeld: rec.State != StateNeedsAdopt}
 		if tk.FromHeld || rec.BackupRef == "" {
 			who := t.names(h.Handle)
@@ -125,6 +128,7 @@ func (t *Table) TakeOver(w Watch, reason string, gone func(handle string) bool) 
 		if tk.To == "" {
 			events[0].Detail += "; nobody waiting, unassigned"
 		}
+		tk.Notify = t.alertText(w.Checkout, &oldHolder, StateNeedsAdopt, reason, tk.To, rec.BackupRef, true, now)
 		return Reply{}, events, nil
 	})
 	if err != nil {

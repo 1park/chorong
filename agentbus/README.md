@@ -433,6 +433,8 @@ lease_check_interval = "2m"       # how often, and how far a working holder is e
 lease_checkin_repeat = "15m"      # least time between check-ins
 lease_idle_grace = "5m"           # idle and silent this long: take over
 lease_takeover = "log"            # "on" carries takeovers out; "log" only logs them
+# lease_notify = ["ops/coord"]    # bus names told on would-take-over or real takeover
+lease_notify_repeat = "1h"        # least time between repeat lease_notify alerts
 lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", "emacs", "vim", "nvim", "less", "agentbus"]
 
 wake_timeout = "60s"              # how long a relaunched agent has to get ready

@@ -289,11 +289,11 @@ func TestObserveTimersSurviveARestart(t *testing.T) {
 
 func TestTimingDefaults(t *testing.T) {
 	got := Timing{}.WithDefaults()
-	want := Timing{Interval: 2 * time.Minute, Repeat: 15 * time.Minute, Grace: 5 * time.Minute, Takeover: TakeoverLog}
+	want := Timing{Interval: 2 * time.Minute, Repeat: 15 * time.Minute, Grace: 5 * time.Minute, NotifyRepeat: time.Hour, Takeover: TakeoverLog}
 	if got != want {
 		t.Fatalf("defaults = %+v", got)
 	}
-	custom := Timing{Interval: time.Minute, Repeat: time.Hour, Grace: time.Second, Takeover: TakeoverOn}
+	custom := Timing{Interval: time.Minute, Repeat: time.Hour, Grace: time.Second, NotifyRepeat: 30 * time.Minute, Takeover: TakeoverOn}
 	if got := custom.WithDefaults(); got != custom {
 		t.Fatalf("custom = %+v", got)
 	}

@@ -21,10 +21,16 @@ func JobHolder(id string) string { return jobHolderPrefix + id }
 // over. Its heartbeat in the job queue stands for the soft deadline.
 func IsJobHolder(handle string) bool { return strings.HasPrefix(handle, jobHolderPrefix) }
 
+// IsPaneHolder reports whether handle belongs to an agent in a pane: not
+// the user and not a job.
+func IsPaneHolder(handle string) bool {
+	return handle != "" && handle != UserHolder && !IsJobHolder(handle)
+}
+
 // paneHolder reports whether h is an agent in a pane: not the user, and
 // not a job.
 func paneHolder(h *holder) bool {
-	return h != nil && h.Handle != UserHolder && !IsJobHolder(h.Handle)
+	return h != nil && IsPaneHolder(h.Handle)
 }
 
 // ClaimForJob grants a free checkout to job id, with why naming the

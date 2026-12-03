@@ -484,3 +484,103 @@ func TestLeaseHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaseStatusShowsHolderPaneStateAndOverdue(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	var clockMu sync.Mutex
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	w.cfg.Now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	mustCmd(t, []string{"register", "ops/alice", "--when", "working"}, w.as("p1"))
+	w.mustLease(t, "p1", "claim", "--for", "40m", "--why", "issue 28")
+
+	status := w.mustLease(t, "p1", "status")
+	for _, want := range []string{"holder: ops/alice (" + leaseAlice + ")", "bid ends ", "pane busy", "why: issue 28"} {
+		if !strings.Contains(status, want) {
+			t.Errorf("busy status missing %q:\n%s", want, status)
+		}
+	}
+	if strings.Contains(status, "overdue by") {
+		t.Errorf("status before deadline should not say overdue:\n%s", status)
+	}
+
+	// Idle and 10m past the 09:40 bid end.
+	clockMu.Lock()
+	now = time.Date(2026, 11, 10, 9, 50, 0, 0, time.UTC)
+	clockMu.Unlock()
+	w.ad.Reach[leaseAlice] = adapter.StateIdle
+	status = w.mustLease(t, "p2", "status")
+	for _, want := range []string{"pane idle", "overdue by 10m"} {
+		if !strings.Contains(status, want) {
+			t.Errorf("idle overdue status missing %q:\n%s", want, status)
+		}
+	}
+
+	// Unknown pane state.
+	w.ad.Reach[leaseAlice] = adapter.StateUnknown
+	status = w.mustLease(t, "p2", "status")
+	if !strings.Contains(status, "pane unknown") {
+		t.Errorf("unknown status missing 'pane unknown':\n%s", status)
+	}
+
+	// Gone pane state.
+	delete(w.ad.Reach, leaseAlice)
+	status = w.mustLease(t, "p2", "status")
+	for _, want := range []string{"pane gone", "overdue by 10m"} {
+		if !strings.Contains(status, want) {
+			t.Errorf("gone status missing %q:\n%s", want, status)
+		}
+	}
+}
+
+func TestLeaseQueuedClaimPrintsHolderLine(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	var clockMu sync.Mutex
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	w.cfg.Now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	mustCmd(t, []string{"register", "ops/alice", "--when", "working"}, w.as("p1"))
+	w.mustLease(t, "p1", "claim", "--for", "40m", "--why", "issue 28")
+
+	clockMu.Lock()
+	now = time.Date(2026, 11, 10, 9, 50, 0, 0, time.UTC)
+	clockMu.Unlock()
+	delete(w.ad.Reach, leaseAlice)
+
+	status := w.mustLease(t, "p2", "status")
+	var wantHolderLine string
+	for _, line := range strings.Split(status, "\n") {
+		if strings.HasPrefix(line, "holder: ") {
+			wantHolderLine = line
+			break
+		}
+	}
+	if wantHolderLine == "" {
+		t.Fatalf("status has no holder line:\n%s", status)
+	}
+
+	claimOut := w.mustLease(t, "p2", "claim", "--for", "20m")
+	if !strings.Contains(claimOut, "queued, position 1") {
+		t.Fatalf("queued claim = %q", claimOut)
+	}
+	if !strings.Contains(claimOut, wantHolderLine) {
+		t.Fatalf("queued claim =\n%s\nwant holder line:\n%s", claimOut, wantHolderLine)
+	}
+
+	code, _, stderr := w.lease(t, "p2", "check")
+	if code != 1 || !strings.Contains(stderr, "pane gone") || !strings.Contains(stderr, "overdue by 10m") {
+		t.Fatalf("denied check = %d %q", code, stderr)
+	}
+}

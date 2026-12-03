@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +54,9 @@ type Config struct {
 	// defaults. Its Takeover is lease_takeover: takeovers are carried out
 	// only when it is lease.TakeoverOn, and only logged otherwise.
 	LeaseTiming lease.Timing
+	// LeaseNotify are bus names (or handles) sent a message when the
+	// daemon decides a would-take-over or carries out a real takeover.
+	LeaseNotify []string
 	// LeaseTicks, when not nil, drives the soft-deadline checks instead
 	// of a ticker at LeaseTiming.Interval.
 	LeaseTicks <-chan time.Time
@@ -486,7 +490,8 @@ func newServer(ctx context.Context, stateDir string, cfg Config, lg *eventlog.Lo
 	queue.SetPolicy(cfg.JobPolicy)
 	srv := &server{
 		ctx: ctx, reg: reg, box: box, log: lg, leases: leases, jobs: queue,
-		adapters: cfg.Adapters, timing: cfg.LeaseTiming.WithDefaults(), notify: cfg.Notify,
+		adapters: cfg.Adapters, timing: cfg.LeaseTiming.WithDefaults(),
+		leaseNotify: slices.Clone(cfg.LeaseNotify), notify: cfg.Notify,
 		clock: cfg.Now, dialogRules: cfg.DialogRules,
 		revision: cmp.Or(cfg.Revision, version.ReadInfo().Revision()),
 	}
@@ -580,16 +585,17 @@ func openState(dir string, cfg Config, lg *eventlog.Log) (*registry.Registry, *m
 }
 
 type server struct {
-	ctx       context.Context
-	reg       *registry.Registry
-	box       *mailbox.Mailbox
-	log       *eventlog.Log
-	leases    *lease.Table
-	jobs      *jobs.Store
-	adapters  []adapter.Adapter
-	hubCaller func(string) (string, error)
-	timing    lease.Timing
-	notify    func(text string)
+	ctx         context.Context
+	reg         *registry.Registry
+	box         *mailbox.Mailbox
+	log         *eventlog.Log
+	leases      *lease.Table
+	jobs        *jobs.Store
+	adapters    []adapter.Adapter
+	hubCaller   func(string) (string, error)
+	timing      lease.Timing
+	leaseNotify []string
+	notify      func(text string)
 	// leaseCache is the lease hook's cache of "you hold it" answers on
 	// this machine. A change that can take that answer away drops it.
 	leaseCache leasecache.Cache
@@ -880,7 +886,11 @@ func (s *server) leaseOp(req Request, args lease.Args) Response {
 	switch req.Op {
 	case "lease-status":
 		r, err := s.leases.Status(args)
-		r.Takeover = s.timing.Takeover
+		if err == nil {
+			r.Takeover = s.timing.Takeover
+			r.Now = s.now().UTC().Format(time.RFC3339)
+			s.fillHolderPanes(r.Leases)
+		}
 		return leaseResponse(r, err)
 	case "lease-adopt-begin", "lease-adopt":
 		return s.leaseAdopt(req, args)
@@ -896,12 +906,18 @@ func (s *server) leaseOp(req Request, args lease.Args) Response {
 	case "lease-claim":
 		r, err = s.leases.Claim(caller, args)
 		s.tellWaiting(r)
+		if err == nil && r.Result == lease.ResultQueued {
+			s.fillHolderPane(r.Lease)
+		}
 	case "lease-extend":
 		r, err = s.leases.Extend(caller, args)
 	case "lease-leave":
 		r, err = s.leases.Leave(caller, args)
 	case "lease-check":
 		r, err = s.leaseCheck(req, caller, args)
+		if err == nil && r.Result == lease.ResultDenied {
+			s.fillHolderPane(r.Lease)
+		}
 	case "lease-release-begin":
 		r, err = s.leases.BeginRelease(caller, args)
 	case "lease-release-abort":
@@ -910,6 +926,9 @@ func (s *server) leaseOp(req Request, args lease.Args) Response {
 		r, err = s.releaseLease(caller, args)
 	default:
 		return Response{Error: "unknown op"}
+	}
+	if err == nil {
+		r.Now = s.now().UTC().Format(time.RFC3339)
 	}
 	r.Caller = caller
 	return leaseResponse(r, err)
@@ -1107,6 +1126,9 @@ func (s *server) checkLeases() {
 			// A check-in that cannot be queued is logged by the mailbox.
 			_, _ = s.box.Post(s.ctx, "agentbus", w.Holder, d.CheckIn)
 		}
+		if d.Notify != "" {
+			s.notifyLeaseWatchers(d.Notify)
+		}
 		if d.TakeOver != "" {
 			s.takeOver(w, d.TakeOver)
 		}
@@ -1138,6 +1160,43 @@ func (s *server) takeOver(w lease.Watch, reason string) {
 	}
 	if s.notify != nil {
 		s.notify(lease.NeedsAdoptNote(tk))
+	}
+	if tk.Notify != "" {
+		s.notifyLeaseWatchers(tk.Notify)
+	}
+}
+
+// notifyLeaseWatchers sends a takeover or would-take-over alert to each
+// configured lease_notify bus target. Failures are logged by the mailbox.
+func (s *server) notifyLeaseWatchers(text string) {
+	if text == "" || len(s.leaseNotify) == 0 {
+		return
+	}
+	for _, to := range s.leaseNotify {
+		_, _ = s.box.Post(s.ctx, "agentbus", to, text)
+	}
+}
+
+func (s *server) fillHolderPane(st *lease.Status) {
+	if st == nil || st.Holder == nil || !lease.IsPaneHolder(st.Holder.Handle) {
+		return
+	}
+	st.Holder.Pane = s.pane(st.Holder.Handle)
+}
+
+func (s *server) fillHolderPanes(leases []lease.Status) {
+	seen := map[string]lease.Pane{}
+	for i := range leases {
+		h := leases[i].Holder
+		if h == nil || !lease.IsPaneHolder(h.Handle) {
+			continue
+		}
+		p, ok := seen[h.Handle]
+		if !ok {
+			p = s.pane(h.Handle)
+			seen[h.Handle] = p
+		}
+		h.Pane = p
 	}
 }
 
@@ -1218,9 +1277,14 @@ func (s *server) leaseUser(req Request, args lease.Args) Response {
 	var r lease.Reply
 	switch req.Op {
 	case "lease-pause":
-		if r, err = s.leases.Pause(args); err == nil && r.Asked != "" {
-			// An ask that cannot be queued is logged by the mailbox.
-			_, _ = s.box.Post(s.ctx, "agentbus", r.Asked, lease.PauseAskText(args.Checkout))
+		if r, err = s.leases.Pause(args); err == nil {
+			if r.Asked != "" {
+				// An ask that cannot be queued is logged by the mailbox.
+				_, _ = s.box.Post(s.ctx, "agentbus", r.Asked, lease.PauseAskText(args.Checkout))
+			}
+			if r.Result == lease.ResultQueued {
+				s.fillHolderPane(r.Lease)
+			}
 		}
 	case "lease-unshare":
 		if r, err = s.leases.Unshare(args); err == nil {
@@ -1232,6 +1296,9 @@ func (s *server) leaseUser(req Request, args lease.Args) Response {
 		r, err = s.leases.AbortResume(args)
 	default:
 		r, err = s.resumeLease(args)
+	}
+	if err == nil {
+		r.Now = s.now().UTC().Format(time.RFC3339)
 	}
 	r.Caller = caller
 	return leaseResponse(r, err)

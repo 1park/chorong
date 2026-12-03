@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
@@ -28,6 +29,7 @@ const (
 	DefaultCheckInterval = 2 * time.Minute
 	DefaultCheckinRepeat = 15 * time.Minute
 	DefaultIdleGrace     = 5 * time.Minute
+	DefaultNotifyRepeat  = time.Hour
 )
 
 // TakeoverMode is whether a decided takeover is carried out.
@@ -43,13 +45,15 @@ const (
 // Timing is the soft-deadline timing. Interval is how often an overrun
 // holder is looked at and how far a busy one is extended. Repeat is the
 // least time between check-ins to a busy holder. Grace is how long a
-// checked-in holder may stay idle and silent before takeover. Takeover
-// is whether a takeover is carried out or only logged.
+// checked-in holder may stay idle and silent before takeover. NotifyRepeat
+// is the least time between repeat lease_notify alerts for the same holder
+// and reason. Takeover is whether a takeover is carried out or only logged.
 type Timing struct {
-	Interval time.Duration
-	Repeat   time.Duration
-	Grace    time.Duration
-	Takeover TakeoverMode
+	Interval     time.Duration
+	Repeat       time.Duration
+	Grace        time.Duration
+	NotifyRepeat time.Duration
+	Takeover     TakeoverMode
 }
 
 // WithDefaults fills each zero field with its default. A Takeover other
@@ -67,6 +71,9 @@ func (tm Timing) WithDefaults() Timing {
 	if tm.Grace <= 0 {
 		tm.Grace = DefaultIdleGrace
 	}
+	if tm.NotifyRepeat <= 0 {
+		tm.NotifyRepeat = DefaultNotifyRepeat
+	}
 	return tm
 }
 
@@ -78,9 +85,12 @@ type Watch struct {
 
 // Decision is what Observe asks the daemon to do. CheckIn is a message
 // for the holder. TakeOver is why the holder should be taken over.
+// Notify is a would-take-over alert for lease_notify recipients when
+// takeover is log-only and the alert is not suppressed by NotifyRepeat.
 type Decision struct {
 	CheckIn  string
 	TakeOver string
+	Notify   string
 }
 
 // CheckInText is the message a holder gets when its bid ends.
@@ -154,6 +164,18 @@ func (t *Table) Observe(w Watch, p Pane, tm Timing) (Decision, error) {
 			h.WouldTakeOverAt = now
 			events = append(events, wouldTakeOver(rec, d.TakeOver))
 		}
+		reasonKey := notifyReasonKey(d.TakeOver)
+		if shouldNotify(h, reasonKey, now, tm.NotifyRepeat) {
+			if h.Notified == nil {
+				h.Notified = map[string]time.Time{}
+			}
+			h.Notified[reasonKey] = now
+			firstWaiter := ""
+			if len(rec.Queue) > 0 {
+				firstWaiter = rec.Queue[0].Handle
+			}
+			d.Notify = t.alertText(w.Checkout, h, rec.State, d.TakeOver, firstWaiter, rec.BackupRef, false, now)
+		}
 		d.TakeOver = ""
 		return d, events
 	})
@@ -201,6 +223,90 @@ func wouldTakeOver(rec *record, reason string) eventlog.Event {
 		detail = "takeover log-only; first waiter " + rec.Queue[0].Handle
 	}
 	return eventlog.Event{Event: eventlog.EventLeaseWouldTakeOver, Actor: rec.Holder.Handle, Detail: detail, Reason: reason}
+}
+
+// notifyReasonKey normalizes a takeover reason into a stable deduplication key
+// so changing silence durations do not re-trigger notices before NotifyRepeat.
+func notifyReasonKey(reason string) string {
+	if strings.HasPrefix(reason, "idle") {
+		return "idle"
+	}
+	return reason
+}
+
+func shouldNotify(h *holder, reasonKey string, now time.Time, repeat time.Duration) bool {
+	last, ok := h.Notified[reasonKey]
+	return !ok || now.Sub(last) >= repeat
+}
+
+// alertText builds the bus message sent to lease_notify recipients when a
+// takeover is decided in log mode or carried out.
+func (t *Table) alertText(checkout string, h *holder, state State, reason, firstWaiter, backupRef string, takenOver bool, now time.Time) string {
+	holderStr := formatActor(h.Handle, t.names(h.Handle))
+	waiterStr := "none"
+	if firstWaiter != "" {
+		waiterStr = formatActor(firstWaiter, t.names(firstWaiter))
+	}
+	var bidPart string
+	if ov := Overdue(stamp(h.Deadline), now); ov != "" {
+		bidPart = "overdue by " + ov
+	} else if !h.Deadline.IsZero() {
+		bidPart = "bid ends " + h.Deadline.Local().Format("15:04")
+	}
+	var b strings.Builder
+	if takenOver {
+		fmt.Fprintf(&b, "[lease] %s: took over from %s; %s", checkout, holderStr, reason)
+	} else {
+		fmt.Fprintf(&b, "[lease] %s: holder %s; %s", checkout, holderStr, reason)
+	}
+	if bidPart != "" {
+		fmt.Fprintf(&b, ", %s", bidPart)
+	}
+	fmt.Fprintf(&b, "; first waiter: %s", waiterStr)
+	if takenOver && backupRef != "" {
+		fmt.Fprintf(&b, "; backup %s", backupRef)
+	}
+	fmt.Fprintf(&b, ". %s", alertAction(checkout, state, takenOver))
+	return b.String()
+}
+
+func alertAction(checkout string, state State, takenOver bool) string {
+	machine, path, ok := strings.Cut(checkout, ":")
+	if !ok {
+		path = checkout
+	}
+	var cmd string
+	if takenOver || state == StateNeedsAdopt {
+		cmd = "agentbus lease adopt --path " + shellArg(path)
+	} else {
+		cmd = "agentbus lease pause --path " + shellArg(path)
+	}
+	if ok && machine != "" && machine != "local" {
+		return "Run on " + machine + ": " + cmd
+	}
+	return "Run: " + cmd
+}
+
+func formatActor(handle, name string) string {
+	if name == "" {
+		return handle
+	}
+	return name + " (" + handle + ")"
+}
+
+func shellArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '/', r == '.', r == '-', r == '_', r == '+', r == ':', r == '@', r == '=':
+		default:
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+	}
+	return s
 }
 
 // observation is one Observe of an overrun holder.

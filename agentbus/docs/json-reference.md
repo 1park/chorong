@@ -40,7 +40,8 @@ when the checkout is free. `name` is the registered name, or empty.
 ```json
 {"checkout": "local:/home/u/src/repo", "state": "held",
  "holder": {"handle": "...", "name": "...", "since": "RFC3339",
-            "deadline": "RFC3339", "why": "..."},
+            "deadline": "RFC3339", "why": "...",
+            "pane": "busy|idle|gone|unknown (agent holders only)"},
  "queue": [{"handle": "...", "name": "...", "urgent": false,
             "for": "40m", "since": "RFC3339"}],
  "backup_ref": "... (only when there is one)",
