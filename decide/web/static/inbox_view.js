@@ -165,7 +165,7 @@ export function createInboxView({ root, toast, hint = () => '' }) {
       'data-k': it.id + ':row',
     },
     el('span', { class: 'row-top' },
-      el('span', { class: 'cls cls-' + cls, text: classLabel(it), title: effectiveClass(it) }),
+      el('span', { class: 'cls-slot' }, el('span', { class: 'cls cls-' + cls, text: classLabel(it), title: effectiveClass(it) })),
       ...(unread ? [el('span', { class: 'dot', role: 'img', 'aria-label': 'unread' })] : []),
       el('span', { class: 'owner', text: ownerDisplay(it) }),
       el('span', { class: 'mono id', text: it.id }),
@@ -258,7 +258,7 @@ export function createInboxView({ root, toast, hint = () => '' }) {
           sections.push(fyiGroup(g.entries.length, rows, 'group-head'));
           continue;
         }
-        const head = el('div', { class: 'group-head' }, el('h2', { text: `${g.label} (${g.entries.length})` }));
+        const head = el('div', { class: 'group-head' }, el('h2', {}, g.label, el('span', { class: 'count', text: String(g.entries.length) })));
         sections.push(el('section', {}, head, rows));
       }
     } else if (view.rows.length) {

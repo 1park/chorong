@@ -229,3 +229,46 @@ test('nextAfter follows the list as shown, also after the row left it', async ()
     globalThis.document = prevDoc;
   }
 });
+
+test('group heads carry their count in its own label', async () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: (tag) => new FakeEl(tag), createElementNS: (ns, tag) => new FakeEl(tag), activeElement: null };
+  try {
+    const { createInboxView } = await import('./inbox_view.js');
+    const root = new FakeEl('div');
+    const view = createInboxView({ root, toast: () => {} });
+    const now = new Date().toISOString();
+    view.render({
+      items: [
+        { id: 'N-001', class: 'note', question: 'Note one', owner: 'ada', state: 'open', createdAt: now },
+        { id: 'N-002', class: 'note', question: 'Note two', owner: 'ada', state: 'open', createdAt: now },
+      ],
+      drafts: [],
+    }, { name: 'inbox', arg: '' });
+    const [title] = root.querySelectorAll('.group-head')[0].children;
+    const count = title.children.find((c) => c.className === 'count');
+    assert.ok(count, 'the count is its own element');
+    assert.equal(count.textContent, '2');
+    assert.equal(title.allText().includes('('), false, 'parentheses come from CSS, not the text');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('a row keeps its class badge in a slot of its own', async () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: (tag) => new FakeEl(tag), createElementNS: (ns, tag) => new FakeEl(tag), activeElement: null };
+  try {
+    const { createInboxView } = await import('./inbox_view.js');
+    const root = new FakeEl('div');
+    createInboxView({ root, toast: () => {} }).render({
+      items: [{ id: 'F-001', class: 'fact', question: 'Q?', owner: 'ada', state: 'open', createdAt: new Date().toISOString() }], drafts: [],
+    }, { name: 'inbox', arg: '' });
+    const slots = [];
+    root.walk((n) => { if (n.className === 'cls-slot') slots.push(n); });
+    assert.equal(slots.length, 1);
+    assert.match(slots[0].children[0].className, /^cls cls-/);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

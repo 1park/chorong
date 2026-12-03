@@ -1,7 +1,7 @@
 // App shell: auth gate, theme, router, and rendering. DOM is built with
 // textContent only; item text is never interpreted as HTML.
 import * as api from './api.js';
-import { createStore, parseRoute, freshness, busDown } from './store.js';
+import { createStore, parseRoute, freshness, busDown, SKINS, storedSkin } from './store.js';
 import { el, syncThemeColor } from './dom.js';
 import { icon } from './icons.js';
 import { createInboxView } from './inbox_view.js';
@@ -60,6 +60,25 @@ function setAutoArchive(on) {
   try { localStorage.setItem('autoArchive', on ? '1' : '0'); } catch { /* private mode */ }
   if (on && started) autoArchiver.sweep(store.state.items ?? []);
 }
+// Style: classic | air, persisted per browser. Independent of the theme.
+function getSkin() {
+  try {
+    const v = localStorage.getItem('skin');
+    const s = storedSkin(v);
+    if (s && s !== v) localStorage.setItem('skin', s);
+    if (s) return s;
+  } catch { /* private mode */ }
+  return 'classic';
+}
+function setSkin(s) {
+  try { localStorage.setItem('skin', s); } catch { /* private mode */ }
+  applySkin(s);
+}
+function applySkin(s) {
+  if (s === 'classic') document.documentElement.removeAttribute('data-skin');
+  else document.documentElement.setAttribute('data-skin', s);
+}
+applySkin(getSkin());
 
 // Shortcut hints: shown unless turned off, per browser. The shortcuts work
 // either way.
@@ -186,7 +205,7 @@ const contactsView = createContactsView({
 });
 const asksView = createAsksView({ root: $('main'), toast });
 const settingsView = createSettingsView({
-  root: $('main'), toast, themes: THEMES, getTheme, setTheme, getKeyHints, setKeyHints,
+  root: $('main'), toast, themes: THEMES, getTheme, setTheme, getKeyHints, setKeyHints, skins: SKINS, getSkin, setSkin,
   autoArchive: { get: getAutoArchive, set: setAutoArchive },
   connection: () => connState,
   signOut: async () => { try { await api.logout(); } catch { /* ignore */ } showLogin(); },
@@ -201,7 +220,7 @@ function renderDetail(state) {
   if (route.name === 'item') { threadView.render(state, route); return; }
   threadView.leave();
   if (secondary[route.name]) { secondary[route.name].render(state, route); return; }
-  main.replaceChildren(el('p', { class: 'muted', text: 'Select an item.' }));
+  main.replaceChildren(el('p', { class: 'muted empty-pane', text: 'Pick a thread from the list to read and answer it.' }));
 }
 
 const TITLES = { inbox: 'Inbox', folder: 'Folders', item: 'Thread', compose: 'Compose',

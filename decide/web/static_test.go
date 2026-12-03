@@ -315,3 +315,133 @@ func TestKeyHintsCanBeHidden(t *testing.T) {
 		t.Errorf("styles.css is missing %q", want)
 	}
 }
+
+// The Air style is opt-in: it must be scoped to data-skin="air" and
+// follow both the system dark mode and a forced theme.
+func TestAirSkinIsScopedAndThemed(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`:root[data-skin="air"] {`,
+		`:root[data-skin="air"]:not([data-theme="light"]) {`,
+		`:root[data-skin="air"][data-theme="dark"] {`,
+		// The pane padding would sit under the sticky reply box and let
+		// messages scroll through below it.
+		`  [data-skin="air"] .detail:has(.reply) { padding-bottom: 0; }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+	if strings.Contains(css, `data-skin="glass"`) {
+		t.Error(`styles.css still styles data-skin="glass"; the style is named air`)
+	}
+}
+
+// Air keeps the layout and changes only how its parts look: floating panes,
+// one-line borderless rows, pill actions and a dark pill primary button.
+func TestAirSkinDesign(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		// Corners nest inside the window's: each radius is its parent's
+		// minus the inset between them.
+		`  --window-radius: 26px; --frame-inset: 10px;`,
+		`  --pane-radius: calc(var(--window-radius) - var(--frame-inset));`,
+		`  --card-radius: max(8px, calc(var(--pane-radius) - .5rem));`,
+		`  [data-skin="air"] .app { gap: 1rem; padding: var(--frame-inset); }`,
+		`[data-skin="air"] .row-wrap { border-bottom: 0; }`,
+		`[data-skin="air"] .row-wrap .row { flex-direction: row; align-items: center; }`,
+		`[data-skin="air"] .row-top, [data-skin="air"] .row-bottom { display: contents; }`,
+		`[data-skin="air"] .row[aria-current="true"], [data-skin="air"] .channel[aria-current="true"] { background: var(--current-tint); box-shadow: none; }`,
+		`[data-skin="air"] .post[aria-current="true"] .post-bubble { outline: 0; background: color-mix(in srgb, var(--text) 8%, var(--surface)); }`,
+		`[data-skin="air"] .side-section { margin-top: .5rem; padding: .3rem .3rem .35rem; border: 1px solid var(--glass-edge); border-radius: var(--card-radius); background: var(--glass); }`,
+		`[data-skin="air"] .channel, [data-skin="air"] .section-toggle, [data-skin="air"] .side-more { -webkit-backdrop-filter: none; backdrop-filter: none; }`,
+		`[data-skin="air"] .group-head .count::before, [data-skin="air"] .group-head .count::after { content: none; }`,
+		`[data-skin="air"] .thread-head .cls-D, [data-skin="air"] .post-head .cls-D { display: none; }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+	// A current row is a tint, not a bar along its rounded edge.
+	if strings.Contains(css, "inset 3px 0 0 var(--accent)") {
+		t.Error("styles.css still draws the left accent bar on the current row")
+	}
+}
+
+func TestAirPhoneTabBarAndRowsHaveNoBlocksOrGaps(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`[data-skin="air"] .nav a[aria-current="page"] { color: var(--text); }`,
+		"@media (min-width: 840px) {\n  [data-skin=\"air\"] .nav a[aria-current=\"page\"] { background: var(--surface);",
+		`@media (max-width: 839px) { [data-skin="air"] .row .cls-slot:has(.cls-D) { display: none; } }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+}
+
+// A menu inside the thread header draws flat items, not header pills.
+func TestAirHeaderPillsSkipMenuItems(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	if !strings.Contains(css, `[data-skin="air"] .thread-head > .act, [data-skin="air"] .thread-head > .menu-btn {`) {
+		t.Error("Air header pill rule must match only the header's own buttons")
+	}
+	// Each item blurring the page on its own drew a gray box per item.
+	if !strings.Contains(css, `[data-skin="air"] .row-menu .act { border-color: transparent; background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }`) {
+		t.Error("Air menu items must not blur what is behind them")
+	}
+}
+
+// My messages are flat tinted pills with the time outside, agent bubbles
+// have no depth, and neither carries a shadow or gradient.
+func TestAirBubblesAreFlat(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`border-radius: 4px 16px 16px 16px; background: var(--surface); box-shadow: none;`,
+		`align-self: flex-end; max-width: 70%; border: 0; border-radius: 14px; color: var(--text); background: var(--mine-tint); box-shadow: none;`,
+		`[data-skin="air"] .msg.mine:not(.pending-answer) .msg-head { position: absolute; top: 100%; right: .25rem;`,
+		`[data-skin="air"] .msg.mine:not(.pending-answer) .msg-head .who { display: none; }`,
+		`:root[data-skin="air"] { --mine-tint: color-mix(in srgb, var(--text) 7%, transparent); --mine-solid: color-mix(in srgb, var(--text) 88%, var(--bg)); }`,
+		`[data-skin="air"] .msg.mine:not(.pending-answer) { margin-bottom: 1rem; color: var(--bg); background: var(--mine-solid); }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+	if strings.Contains(css, "linear-gradient(160deg, var(--primary-top), var(--accent))") {
+		t.Error("my bubble still has a gradient")
+	}
+}
+
+// Subjects in Air's one-line rows start at the same x whether or not a row
+// has a class badge or an unread dot.
+func TestAirRowSubjectsLineUp(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`[data-skin="air"] .row .cls-slot { flex: 0 0 4.75rem; }`,
+		`[data-skin="air"] .row:not(.unread) .owner { margin-left: 1.1rem; }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+}
+
+// On a hover device Air shows a row's ⋮ over the row's time: a bare circle,
+// not a padded pill, and the time hides while the ⋮ shows.
+func TestAirRowMoreIsABareCircleOverTheTime(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`[data-skin="air"] .row-actions { position: absolute; right: .4rem; top: 50%; transform: translateY(-50%); padding: 0; border: 0; background: none; box-shadow: none; }`,
+		`[data-skin="air"] .row-actions > .row-more { aspect-ratio: 1; border: 1px solid var(--glass-edge); background: var(--surface); box-shadow: var(--pane-shadow); }`,
+		`[data-skin="air"] .row-wrap:is(:hover, :focus-within) .row .when { visibility: hidden; }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
+		}
+	}
+	if strings.Contains(css, `[data-skin="air"] .row-actions .act { min-height: 26px;`) {
+		t.Error("the Air row actions rule still stretches the ⋮ to 26px")
+	}
+}
