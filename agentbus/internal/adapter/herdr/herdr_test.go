@@ -2,6 +2,7 @@ package herdr
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -102,6 +103,9 @@ func TestHerdrMapsRecordedCommands(t *testing.T) {
 
 const rule = "──────────────────────────────────────────"
 
+// questionPrompt is a Claude Code question menu. It draws no rule.
+const questionPrompt = "☐ Scope\n\nWhich packages?\n\n❯ 1. Only agentbus\n  2. Everything\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n"
+
 // claudeScreen is a Claude Code screen as `herdr agent read --source
 // visible` prints it: history, the input box between two rules, and the
 // status lines below it. Claude Code pads the marker with a no-break space.
@@ -145,14 +149,73 @@ func TestClaudeComposerFixtures(t *testing.T) {
 	}
 }
 
+// paneGet is `herdr pane get` for pane w2:p3. noScroll is a pane with no
+// scroll info (scroll: null).
+func paneGet(offset int, noScroll, fail bool) (string, string, int, error) {
+	if fail {
+		return "", `{"error":{"code":"pane_not_found"}}`, 1, nil
+	}
+	scroll := fmt.Sprintf(`{"offset_from_bottom":%d,"max_offset_from_bottom":40,"viewport_rows":30}`, offset)
+	if noScroll {
+		scroll = "null"
+	}
+	return `{"result":{"type":"pane_info","pane":{"pane_id":"w2:p3","focused":false,"scroll":` + scroll + `}}}`, "", 0, nil
+}
+
+func TestComposerInfoReadsTheScrolledBox(t *testing.T) {
+	const handle = "herdr:local/default/w2:p3"
+	tests := []struct {
+		name     string
+		screen   string
+		offset   int
+		recent   string
+		wantText string
+		wantOK   bool
+	}{
+		{"box on screen", claudeScreen("❯ typed here"), 0, "", "typed here", true},
+		{"scrolled up, draft at the bottom", "garbage\n", 3, claudeScreen("❯ typed below"), "typed below", true},
+		{"scrolled up, empty box at the bottom", "garbage\n", 3, claudeScreen("❯ "), "", true},
+		{"viewport at bottom, old box in scrollback", "garbage\n", 0, claudeScreen("❯ old draft"), "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ad := &Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+				switch strings.Join(args, " ") {
+				case "agent list":
+					return `{"result":{"agents":[{"pane_id":"w2:p3","tab_id":"w2:t1","agent":"claude","agent_status":"idle","focused":false,"agent_session":{"value":"default"}}]}}`, "", 0, nil
+				case "tab list":
+					return `{"result":{"tabs":[{"tab_id":"w2:t1","label":"build"}]}}`, "", 0, nil
+				case "agent read w2:p3 --source visible --format ansi":
+					return tt.screen, "", 0, nil
+				case "pane get w2:p3":
+					return paneGet(tt.offset, false, false)
+				case "agent read w2:p3 --source recent":
+					return tt.recent, "", 0, nil
+				default:
+					t.Fatalf("unexpected command %q", args)
+					return "", "", 1, nil
+				}
+			}}
+			text, label, ok, err := ad.ComposerInfo(context.Background(), handle)
+			if err != nil || ok != tt.wantOK || text != tt.wantText || label != "build" {
+				t.Fatalf("ComposerInfo = %q, %q, %v, %v; want %q, build, %v", text, label, ok, err, tt.wantText, tt.wantOK)
+			}
+		})
+	}
+}
+
 func TestComposerEmpty(t *testing.T) {
 	const handle = "herdr:local/default/w2:p3"
 	tests := []struct {
 		name       string
 		kind       string
 		focused    string
+		hold       bool
 		screen     string
 		recent     string
+		offset     int  // scroll.offset_from_bottom that `pane get` reports
+		noScroll   bool // `pane get` has scroll: null
+		getErr     bool
 		readErr    bool
 		recentErr  bool
 		wantRecent int
@@ -164,10 +227,26 @@ func TestComposerEmpty(t *testing.T) {
 		{name: "claude draft", kind: "claude", focused: "false", screen: claudeScreen("❯ ! git pull"), reason: adapter.HoldDraft},
 		{name: "claude two collapsed pasted blocks", kind: "claude", focused: "false", screen: claudeScreen("❯ [Pasted text #1 +3 lines]", "  [Pasted text #2 +5 lines]"), reason: adapter.HoldDraft},
 		{name: "claude two dim collapsed pasted blocks", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2m[Pasted text #1 +3 lines]\x1b[0m", "  \x1b[2m[Pasted text #2 +5 lines]\x1b[0m"), reason: adapter.HoldDraft},
-		{name: "claude unparseable", kind: "claude", focused: "false", screen: "garbage\n", wantRecent: 1, reason: adapter.HoldDraftUnknown},
-		{name: "claude scrolled empty box", kind: "claude", focused: "false", screen: "garbage\n", recent: claudeScreen("❯ "), wantRecent: 1, reason: adapter.HoldScrolled},
-		{name: "claude scrolled draft box", kind: "claude", focused: "false", screen: "garbage\n", recent: claudeScreen("❯ please hold"), wantRecent: 1, reason: adapter.HoldScrolled},
-		{name: "claude recent read fails", kind: "claude", focused: "false", screen: "garbage\n", recentErr: true, wantRecent: 1, reason: adapter.HoldDraftUnknown},
+		{name: "claude unparseable", kind: "claude", focused: "false", screen: "garbage\n", offset: 3, wantRecent: 1, reason: adapter.HoldDraftUnknown},
+		{name: "claude scrolled empty box unfocused", kind: "claude", focused: "false", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ "), wantRecent: 1, empty: true},
+		{name: "claude scrolled draft box unfocused", kind: "claude", focused: "false", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ please hold"), wantRecent: 1, reason: adapter.HoldDraft},
+		{name: "claude scrolled placeholder box unfocused", kind: "claude", focused: "false", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ Once fixed, resend your message"), wantRecent: 1, empty: true},
+		{name: "claude scrolled empty box focused", kind: "claude", focused: "true", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ "), wantRecent: 1, reason: adapter.HoldScrolled},
+		{name: "claude scrolled draft box focused", kind: "claude", focused: "true", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ please hold"), wantRecent: 1, reason: adapter.HoldScrolled},
+		{name: "claude scrolled empty box unfocused, scrolled_pane hold", kind: "claude", focused: "false", hold: true, screen: "garbage\n", offset: 3, recent: claudeScreen("❯ "), wantRecent: 1, reason: adapter.HoldScrolled},
+		{name: "claude scrolled draft box unfocused, scrolled_pane hold", kind: "claude", focused: "false", hold: true, screen: "garbage\n", offset: 3, recent: claudeScreen("❯ please hold"), wantRecent: 1, reason: adapter.HoldScrolled},
+		{name: "claude no box at all unfocused, scrolled_pane hold", kind: "claude", focused: "false", hold: true, screen: "garbage\n", offset: 3, wantRecent: 1, reason: adapter.HoldDraftUnknown},
+		{name: "claude recent read fails", kind: "claude", focused: "false", screen: "garbage\n", offset: 3, recentErr: true, wantRecent: 1, reason: adapter.HoldDraftUnknown},
+		// The viewport is scrolled up, but the bottom of the buffer is a
+		// question prompt under an old empty box: not the current UI.
+		{name: "claude old box above a prompt at the bottom, scrolled", kind: "claude", focused: "false", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ ") + questionPrompt, wantRecent: 1, reason: adapter.HoldDraftUnknown},
+		// The viewport is at the bottom and shows no box, so a box in
+		// recent is an old one from the scrollback, not the current UI.
+		{name: "claude old box in scrollback, viewport at bottom", kind: "claude", focused: "false", screen: "garbage\n", recent: claudeScreen("❯ "), reason: adapter.HoldDraftUnknown},
+		{name: "claude old box in scrollback, viewport at bottom, focused", kind: "claude", focused: "true", screen: "garbage\n", recent: claudeScreen("❯ "), reason: adapter.HoldDraftUnknown},
+		{name: "claude old box in scrollback, viewport at bottom, scrolled_pane hold", kind: "claude", focused: "false", hold: true, screen: "garbage\n", recent: claudeScreen("❯ "), reason: adapter.HoldDraftUnknown},
+		{name: "claude box in recent, pane get has no scroll", kind: "claude", focused: "false", screen: "garbage\n", noScroll: true, recent: claudeScreen("❯ "), reason: adapter.HoldDraftUnknown},
+		{name: "claude box in recent, pane get fails", kind: "claude", focused: "false", screen: "garbage\n", getErr: true, recent: claudeScreen("❯ "), reason: adapter.HoldDraftUnknown},
 		{name: "claude read fails", kind: "claude", focused: "false", readErr: true, reason: adapter.HoldDraftUnknown, wantErr: true},
 		{name: "unknown kind focused", kind: "codex", focused: "true", reason: adapter.HoldFocused},
 		{name: "unknown kind unfocused", kind: "codex", focused: "false", empty: true},
@@ -182,7 +261,7 @@ func TestComposerEmpty(t *testing.T) {
 			list := `{"result":{"agents":[{"pane_id":"w2:p3","agent":"` + tt.kind +
 				`","agent_status":"idle","focused":` + tt.focused + `,"agent_session":{"value":"default"}}]}}`
 			recentReads := 0
-			ad := &Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+			ad := &Adapter{HoldScrolledPanes: tt.hold, Run: func(_ context.Context, args []string) (string, string, int, error) {
 				switch strings.Join(args, " ") {
 				case "agent list":
 					return list, "", 0, nil
@@ -191,6 +270,8 @@ func TestComposerEmpty(t *testing.T) {
 						return "", "boom", 1, nil
 					}
 					return tt.screen, "", 0, nil
+				case "pane get w2:p3":
+					return paneGet(tt.offset, tt.noScroll, tt.getErr)
 				case "agent read w2:p3 --source recent":
 					recentReads++
 					if tt.recentErr {
@@ -275,6 +356,8 @@ func TestProbeKeepsRecentWhenTheComposerDoesNotParse(t *testing.T) {
 			return recent, "", 0, nil
 		case "agent read w2:p3 --source visible":
 			return "garbage\n", "", 0, nil
+		case "pane get w2:p3":
+			return paneGet(0, false, false)
 		default:
 			t.Fatalf("unexpected command %q", args)
 			return "", "", 1, nil
@@ -283,6 +366,47 @@ func TestProbeKeepsRecentWhenTheComposerDoesNotParse(t *testing.T) {
 	gotRecent, composer, unreadable, err := ad.Probe(context.Background(), handle, "[agentbus m-1")
 	if err != nil || !unreadable || gotRecent != recent || composer != "" {
 		t.Fatalf("Probe = %q, %q, unreadable %v, err %v", gotRecent, composer, unreadable, err)
+	}
+}
+
+// A failed paste into a scrolled pane may have left the composer empty. The
+// composer is below the viewport, so it is read from the bottom of the
+// buffer, or the message would stay ambiguous-unverified on every pass.
+func TestProbeReadsTheComposerOfAScrolledPane(t *testing.T) {
+	const handle = "herdr:local/default/w2:p3"
+	tests := []struct {
+		name       string
+		offset     int
+		recent     string
+		wantText   string
+		unreadable bool
+	}{
+		{"scrolled up, empty box at the bottom", 3, claudeScreen("❯ "), "", false},
+		{"scrolled up, draft at the bottom", 3, claudeScreen("❯ typed below"), "typed below", false},
+		{"viewport at bottom, old box in scrollback", 0, claudeScreen("❯ "), "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ad := &Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+				switch strings.Join(args, " ") {
+				case "agent list":
+					return agentList, "", 0, nil
+				case "agent read w2:p3 --source recent":
+					return tt.recent, "", 0, nil
+				case "agent read w2:p3 --source visible":
+					return "garbage\n", "", 0, nil
+				case "pane get w2:p3":
+					return paneGet(tt.offset, false, false)
+				default:
+					t.Fatalf("unexpected command %q", args)
+					return "", "", 1, nil
+				}
+			}}
+			recent, composer, unreadable, err := ad.Probe(context.Background(), handle, "[agentbus m-1")
+			if err != nil || unreadable != tt.unreadable || recent != tt.recent || strings.TrimSpace(composer) != tt.wantText {
+				t.Fatalf("Probe = %q, %q, unreadable %v, err %v; want composer %q, unreadable %v", recent, composer, unreadable, err, tt.wantText, tt.unreadable)
+			}
+		})
 	}
 }
 

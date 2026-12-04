@@ -266,6 +266,24 @@ func skipCSI(s string, i int) int {
 	return len(s)
 }
 
+// LinesBelowRule is the number of non-blank lines after the last
+// horizontal rule of screen, or -1 when it has no rule. Claude Code draws
+// only its status lines below the input box.
+func LinesBelowRule(screen string) int {
+	lines := strings.Split(StripANSI(screen), "\n")
+	rule := lastRule(lines, len(lines))
+	if rule < 0 {
+		return -1
+	}
+	n := 0
+	for _, line := range lines[rule+1:] {
+		if !blank(line) {
+			n++
+		}
+	}
+	return n
+}
+
 func lastRule(lines []string, before int) int {
 	for i := before - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])

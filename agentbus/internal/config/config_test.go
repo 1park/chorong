@@ -155,6 +155,35 @@ lease_idle_grace = "3m"
 	}
 }
 
+func TestParseScrolledPane(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		hold bool
+		warn bool
+	}{
+		{"", false, false},
+		{"scrolled_pane = \"unfocused\"  # the default\n", false, false},
+		{"scrolled_pane = \"hold\"\n", true, false},
+		{"scrolled_pane = \"focused\"\n", false, true},
+		{"scrolled_pane = \"HOLD\"\n", false, true},
+		{"scrolled_pane = hold\n", false, true},
+	} {
+		got, err := Parse(tt.in)
+		if err != nil {
+			t.Fatalf("Parse(%q) = %v; an invalid scrolled_pane must not fail the load", tt.in, err)
+		}
+		if hold := got.HoldScrolledPanes(); hold != tt.hold {
+			t.Errorf("Parse(%q).HoldScrolledPanes() = %v, want %v", tt.in, hold, tt.hold)
+		}
+		if tt.warn != (len(got.Warnings) == 1) {
+			t.Errorf("Parse(%q) warnings = %q, want warning %v", tt.in, got.Warnings, tt.warn)
+		}
+		if tt.warn && (!strings.Contains(got.Warnings[0], "scrolled_pane") || !strings.Contains(got.Warnings[0], `"unfocused"`)) {
+			t.Errorf("Parse(%q) warning = %q, want it to name the key and the fallback", tt.in, got.Warnings[0])
+		}
+	}
+}
+
 func TestParseLeaseTakeover(t *testing.T) {
 	for _, tt := range []struct {
 		in, want string

@@ -222,6 +222,7 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 		Log: func(format string, a ...any) {
 			fmt.Fprintf(stderr, "agentbusd: "+format+"\n", a...)
 		},
+		HoldScrolledPanes: cfg.HoldScrolledPanes(),
 	}
 	notifier, err := buildDaemonNotifier(cfg.Notify, notify.BuildOptions{Stderr: stderr})
 	if err != nil {

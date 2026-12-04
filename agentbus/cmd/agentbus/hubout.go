@@ -642,7 +642,7 @@ func flushSender(ctx context.Context, cfg config.Config, env []string, box outbo
 func flushOne(ctx context.Context, cfg config.Config, env []string, box outbox.Box, e outbox.Entry) bool {
 	now := outboxNowFn(ctx)().UTC()
 	if expired(e, now) {
-		expireEntry(ctx, env, box, e, now)
+		expireEntry(ctx, cfg, env, box, e, now)
 		return false
 	}
 	resp, kind, err := deliverStored(ctx, cfg, env, e)
@@ -700,9 +700,9 @@ func expired(e outbox.Entry, now time.Time) bool {
 	return !now.Before(e.EnqueuedAt.Add(d))
 }
 
-func expireEntry(ctx context.Context, env []string, box outbox.Box, e outbox.Entry, now time.Time) {
+func expireEntry(ctx context.Context, cfg config.Config, env []string, box outbox.Box, e outbox.Entry, now time.Time) {
 	text := fmt.Sprintf("agentbus: message %s to %s expired\n", e.ClientID, e.Target)
-	notifyExpiry(ctx, env, e.Handle, e.ClientID, text)
+	notifyExpiry(ctx, cfg, env, e.Handle, e.ClientID, text)
 	_ = box.Spool(outbox.LogEvent{
 		Time: now, Event: eventlog.EventExpired, Actor: logActor(e.Handle),
 		Name: e.Target, MsgID: e.ClientID, Detail: "ttl elapsed",
@@ -711,11 +711,16 @@ func expireEntry(ctx context.Context, env []string, box outbox.Box, e outbox.Ent
 	_ = box.Finish(e)
 }
 
-func notifyExpiry(ctx context.Context, env []string, handle, id, text string) {
+func notifyExpiry(ctx context.Context, cfg config.Config, env []string, handle, id, text string) {
 	if strings.HasPrefix(handle, "anon:") || handle == "" {
 		return
 	}
-	ad := &herdr.Adapter{Timeout: 5 * time.Second, Env: env}
+	ad := &herdr.Adapter{
+		Timeout:           5 * time.Second,
+		Env:               env,
+		Placeholders:      cfg.ComposerPlaceholders,
+		HoldScrolledPanes: cfg.HoldScrolledPanes(),
+	}
 	state, err := ad.State(ctx, handle)
 	if err != nil || !canPaste(state) {
 		return

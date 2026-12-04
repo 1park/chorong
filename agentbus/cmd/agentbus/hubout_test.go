@@ -309,6 +309,48 @@ func TestTTLExpiryNotifiesAndLogs(t *testing.T) {
 	}
 }
 
+// The expiry notice goes to the sender's pane. That pane is an unfocused
+// Claude pane scrolled up, with an empty box at the bottom of the buffer.
+func TestTTLExpiryNoticeFollowsScrolledPane(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		extra  string
+		notice bool
+	}{
+		{"unfocused is the default", "", true},
+		{"hold keeps the notice back", "scrolled_pane = \"hold\"\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTunnelSetup(t)
+			s.ssh.Write("locked", "")
+			cfg := "hub = \"me@hub\"\nmachine = \"linux2\"\n" + tt.extra
+			writeFile(t, filepath.Join(envGet(s.env, "XDG_CONFIG_HOME"), "agentbus", "config.toml"), []byte(cfg))
+			s.herdr.Write("linux2.agents", `{"result":{"agents":[{"pane_id":"w1:p1","tab_id":"w2:t1","agent":"claude","agent_status":"idle","focused":false,"agent_session":{"value":"default"}}]}}`)
+			s.herdr.Write("linux2.screen", "⏺ Reading the log.\n")
+			s.herdr.Write("linux2.screen-recent", "⏺ Done.\n"+hibRule+"\n❯ \n"+hibRule+"\n  [Opus] repo\n")
+			s.herdr.Write("linux2.pane-get", `{"result":{"type":"pane_info","pane":{"pane_id":"w1:p1","scroll":{"offset_from_bottom":3,"max_offset_from_bottom":40,"viewport_rows":30}}}}`)
+			when := time.Now().UTC().Truncate(time.Millisecond)
+			now := s.pinClock(when)
+			s.pinClientID(idA)
+			if code, _, stderr := s.run(t, s.env, "", "send", hubTarget, "expiring", "--ttl", "1ms"); code != 0 {
+				t.Fatalf("send = %d, stderr %q", code, stderr)
+			}
+			*now = when.Add(time.Second)
+			s.herdr.Argv()
+			if code, _, stderr := s.run(t, s.env, "", "outbox", "flush"); code != 0 {
+				t.Fatalf("flush = %d, stderr %q", code, stderr)
+			}
+			argv := s.herdr.Argv()
+			if got := textsContain(argv, "--machine linux2 agent prompt w1:p1 "); got != tt.notice {
+				t.Fatalf("expiry notice sent = %v, want %v; herdr calls: %q", got, tt.notice, argv)
+			}
+		})
+	}
+}
+
 func TestNoTTLStaysAndIsFlaggedAfter24h(t *testing.T) {
 	t.Parallel()
 	s := newTunnelSetup(t)

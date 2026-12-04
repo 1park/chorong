@@ -16,18 +16,38 @@ one of these:
 - `held: user draft in composer`: the user has typed text and not
   submitted it, or the box is in `!` shell mode.
 - `held: draft-unknown`: the screen did not parse or could not be read,
-  including when the bottom of the buffer has no input box either.
-- `held: pane scrolled up`: the visible read found no input box, and a
-  read of the bottom of the buffer (~herdr agent read <pane> --source
-  recent~) did. The box there may be empty. The message stays held
-  until the visible read finds the box. `--source recent` reads the
-  bottom of the buffer and does not follow the scrolled viewport.
+  including when the bottom of the buffer has no input box either. It
+  is also the reason when the visible read found no input box and the
+  pane is not scrolled up: a box in the buffer is then an old one from
+  the scrollback and the real screen is something else, such as a
+  dialog. The same holds when herdr does not report the scroll position.
+- `held: pane scrolled up`: the visible read found no input box, ~herdr
+  pane get <pane>~ reports the pane scrolled up
+  (`scroll.offset_from_bottom` above 0), a read of the bottom of the
+  buffer (~herdr agent read <pane> --source recent~) found a box, and
+  the pane is focused. The user may be reading the scrollback, so the
+  message stays held until the visible read finds the box.
+  `--source recent` reads the bottom of the buffer and does not follow
+  the scrolled viewport. An unfocused scrolled pane is judged by the
+  box at the bottom: empty is delivered, text there is
+  `held: user draft in composer`. Set `scrolled_pane = "hold"` in the
+  config to hold every scrolled pane, focused or not, until the box is
+  visible again. The default is `"unfocused"`. The expiry notice of a
+  queued hub message follows the same setting. The setting applies to
+  Claude panes only: a kind with no parser is delivered unless it is
+  focused (`held: pane focused`), scrolled or not, as before.
+  A box in the buffer is not trusted when more than four lines follow
+  its bottom rule, because a menu or dialog is drawn under it. That is
+  `held: draft-unknown`. A dialog of four lines or fewer under an old
+  box can still be taken for the current box.
 - `held: pane focused`: an agent kind with no parser, while the pane is
   focused. It is delivered once the pane is unfocused. A pane whose box
   can be parsed is delivered even while focused.
 - `held: ambiguous`: `herdr agent prompt` failed and the text may already
   be on screen. The next pass reads ~herdr agent read <pane> --source
-  recent~ and the composer before it pastes again. This message's own
+  recent~ and the composer before it pastes again. The composer of a
+  scrolled pane is read from the bottom of the buffer, as above. This
+  message's own
   envelope header, `[agentbus <id>`, is not a user draft. In the recent
   scrollback, the message is `delivered` with
   `detail=confirmed-after-ambiguous` and is not pasted again. In the

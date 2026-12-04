@@ -25,6 +25,7 @@
 //	wake_model_by_name = {"ops/*" = "keep", "routine/*" = "haiku"}
 //	restart_launch = {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}
 //	restart_prompt = "read your brief and handoff note, then agentbus register <name>"
+//	scrolled_pane = "unfocused"  # Claude panes only; "hold" holds every scrolled-up pane, "unfocused" delivers to an unfocused one
 //	hold_notice_after = "10m"    # one notice after a hold this long; "0s" sends none
 //	gone_after = "1h"            # a raw handle gone this long: its message expires
 //	hibernate_policy = "dry-run"  # "on" hibernates under memory pressure; "dry-run" only logs
@@ -165,6 +166,9 @@ type Config struct {
 	// message before notifying the sender once per tab. Nil means 10m.
 	// A pointer to zero disables the notice.
 	StaleComposerAfter *time.Duration
+	// ScrolledPane is scrolled_pane as written when it is "unfocused" or
+	// "hold", else empty. Read it through HoldScrolledPanes.
+	ScrolledPane string
 	// HibernateWarnWithin is how recent a delivery must be for
 	// hibernating its agent to log a warning. Nil means 60s. A pointer
 	// to zero turns the warning off.
@@ -224,6 +228,12 @@ func (c Config) TakeoverMode() string {
 		return "on"
 	}
 	return "log"
+}
+
+// HoldScrolledPanes is true when scrolled_pane is exactly "hold", so every
+// scrolled pane holds. A missing or invalid key delivers to an unfocused one.
+func (c Config) HoldScrolledPanes() bool {
+	return c.ScrolledPane == "hold"
 }
 
 // Policy is the memory-pressure hibernation policy with its defaults.
@@ -514,6 +524,9 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 		return parseDurationKey(cfg, key, value)
 	case "auth_error_patterns", "composer_placeholders", "expect_reply_senders":
 		return parsePatternListKey(cfg, key, value)
+	case "scrolled_pane":
+		parseScrolledPane(cfg, value)
+		return nil
 	case "dialog_rules":
 		return parseUniqueKey(&state.seenDialogRules, "dialog_rules", func() error { return parseDialogRules(cfg, value) })
 	case "wake_model":
@@ -1071,6 +1084,18 @@ func parseDuration(dst *time.Duration, key, value, example string) error {
 	}
 	*dst = d
 	return nil
+}
+
+// parseScrolledPane reads scrolled_pane, "unfocused" or "hold". Any other
+// value is a warning and means "unfocused".
+func parseScrolledPane(cfg *Config, value string) {
+	raw, rest, ok := parseString(value)
+	if ok && blankOrComment(rest) && (raw == "unfocused" || raw == "hold") {
+		cfg.ScrolledPane = raw
+		return
+	}
+	cfg.ScrolledPane = ""
+	cfg.Warnings = append(cfg.Warnings, fmt.Sprintf(`scrolled_pane = %s is not "unfocused" or "hold"; using "unfocused"`, value))
 }
 
 // parseHibernatePolicy reads hibernate_policy, "off", "dry-run", or

@@ -46,6 +46,10 @@ type Adapter struct {
 	// when style information is not available. Nil uses
 	// DefaultComposerPlaceholders.
 	Placeholders []string
+	// HoldScrolledPanes is scrolled_pane = "hold": a scrolled-up pane
+	// holds whether or not it is focused. False judges an unfocused
+	// scrolled pane by the input box at the bottom of the buffer.
+	HoldScrolledPanes bool
 	// SSHAgentSocket is the configured ssh_agent_socket (or
 	// --ssh-agent-socket flag).
 	SSHAgentSocket string
@@ -270,15 +274,10 @@ func (a *Adapter) ComposerEmpty(ctx context.Context, raw string) (bool, string, 
 		if code != 0 {
 			return false, adapter.HoldDraftUnknown, fmt.Errorf("herdr agent read: exit %d: %s", code, firstText(stderr, stdout))
 		}
-		var empty, parsed bool
-		if item.Agent == "claude" {
-			empty, parsed = claudeComposerEmptyWithPlaceholders(stdout, a.placeholders())
-		} else {
-			empty, parsed = match(stdout)
-		}
+		empty, parsed := a.parseComposer(item.Agent, match, stdout)
 		switch {
 		case !parsed:
-			return a.scrolledOrUnknown(ctx, machine, pane, match)
+			return a.scrolledOrUnknown(ctx, machine, pane, item.Agent, item.Focused, match)
 		case !empty:
 			return false, adapter.HoldDraft, nil
 		default:
@@ -319,6 +318,13 @@ func (a *Adapter) ComposerInfo(ctx context.Context, raw string) (string, string,
 		}
 		text, ok := claudeComposerDraftText(stdout, a.placeholders())
 		if !ok {
+			// ComposerEmpty judges a scrolled pane by the box at the
+			// bottom of the buffer, so the draft is read from there too.
+			if recent, scrolled := a.scrolledRecent(ctx, machine, pane); scrolled {
+				text, ok = claudeComposerDraftText(recent, a.placeholders())
+			}
+		}
+		if !ok {
 			return "", tabLabel, false, nil
 		}
 		return strings.TrimSpace(text), tabLabel, true, nil
@@ -326,20 +332,83 @@ func (a *Adapter) ComposerInfo(ctx context.Context, raw string) (string, string,
 	return "", "", false, nil
 }
 
+// parseComposer parses the input box of screen. Claude's placeholder
+// text counts as empty.
+func (a *Adapter) parseComposer(kind string, match func(string) (bool, bool), screen string) (empty, parsed bool) {
+	if kind == "claude" {
+		return claudeComposerEmptyWithPlaceholders(screen, a.placeholders())
+	}
+	return match(screen)
+}
+
 // scrolledOrUnknown reads the bottom of the buffer when the visible
-// screen has no input box. A box there, empty or not, means the pane is
-// scrolled up, so the message stays held. A missing box or a failed read
-// stays draft-unknown. The visible read already succeeded, so a failed
-// recent read is not an error.
-func (a *Adapter) scrolledOrUnknown(ctx context.Context, machine, pane string, match func(string) (bool, bool)) (bool, string, error) {
-	stdout, err := a.readPane(ctx, machine, pane, "recent")
-	if err != nil {
+// screen has no input box. A box there means the pane is scrolled up.
+// An unfocused pane is not being read, so it is judged by the box at
+// the bottom: empty delivers, text is a draft. A focused pane stays held
+// (pane scrolled up) because the user may be reading the scrollback.
+// With HoldScrolledPanes every scrolled pane is held, focused or not.
+// A pane that is not scrolled, a missing box, or a failed read stays
+// draft-unknown. The visible read already succeeded, so a failed recent
+// read is not an error.
+func (a *Adapter) scrolledOrUnknown(ctx context.Context, machine, pane, kind string, focused bool, match func(string) (bool, bool)) (bool, string, error) {
+	stdout, ok := a.scrolledRecent(ctx, machine, pane)
+	if !ok {
 		return false, adapter.HoldDraftUnknown, nil
 	}
-	if _, ok := match(stdout); ok {
+	empty, parsed := a.parseComposer(kind, match, stdout)
+	switch {
+	case !parsed:
+		return false, adapter.HoldDraftUnknown, nil
+	case focused || a.HoldScrolledPanes:
 		return false, adapter.HoldScrolled, nil
+	case !empty:
+		return false, adapter.HoldDraft, nil
+	default:
+		return true, "", nil
 	}
-	return false, adapter.HoldDraftUnknown, nil
+}
+
+// scrolledRecent reads the bottom of the buffer, but only for a pane
+// whose viewport `herdr pane get` reports scrolled up. `--source recent`
+// does not follow the viewport. On a pane at the bottom with no box on
+// screen, a box in it is an old one from the scrollback and the real UI
+// is something else, so it is not trusted. Nor is it when more than
+// maxBelowBox lines follow its bottom rule: a menu or dialog is drawn
+// under it, so the box is an old one. ok is false when the pane is not
+// scrolled up, when herdr gives no scroll, or when a read fails.
+func (a *Adapter) scrolledRecent(ctx context.Context, machine, pane string) (string, bool) {
+	out, err := a.paneCallOn(ctx, machine, "pane get", []string{"pane", "get", pane})
+	if err != nil || !scrolledUp(out) {
+		return "", false
+	}
+	recent, err := a.readPane(ctx, machine, pane, "recent")
+	return recent, err == nil && dialog.LinesBelowRule(recent) <= maxBelowBox
+}
+
+// maxBelowBox is how many non-blank lines may follow the bottom rule of
+// the box in a scrolled pane's recent read: Claude's status lines.
+// ponytail: a dialog this short under an old box still passes, and a
+// taller footer holds as draft-unknown. Replace it with a check that the
+// box is the live one if either shows up.
+const maxBelowBox = 4
+
+// scrolledUp reads `herdr pane get` output: scroll.offset_from_bottom is
+// above zero. A missing or null scroll is not scrolled up.
+func scrolledUp(out string) bool {
+	var res struct {
+		Result struct {
+			Pane struct {
+				Scroll *struct {
+					Offset int `json:"offset_from_bottom"` //nolint:tagliatelle // herdr wire format
+				} `json:"scroll"`
+			} `json:"pane"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return false
+	}
+	scroll := res.Result.Pane.Scroll
+	return scroll != nil && scroll.Offset > 0
 }
 
 // Probe reads the recent scrollback and the visible composer. A kind
@@ -360,6 +429,13 @@ func (a *Adapter) Probe(ctx context.Context, raw, _ string) (string, string, boo
 		return recent, "", true, nil
 	}
 	text, parsed := composerText(kind, visible)
+	if !parsed {
+		// The composer can sit below a scrolled-up viewport: read it from
+		// the bottom of the buffer, as ComposerEmpty does.
+		if bottom, scrolled := a.scrolledRecent(ctx, machine, pane); scrolled {
+			text, parsed = composerText(kind, bottom)
+		}
+	}
 	if !parsed {
 		return recent, "", true, nil
 	}
