@@ -1,7 +1,7 @@
 // App shell: auth gate, theme, router, and rendering. DOM is built with
 // textContent only; item text is never interpreted as HTML.
 import * as api from './api.js';
-import { createStore, parseRoute, freshness, busDown, SKINS, storedSkin } from './store.js';
+import { createStore, parseRoute, freshness, busDown, SKINS, storedSkin, SIZES, storedSize } from './store.js';
 import { el, syncThemeColor } from './dom.js';
 import { icon } from './icons.js';
 import { createInboxView } from './inbox_view.js';
@@ -14,7 +14,7 @@ import { createAsksView } from './asks_view.js';
 import { createSectionsView } from './sections_view.js';
 import { createLayout } from './layout_view.js';
 import { openAskCount } from './asks_model.js';
-import { waitingCount, selectFolder, keepsSettled } from './inbox_model.js';
+import { waitingCount, selectFolder, keepsSettled, subjectOf } from './inbox_model.js';
 import { createKeymap, isTextField } from './keymap.js';
 import { createAutoArchiver } from './auto_archive.js';
 import { toggleHelp, isHelpOpen, closeHelp } from './help_sheet.js';
@@ -42,6 +42,15 @@ function applyTheme(t) {
   syncThemeColor();
 }
 applyTheme(getTheme());
+function getSize() {
+  try { return storedSize(localStorage.getItem('size')) ?? '100%'; } catch { return '100%'; }
+}
+function setSize(v) {
+  try { localStorage.setItem('size', v); } catch { /* private mode */ }
+  applySize(v);
+}
+const applySize = (v) => { document.documentElement.style.fontSize = v === '100%' ? '' : v; };
+applySize(getSize());
 window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => syncThemeColor());
 for (const n of document.querySelectorAll('[data-icon]')) n.replaceChildren(icon(n.dataset.icon));
 
@@ -194,7 +203,7 @@ const contactsView = createContactsView({
 });
 const asksView = createAsksView({ root: $('main'), toast });
 const settingsView = createSettingsView({
-  root: $('main'), toast, themes: THEMES, getTheme, setTheme, getKeyHints, setKeyHints, skins: SKINS, getSkin, setSkin,
+  root: $('main'), toast, themes: THEMES, getTheme, setTheme, getKeyHints, setKeyHints, skins: SKINS, getSkin, setSkin, sizes: SIZES, getSize, setSize,
   autoArchive: { get: getAutoArchive, set: setAutoArchive },
   connection: () => connState,
   onQuietArchive: (m) => store.patch({ quietArchiveMinutes: m }),
@@ -223,7 +232,10 @@ function render() {
   const app = $('app');
   app.dataset.view = route.name === 'inbox' || route.name === 'folder' ? 'list' : 'detail';
   if (inboxView.agent()) app.dataset.mode = 'feed'; else delete app.dataset.mode;
-  $('title').textContent = TITLES[route.name];
+  app.toggleAttribute('data-thread', route.name === 'item');
+  $('back').href = lastFolderHash;
+  const thread = route.name === 'item' ? state.items.find((x) => x.id === route.arg) : null;
+  $('title').textContent = (thread && subjectOf(thread)) || TITLES[route.name];
   const fresh = $('fresh');
   fresh.textContent = freshness(conn, state.syncedAt);
   fresh.title = fresh.textContent;
