@@ -1,14 +1,17 @@
-name: Ownership Gate Review Trigger
+name: Ownership Gate Trigger
 
 permissions: {}
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
     types: [submitted, dismissed]
 
 jobs:
   trigger:
-    name: Notify ownership gate of review update
+    name: Notify ownership gate
     runs-on: ubuntu-latest
     steps:
       - name: Trigger workflow_run
