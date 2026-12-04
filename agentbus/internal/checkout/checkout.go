@@ -126,15 +126,94 @@ func Inspect(root string, env []string) (Tree, error) {
 // SwitchDefault switches root to the default branch, the one
 // origin/HEAD points at, and returns its name.
 func SwitchDefault(root string, env []string) (string, error) {
-	out, err := git(env, root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	branch, err := defaultBranch(root, env)
+	if err != nil {
+		return "", err
+	}
+	if _, err := git(env, root, "switch", "--quiet", branch); err != nil {
+		return detachAtOrigin(root, branch, env, err)
+	}
+	return branch, nil
+}
+
+// defaultBranch is the branch origin/HEAD points at. It reads the full
+// ref: --short prints remotes/origin/<branch> when a tag named
+// origin/<branch> exists.
+func defaultBranch(root string, env []string) (string, error) {
+	out, err := git(env, root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "", fmt.Errorf("find the default branch from origin/HEAD (set it with git remote set-head origin --auto): %w", err)
 	}
-	branch := strings.TrimPrefix(strings.TrimSpace(out), "origin/")
-	if _, err := git(env, root, "switch", "--quiet", branch); err != nil {
+	return strings.TrimPrefix(strings.TrimSpace(out), "refs/remotes/origin/"), nil
+}
+
+// detachAtOrigin is the fallback when switching to branch failed because
+// another worktree has it checked out, as the main checkout usually has
+// the default branch. root sits detached on the last known origin/<branch>;
+// Pull fetches and moves it, so a failed fetch is the pull's failure.
+// Any other switch failure, switchErr, is returned as it was.
+func detachAtOrigin(root, branch string, env []string, switchErr error) (string, error) {
+	if !heldElsewhere(root, branch, env) {
+		return "", switchErr
+	}
+	if err := detachAt(root, remoteRef(branch), env); err != nil {
 		return "", err
 	}
-	return branch, nil
+	return "origin/" + branch + " (detached)", nil
+}
+
+// detachAt detaches root at ref. It fails rather than overwrite an
+// ignored file: the cached origin/<branch> and the fetched one can differ,
+// and the second detach of a release would delete what the first wrote.
+func detachAt(root, ref string, env []string) error {
+	_, err := git(env, root, "switch", "--quiet", "--detach", "--no-overwrite-ignore", ref)
+	return err
+}
+
+// remoteRef is origin's branch by its full name: a bare origin/<branch>
+// names a tag of that name first.
+func remoteRef(branch string) string { return "refs/remotes/origin/" + branch }
+
+// heldElsewhere reports whether another worktree has branch checked out
+// or is stopped in a rebase of it. git refuses to switch to either. The
+// rebase is read from head-name: for-each-ref's worktreepath misses it,
+// because that worktree's HEAD is detached while the rebase is stopped.
+func heldElsewhere(root, branch string, env []string) bool {
+	out, err := git(env, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	ref := "refs/heads/" + branch
+	for _, entry := range strings.Split(out, "\n\n") {
+		var path string
+		for _, line := range strings.Split(entry, "\n") {
+			switch {
+			case strings.HasPrefix(line, "worktree "):
+				path = strings.TrimPrefix(line, "worktree ")
+			case line == "branch "+ref:
+				return true
+			}
+		}
+		if path != "" && rebasing(path, ref, env) {
+			return true
+		}
+	}
+	return false
+}
+
+// rebasing reports whether the worktree at path is stopped in a rebase of ref.
+func rebasing(path, ref string, env []string) bool {
+	gitDir, err := git(env, path, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return false
+	}
+	for _, dir := range []string{"rebase-merge", "rebase-apply"} {
+		name, err := os.ReadFile(filepath.Join(strings.TrimSpace(gitDir), dir, "head-name"))
+		if err == nil && strings.TrimSpace(string(name)) == ref {
+			return true
+		}
+	}
+	return false
 }
 
 // Branch is the branch root has checked out, or "(detached at <sha>)".
@@ -171,7 +250,13 @@ func IsAncestor(root, a, b string, env []string) bool {
 
 // Pull runs git pull --rebase --prune on the current branch. When the
 // pull stops in a rebase, the rebase is aborted so the tree stays clean.
+// A detached HEAD has no branch to pull. It is the one SwitchDefault
+// leaves at origin/<default branch>, so Pull fetches and detaches at the
+// fetched tip in one step: a failed fetch leaves HEAD where it was.
 func Pull(root string, env []string) error {
+	if _, err := git(env, root, "symbolic-ref", "--quiet", "HEAD"); err != nil {
+		return fetchAndDetach(root, env)
+	}
 	_, err := gitWithin(pullTimeout, env, root, "pull", "--quiet", "--rebase", "--prune")
 	if err == nil {
 		return nil
@@ -182,6 +267,19 @@ func Pull(root string, env []string) error {
 		}
 	}
 	return err
+}
+
+// fetchAndDetach fetches origin and detaches root at the fetched
+// origin/<default branch>.
+func fetchAndDetach(root string, env []string) error {
+	branch, err := defaultBranch(root, env)
+	if err != nil {
+		return err
+	}
+	if _, err := gitWithin(pullTimeout, env, root, "fetch", "--quiet", "--prune", "origin"); err != nil {
+		return err
+	}
+	return detachAt(root, remoteRef(branch), env)
 }
 
 func git(env []string, dir string, args ...string) (string, error) {

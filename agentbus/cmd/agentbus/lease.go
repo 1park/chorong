@@ -84,8 +84,10 @@ release  holder only: refuse a dirty tree (modified, staged, or
          untracked and not ignored; listed) or a rebase, merge or
          cherry-pick in progress; unpushed commits are fine. Then
          switch to the default branch (origin/HEAD) and run git
-         pull --rebase --prune; a failed pull is reported and the
-         release goes ahead. The first waiter whose pane is not gone
+         pull --rebase --prune (in a linked worktree whose default
+         branch another worktree holds or is rebasing: detach at
+         origin/<branch>, then fetch and detach at the fetched tip);
+         a failed pull is reported and the release goes ahead. The first waiter whose pane is not gone
          is granted and woken with an agentbus message; gone waiters
          are dropped. With nobody waiting the checkout is free. It
          prints one line each for the switch ("switched <from> ->
