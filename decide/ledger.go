@@ -1049,10 +1049,16 @@ func (l *Ledger) ForwardThreadAt(from, owner, pane, text, via string, writtenAt 
 
 // ForwardThreadVerbatimAt is ForwardThreadVerbatim with an optional client writtenAt timestamp.
 func (l *Ledger) ForwardThreadVerbatimAt(from, owner, pane, text, verbatim, via string, writtenAt time.Time) (Item, error) {
+	return l.ForwardThreadAttachAt(from, owner, pane, text, verbatim, via, writtenAt, nil)
+}
+
+// ForwardThreadAttachAt is ForwardThreadVerbatimAt with stored images on
+// the first message. An image alone starts a thread.
+func (l *Ledger) ForwardThreadAttachAt(from, owner, pane, text, verbatim, via string, writtenAt time.Time, atts []Attachment) (Item, error) {
 	if strings.TrimSpace(owner) == "" {
 		return Item{}, fmt.Errorf("decide owner is empty")
 	}
-	if strings.TrimSpace(text) == "" && strings.TrimSpace(verbatim) == "" {
+	if strings.TrimSpace(text) == "" && strings.TrimSpace(verbatim) == "" && len(atts) == 0 {
 		return Item{}, fmt.Errorf("decide text is empty")
 	}
 	if err := CheckVia(via); err != nil {
@@ -1066,6 +1072,7 @@ func (l *Ledger) ForwardThreadVerbatimAt(from, owner, pane, text, verbatim, via 
 		Verbatim: verbatim,
 		Via:      via,
 	}
+	msg.Attachments = append([]Attachment(nil), atts...)
 	if !writtenAt.IsZero() {
 		w := writtenAt.UTC()
 		r := now
@@ -1075,6 +1082,9 @@ func (l *Ledger) ForwardThreadVerbatimAt(from, owner, pane, text, verbatim, via 
 	question := text
 	if strings.TrimSpace(question) == "" {
 		question = verbatimFirstLine(verbatim)
+	}
+	if strings.TrimSpace(question) == "" {
+		question = attachmentNote(atts)
 	}
 	class := ""
 	if via == ViaUI {
@@ -1090,6 +1100,7 @@ func (l *Ledger) ForwardThreadVerbatimAt(from, owner, pane, text, verbatim, via 
 		CreatedAt:     now,
 		ForwardedFrom: from,
 		Messages:      []Message{msg},
+		Attachments:   append([]Attachment(nil), atts...),
 	})
 }
 
@@ -1238,8 +1249,17 @@ func recordComposeAnswer(it *Item, ans, via, askingAgent, rawAskingAgent, answer
 
 // ComposeVerbatimAt is ComposeVerbatim with an optional client writtenAt timestamp.
 func (l *Ledger) ComposeVerbatimAt(id, text, verbatim, via, by string, writtenAt time.Time) (Item, error) {
-	if strings.TrimSpace(text) == "" && strings.TrimSpace(verbatim) == "" {
+	return l.ComposeAttachAt(id, text, verbatim, via, by, writtenAt, nil)
+}
+
+// ComposeAttachAt is ComposeVerbatimAt with stored images on the message.
+// An image alone is a message.
+func (l *Ledger) ComposeAttachAt(id, text, verbatim, via, by string, writtenAt time.Time, atts []Attachment) (Item, error) {
+	if strings.TrimSpace(text) == "" && strings.TrimSpace(verbatim) == "" && len(atts) == 0 {
 		return Item{}, fmt.Errorf("decide text is empty")
+	}
+	if err := l.checkAttachments(nil, atts); err != nil {
+		return Item{}, err
 	}
 	if err := CheckVia(via); err != nil {
 		return Item{}, err
@@ -1252,6 +1272,9 @@ func (l *Ledger) ComposeVerbatimAt(id, text, verbatim, via, by string, writtenAt
 	ans := text
 	if ans == "" {
 		ans = verbatim
+	}
+	if ans == "" {
+		ans = attachmentNote(atts)
 	}
 	var updated Item
 	err := l.lockedWithEvents(true, func(st *store) (bool, []Event, error) {
@@ -1288,6 +1311,7 @@ func (l *Ledger) ComposeVerbatimAt(id, text, verbatim, via, by string, writtenAt
 			AskingAgent:    askingAgent,
 			RawAskingAgent: rawAskingAgent,
 			AskedAt:        utcTimePtr(askedAt),
+			Attachments:    append([]Attachment(nil), atts...),
 		}
 		if !writtenAt.IsZero() {
 			w := writtenAt.UTC()
