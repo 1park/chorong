@@ -4,6 +4,8 @@
 export const ICONS = {
   plus: ['M12 5v14', 'M5 12h14'],
   x: ['M6 6l12 12', 'M18 6L6 18'],
+  archive: ['M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8', 'M10 12h4'],
+  send: ['M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z', 'M21.854 2.147l-10.94 10.939'],
   more: ['M12 5h.01', 'M12 12h.01', 'M12 19h.01'],
   moreH: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
   good: ['M7 11v9H4.5a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 4.5 11z',
@@ -34,6 +36,16 @@ export function icon(name) {
     svg.append(p);
   }
   return svg;
+}
+
+// sendButton is the paper-plane button that sends from inside a message box.
+// It starts disabled; the box enables it once it holds text.
+export function sendButton() {
+  const b = document.createElement('button');
+  for (const [k, v] of Object.entries({ type: 'submit', class: 'send-btn', 'aria-label': 'Send', title: 'Send' })) b.setAttribute(k, v);
+  b.append(icon('send'));
+  b.disabled = true;
+  return b;
 }
 
 // withIcon appends the named icon to node and returns node.

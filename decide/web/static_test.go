@@ -218,16 +218,31 @@ func TestComposeIsInTheTopBar(t *testing.T) {
 
 // The pane's bottom padding below a sticky reply box lets messages scroll
 // through underneath it, so the box looks cut off: the reply box sits on the
-// pane's bottom edge as a full-width footer and carries the pane's padding on
-// every side itself, rounded like the pane in Air. Its focused field gets a
+// pane's bottom edge as a full-width footer and carries its own padding. It
+// draws no card: the box floats on the pane over a fade of the page color,
+// so text scrolling under it does not read through. Its focused field gets a
 // soft ring, not the heavy default outline.
 func TestReplyBoxSitsOnThePaneBottom(t *testing.T) {
 	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, banned := range []string{`[data-skin="air"] .reply { border-radius`, `[data-skin="air"] dialog.sheet, [data-skin="air"] .reply {`} {
+		if strings.Contains(css, banned) {
+			t.Errorf("the reply bar must draw no card, found %q", banned)
+		}
+	}
+	if line := css[strings.Index(css, ".reply { position: sticky;"):]; strings.Contains(line[:strings.Index(line, "\n")], "background") || strings.Contains(line[:strings.Index(line, "\n")], "border-top") {
+		t.Errorf("the reply bar must have no background or top border: %s", line[:strings.Index(line, "\n")])
+	}
 	for _, want := range []string{
-		"  .detail:has(.reply) { padding-bottom: 0; }",
+		"\n.detail:has(.reply) { padding-bottom: 0; }",
 		".reply { position: sticky; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px)); margin: 0 -1rem; padding: .5rem 1rem;",
 		"  .reply { bottom: 0; padding-bottom: 1rem; }",
-		`  [data-skin="air"] .reply { border-radius: 0 0 calc(var(--pane-radius, 22px) - 1px) calc(var(--pane-radius, 22px) - 1px); }`,
+		`[data-skin="air"] .reply { padding: var(--bar-inset); }`,
+		`.reply::before { content: ""; position: absolute; inset: -.75rem 0 0; z-index: -1; pointer-events: none; background: color-mix(in srgb, var(--bg) 70%, transparent);`,
+		`-webkit-mask-image: linear-gradient(transparent, #000 60%); mask-image: linear-gradient(transparent, #000 60%); }`,
+		`:root[data-skin="air"] .reply :is(textarea.reply-text, button.reply-archive) { background: linear-gradient(var(--well), var(--well)), var(--bg); }`,
+		`.reply-banners { display: grid; gap: .5rem; }`,
+		`.reply-banners > p { margin: 0; }`,
+		`.reply-banners:empty { display: none; }`,
 		".reply-text:focus-visible { outline: none; border-color: color-mix(in srgb, var(--text) 35%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }",
 	} {
 		if !strings.Contains(css, want) {
@@ -305,6 +320,29 @@ func TestChromeIsReadyForAnIOSHomeScreenApp(t *testing.T) {
 			if strings.Contains(body, glyph) {
 				t.Errorf("%s still draws %s as text", path, glyph)
 			}
+		}
+	}
+}
+
+// One line fills the 44px box with the text centered. The bar's corner
+// follows the pane's; the box and Send & Archive are 22px capsules with true
+// round ends, and the send button is a 32px circle. The send button has a 44px hit area, and the text keeps room on
+// its right so no line runs under it.
+func TestSendIconSitsInsideTheMessageBox(t *testing.T) {
+	css := do(tokenHandler(t), req{method: "GET", path: "/static/styles.css"}).Body.String()
+	for _, want := range []string{
+		`.reply { --reply-r: 1.375rem; --send-inset: .375rem; --send-r: 1rem; }`,
+		`[data-skin="air"] .reply { --bar-inset: .5rem; }`,
+		`@supports (corner-shape: squircle) { :is(.topbar, .nav, .list, .detail, .reply) { corner-shape: squircle; } }`,
+		`.reply-field { position: relative; }`,
+		`.reply-field > .reply-text { display: block; min-height: 2.75rem; line-height: 1.5rem; padding: .5625rem 3rem .5625rem 1rem; border-radius: var(--reply-r); }`,
+		`:root .reply .reply-field > button.send-btn { position: absolute; right: var(--send-inset); bottom: var(--send-inset); width: 2rem; height: 2rem; min-height: 0; padding: 0; border: 0; border-radius: var(--send-r);`,
+		`.send-btn::after { content: ""; position: absolute; inset: -.375rem; }`,
+		`.reply-row { display: flex; gap: .5rem; align-items: flex-end; }`,
+		`:root .reply-row > button.reply-archive { flex: none; width: 2.75rem; height: 2.75rem; min-height: 0; padding: 0; display: grid; place-items: center; font-size: 1.1rem; color: var(--text); border: 1px solid var(--border); border-radius: var(--reply-r); background: var(--bg); box-shadow: none; }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("styles.css is missing %q", want)
 		}
 	}
 }
