@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/chorong-sh/chorong/decide"
 )
 
@@ -59,6 +60,23 @@ func TestTitleLineCutsTheQuestionNotTheID(t *testing.T) {
 	}
 	if strings.HasSuffix(got, "open") {
 		t.Fatalf("state kept while the question is cut below the minimum: %q", got)
+	}
+}
+
+// A wide rune takes two cells. Cutting by rune count left the question wider
+// than its room, so the state pad went negative and strings.Repeat panicked.
+func TestTitleLineCutsWideRunesByCellWidth(t *testing.T) {
+	t.Parallel()
+	it := &decide.Item{ID: "D-006", State: "answered", Question: "한글 키는 두고 안내에 영문만 보이게 하려면 decide 소스를 고쳐야 합니다"}
+	for _, width := range []int{30, 48, 60, 93} {
+		got := formatTitleText(it, width)
+		if w := lipgloss.Width(got); w > width {
+			t.Fatalf("width %d: title is %d cells: %q", width, w, got)
+		}
+	}
+	cut := truncateVisible(strings.Repeat("한", 20), 11)
+	if w := lipgloss.Width(cut); w > 11 || !strings.HasSuffix(cut, "…") {
+		t.Fatalf("truncateVisible = %q (%d cells), want at most 11 ending in …", cut, w)
 	}
 }
 

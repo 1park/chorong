@@ -3133,7 +3133,7 @@ func truncateVisible(text string, width int) string {
 		return ""
 	}
 	var b strings.Builder
-	vis := 0
+	vis, cut := 0, false // vis counts cells: a wide rune takes two
 	limit := width - 1
 	if limit < 1 {
 		limit = width
@@ -3144,15 +3144,19 @@ func truncateVisible(text string, width int) string {
 			i = next
 			continue
 		}
-		_, size := utf8.DecodeRuneInString(text[i:])
+		r, size := utf8.DecodeRuneInString(text[i:])
 		if size <= 0 {
 			break
 		}
 		// Past the limit, keep scanning so the escape sequences after
 		// the cut still close, such as the end of an OSC 8 hyperlink.
-		if vis < limit {
-			b.WriteString(text[i : i+size])
-			vis++
+		if !cut {
+			if w := lipgloss.Width(string(r)); vis+w <= limit {
+				b.WriteString(text[i : i+size])
+				vis += w
+			} else {
+				cut = true
+			}
 		}
 		i += size
 	}
