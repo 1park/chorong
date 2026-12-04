@@ -16,12 +16,13 @@ class FakeEl {
   setAttribute(k, v) {
     this.attrs[k] = String(v);
     if (k === 'class') this.className = String(v);
+    if (k === 'hidden') this.hidden = true;
     if (k.startsWith('data-')) {
       const key = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       this.dataset[key] = String(v);
     }
   }
-  addEventListener() {}
+  addEventListener(type, fn) { (this.listeners ??= {})[type] = fn; }
   contains(node) {
     if (node === this) return true;
     return this.children.some((c) => c.contains?.(node));
@@ -49,6 +50,11 @@ class FakeEl {
     return out;
   }
   querySelector() { return null; }
+  get lastElementChild() { return [...this.children].reverse().find((c) => c.tagName && c.tagName !== '#TEXT') ?? null; }
+  get style() { return (this._style ??= {}); }
+  get offsetHeight() { return globalThis.__fakeHeight?.(this) ?? 0; }
+  getBoundingClientRect() { return globalThis.__fakeRect?.(this) ?? { top: 0, bottom: 0 }; }
+  scrollIntoView(opts) { (globalThis.__scrolls ??= []).push({ el: this, opts, margin: this.style.scrollMarginBottom }); }
   allText() {
     const parts = [];
     this.walk((n) => { if (n.textContent) parts.push(n.textContent); });
@@ -348,5 +354,114 @@ test('a flagged or thumbs-upped row shows it: a check in the menu and a flag by 
     assert.equal(flagMarks('D-002'), 1);
   } finally {
     globalThis.document = prevDoc;
+  }
+});
+
+test('an open channel that is a compose recipient gets a message box at the bottom of its feed', async () => {
+  const prevDoc = globalThis.document;
+  const savedFetch = globalThis.fetch;
+  const sent = [];
+  let sendReply = { ok: true, status: 200, body: { ok: true } };
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/contacts')) return { ok: true, status: 200, json: async () => ({ contacts: [], targets: [{ name: 'PR Reviewer', pane: 'ccd:PR Reviewer' }] }) };
+    if (url.endsWith('/send')) { sent.push(JSON.parse(init.body)); return { ok: sendReply.ok, status: sendReply.status, json: async () => sendReply.body }; }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  globalThis.document = { createElement: (tag) => new FakeEl(tag), createElementNS: (ns, tag) => new FakeEl(tag),
+    createTextNode: (x) => ({ textContent: String(x), children: [], className: '', tagName: '#TEXT' }), activeElement: null };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
+  try {
+    const { createInboxView } = await import('./inbox_view.js');
+    const root = new FakeEl('div');
+    const toasts = [];
+    const view = createInboxView({ root, toast: (m) => toasts.push(m) });
+    const now = new Date().toISOString();
+    const state = { items: [{ id: 'D-1', question: 'q', owner: 'PR Reviewer', state: 'open', createdAt: now }], drafts: [], targets: [] };
+    view.setAgent('PR Reviewer');
+    view.render(state, { name: 'inbox', arg: '' });
+    await flush(); await flush();
+    const [ta] = find(root, (n) => n.tagName === 'TEXTAREA');
+    assert.ok(ta, 'the box shows although the snapshot had no targets');
+    assert.equal(ta.attrs.placeholder, 'Message PR Reviewer…');
+    assert.ok(view.isComposerTarget(ta));
+    const [field] = find(root, (n) => n.className === 'reply-field');
+    const [send] = find(field, (n) => n.tagName === 'BUTTON');
+    assert.ok(field.contains(ta), 'the send icon sits inside the box');
+    assert.equal(send.attrs['aria-label'], 'Send');
+    assert.equal(send.disabled, true, 'an empty box cannot send');
+    ta.value = 'x';
+    ta.listeners.input();
+    assert.equal(send.disabled, false);
+    ta.value = 'one\ntwo\nthree';
+    ta.scrollHeight = 96;
+    ta.listeners.input();
+    assert.equal(ta.style.height, '96px', 'the box grows with its lines');
+    ta.scrollHeight = 0;
+
+    ta.value = 'please rerun';
+    await view.sendComposer();
+    assert.deepEqual(sent, [{ to: 'PR Reviewer', bus: false, text: 'please rerun' }]);
+    assert.equal(ta.value, '', 'the box clears after a send');
+    assert.equal(ta.style.height, '', 'and drops back to one line');
+
+    sendReply = { ok: false, status: 500, body: { error: 'relay session is not running' } };
+    ta.value = 'again';
+    await view.sendComposer();
+    assert.equal(ta.value, 'again', 'a failed send keeps the text');
+    assert.match(root.allText(), /relay session is not running/);
+
+    view.setAgent('ada');
+    view.render({ ...state, items: [{ id: 'D-2', question: 'q', owner: 'ada', state: 'open', createdAt: now }] }, { name: 'inbox', arg: '' });
+    await flush(); await flush();
+    assert.equal(find(root, (n) => n.tagName === 'TEXTAREA' && !n.hidden && !find(root, (p) => p.hidden && p.contains(n)).length).length, 0, 'no box for a channel that is not a recipient');
+    assert.match(root.allText(), /can't message ada from here/i);
+
+    view.setAgent('');
+    view.render(state, { name: 'inbox', arg: '' });
+    assert.equal(find(root, (n) => n.className === 'reply feed-compose' && !n.hidden).length, 0, 'no box outside a channel');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('the newest feed post scrolls clear of the message box, on open and as posts arrive', async () => {
+  const saved = { doc: globalThis.document, fetch: globalThis.fetch, gcs: globalThis.getComputedStyle, ih: globalThis.innerHeight };
+  globalThis.fetch = async (url) => (url.endsWith('/contacts')
+    ? { ok: true, status: 200, json: async () => ({ contacts: [], targets: [{ name: 'bob', pane: 'pull' }] }) }
+    : { ok: true, status: 200, json: async () => ({}) });
+  globalThis.document = { createElement: (tag) => new FakeEl(tag), createElementNS: (ns, tag) => new FakeEl(tag),
+    createTextNode: (x) => ({ textContent: String(x), children: [], className: '', tagName: '#TEXT' }), activeElement: null };
+  globalThis.getComputedStyle = () => ({ bottom: '0px' });
+  globalThis.innerHeight = 800;
+  const isBox = (n) => (n.className ?? '').split(' ').includes('feed-compose');
+  globalThis.__fakeHeight = (n) => (isBox(n) ? 70 : 0);
+  let lastBottom = 700;
+  globalThis.__fakeRect = (n) => (isBox(n) ? { top: 730, bottom: 800 } : { top: lastBottom - 50, bottom: lastBottom });
+  globalThis.__scrolls = [];
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const t0 = Date.now() - 3600e3;
+  const post = (id) => ({ id, question: id, owner: 'bob', state: 'open', class: 'note', createdAt: new Date(t0 + Number(id.slice(2)) * 60e3).toISOString() });
+  const scrolled = () => globalThis.__scrolls.splice(0).map((x) => [x.el.attrs['data-id'], x.margin]);
+  try {
+    const { createInboxView } = await import('./inbox_view.js');
+    const view = createInboxView({ root: new FakeEl('div'), toast: () => {} });
+    const state = { items: [post('N-1'), post('N-2')], drafts: [], targets: [] };
+    view.setAgent('bob');
+    view.render(state, { name: 'inbox', arg: '' });
+    assert.deepEqual(scrolled(), [['N-2', '0px']], 'opening the channel shows its newest post');
+    await flush(); await flush();
+    assert.deepEqual(scrolled(), [['N-2', '70px']], 'when the box appears, the newest post moves above it');
+
+    view.render({ ...state, items: [...state.items, post('N-3')] }, { name: 'inbox', arg: '' });
+    assert.deepEqual(scrolled(), [['N-3', '70px']], 'a new post while I read the end follows it');
+
+    lastBottom = 2000;
+    view.render({ ...state, items: [...state.items, post('N-3'), post('N-4')] }, { name: 'inbox', arg: '' });
+    assert.deepEqual(scrolled(), [], 'a new post while I read further up keeps my place');
+  } finally {
+    globalThis.document = saved.doc; globalThis.fetch = saved.fetch; globalThis.getComputedStyle = saved.gcs; globalThis.innerHeight = saved.ih;
+    delete globalThis.__fakeHeight; delete globalThis.__fakeRect; delete globalThis.__scrolls;
   }
 });
