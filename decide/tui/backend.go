@@ -501,6 +501,18 @@ func (b *LocalBackend) Archive(id string, seen time.Time) (decide.Item, error) {
 	return b.with(func(led *decide.Ledger) (decide.Item, error) { return led.Archive(id, seen) })
 }
 
+// QuietArchive hides id from the inbox until its next message; see
+// decide.Ledger.QuietArchive.
+func (b *LocalBackend) QuietArchive(id string, seen time.Time) (decide.Item, error) {
+	return b.with(func(led *decide.Ledger) (decide.Item, error) { return led.QuietArchive(id, seen) })
+}
+
+// QuietUnhide shows id again when it is a waiting question; see
+// decide.Ledger.QuietUnhide.
+func (b *LocalBackend) QuietUnhide(id string) (decide.Item, error) {
+	return b.with(func(led *decide.Ledger) (decide.Item, error) { return led.QuietUnhide(id) })
+}
+
 // ArchiveNotes archives every open note with no message after seen.
 func (b *LocalBackend) ArchiveNotes(seen time.Time) (int, error) {
 	led, err := b.ledger()

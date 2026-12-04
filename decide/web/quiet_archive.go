@@ -11,7 +11,7 @@ import (
 	"github.com/chorong-sh/chorong/decide"
 )
 
-// quietArchiveLoop archives quiet threads that do not need me every
+// quietArchiveLoop hides read threads that went quiet every
 // QuietArchiveEvery until ctx is done. It runs in the server, so it works
 // with no browser open.
 func (s *Server) quietArchiveLoop(ctx context.Context) {
@@ -21,6 +21,7 @@ func (s *Server) quietArchiveLoop(ctx context.Context) {
 	}
 	tick := time.NewTicker(every)
 	defer tick.Stop()
+	s.quietArchivePass()
 	for {
 		select {
 		case <-ctx.Done():
@@ -40,22 +41,25 @@ func (s *Server) quietArchivePass() {
 		s.report(fmt.Errorf("quiet archive: %w", err))
 		return
 	}
-	if quiet <= 0 {
-		return
-	}
 	items, err := s.Backend.List()
 	if err != nil {
 		s.report(fmt.Errorf("quiet archive: %w", err))
 		return
 	}
+	archived := s.showHiddenAgain(items)
+	if quiet <= 0 {
+		if archived {
+			s.Watcher().Signal()
+		}
+		return
+	}
 	now := s.now()
-	archived := false
 	for i := range items {
 		it := &items[i]
 		if !decide.QuietArchivable(it, quiet, now) {
 			continue
 		}
-		if _, err := s.Backend.Archive(it.ID, it.LastMessageAt()); err != nil {
+		if _, err := s.Backend.QuietArchive(it.ID, it.LastMessageAt()); err != nil {
 			if !errors.Is(err, decide.ErrNewerMessage) {
 				s.report(fmt.Errorf("quiet archive %s: %w", it.ID, err))
 			}
@@ -63,12 +67,36 @@ func (s *Server) quietArchivePass() {
 		}
 		archived = true
 		if s.Logf != nil {
-			s.Logf("archived %s after %s with no new message", it.ID, quiet)
+			s.Logf("quiet archive hid %s after %s with no new message", it.ID, quiet)
 		}
 	}
 	if archived {
 		s.Watcher().Signal()
 	}
+}
+
+// showHiddenAgain shows again every hidden thread decide.ShowAgain picks
+// (a question waiting for my answer, or a recent answer its agent never
+// picked up), even with the setting off: such a thread was hidden before
+// the quiet archive learned to leave it alone. It reports whether it
+// changed any.
+func (s *Server) showHiddenAgain(items []decide.Item) bool {
+	changed := false
+	for i := range items {
+		it := &items[i]
+		if !decide.ShowAgain(it, s.now()) {
+			continue
+		}
+		if _, err := s.Backend.QuietUnhide(it.ID); err != nil {
+			s.report(fmt.Errorf("quiet archive unhide %s: %w", it.ID, err))
+			continue
+		}
+		changed = true
+		if s.Logf != nil {
+			s.Logf("quiet archive showed %s again: it waits on me or its agent", it.ID)
+		}
+	}
+	return changed
 }
 
 type settingsBody struct {

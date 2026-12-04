@@ -44,8 +44,9 @@ test('nested open approval rolls under its parent', () => {
     item('A-004', { class: 'approval', parent: 'GONE', createdAt: T(5) }),
   ];
   const out = inboxEntries(items);
-  // A-003 is not open, so it is not nested; A-004's parent is absent.
-  assert.deepEqual(ids(out), ['A-004', 'A-003', 'D-001']);
+  // A-003 is not open, so it is not nested and, being answered, sits in
+  // the last group; A-004's parent is absent.
+  assert.deepEqual(ids(out), ['A-004', 'D-001', 'A-003']);
   const parent = out.find((e) => e.item.id === 'D-001');
   assert.equal(parent.group, 'approvals');
   assert.equal(parent.approvalWaiting, true);
@@ -320,4 +321,61 @@ test('waitingCount counts threads waiting on me, not unread ones', () => {
   const now = Date.parse(T(10));
   assert.equal(waitingCount([waiting, unreadFyi, readNote, unreadNote], now), 2);
   assert.equal(waitingCount([], now), 0);
+});
+
+test('a quiet-archived thread leaves the inbox for Done until its next message', () => {
+  const t = (m) => new Date(Date.UTC(2026, 11, 2, 12, m)).toISOString();
+  const hidden = { id: 'D-001', state: 'open', createdAt: t(0), lastMessageAt: t(0), archivedAt: t(20) };
+  const back = { id: 'D-002', state: 'open', createdAt: t(0), lastMessageAt: t(30), archivedAt: t(20) };
+  const answered = { id: 'D-003', state: 'answered', createdAt: t(0), lastMessageAt: t(0), archivedAt: t(20) };
+  const items = [hidden, back, answered];
+  assert.deepEqual(selectFolder(items, 'inbox').map((it) => it.id), ['D-002']);
+  assert.deepEqual(selectFolder(items, 'done').map((it) => it.id).sort(), ['D-001', 'D-003']);
+  assert.deepEqual(selectFolder(items, 'answered').map((it) => it.id), ['D-003']);
+});
+
+test('with the quiet archive on, answered and done threads stay in the inbox until hidden', () => {
+  const t = (m) => new Date(Date.UTC(2026, 11, 2, 12, m)).toISOString();
+  const answered = { id: 'D-001', state: 'answered', createdAt: t(0), lastMessageAt: t(10) };
+  const done = { id: 'D-002', state: 'done', createdAt: t(0), lastMessageAt: t(10), readAt: t(11) };
+  const open = { id: 'D-003', state: 'open', createdAt: t(0), lastMessageAt: t(10) };
+  const gone = { id: 'D-004', state: 'withdrawn', createdAt: t(0), lastMessageAt: t(10) };
+  const items = [answered, done, open, gone];
+  const ids = (f, keep) => selectFolder(items, f, Date.now(), keep).map((it) => it.id).sort();
+  assert.deepEqual(ids('inbox', true), ['D-001', 'D-002', 'D-003'], 'kept until quiet');
+  assert.deepEqual(ids('inbox', false), ['D-003'], 'off: answered and done leave at once');
+  assert.deepEqual(ids('answered', true), ['D-001'], 'Answered stays a view');
+  assert.deepEqual(ids('done', true), ['D-002'], 'Done stays a view');
+  answered.archivedAt = t(20);
+  done.archivedAt = t(20);
+  assert.deepEqual(ids('inbox', true), ['D-003'], 'hidden once quiet');
+  assert.deepEqual(ids('done', true), ['D-001', 'D-002'], 'Done is done or hidden');
+});
+
+test('answered and done threads sit in their own last group, newest first, not under Needs you', () => {
+  const t = (m) => new Date(Date.UTC(2026, 11, 2, 12, m)).toISOString();
+  const items = [
+    { id: 'D-001', class: 'decision', state: 'open', createdAt: t(0), lastMessageAt: t(1) },
+    { id: 'D-002', class: 'decision', state: 'answered', createdAt: t(0), lastMessageAt: t(5) },
+    { id: 'A-003', class: 'approval', state: 'done', createdAt: t(0), lastMessageAt: t(9), readAt: t(9) },
+    { id: 'D-004', class: 'decision', state: 'done-unread', createdAt: t(0), lastMessageAt: t(7), unread: true },
+  ];
+  const v = inboxView(items, { keepSettled: true });
+  const groups = Object.fromEntries(v.groups.map((g) => [g.group, g.entries.map((e) => e.item.id)]));
+  assert.deepEqual(groups['needs-you'], ['D-001']);
+  assert.equal(groups.approvals, undefined);
+  assert.deepEqual(groups.settled, ['A-003', 'D-004', 'D-002'], 'newest first');
+  assert.equal(v.groups.at(-1).group, 'settled');
+  assert.equal(v.groups.at(-1).label, 'Answered & done');
+  items[1].archivedAt = t(20);
+  const after = inboxView(items, { keepSettled: true });
+  assert.deepEqual(after.groups.at(-1).entries.map((e) => e.item.id), ['A-003', 'D-004'], 'leaves the group when hidden');
+});
+
+test('keepsSettled: answered and done threads stay in the inbox unless the setting is Immediately', async () => {
+  const { keepsSettled } = await import('./inbox_model.js');
+  assert.equal(keepsSettled({ quietArchiveMinutes: -1 }), true, 'Off: they stay until archived by hand');
+  assert.equal(keepsSettled({ quietArchiveMinutes: 10 }), true, 'a wait: they stay until quiet');
+  assert.equal(keepsSettled({ quietArchiveMinutes: 0 }), false, 'Immediately: they leave at once');
+  assert.equal(keepsSettled({}), false, 'unknown is the default, Immediately');
 });

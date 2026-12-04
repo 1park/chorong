@@ -17,10 +17,10 @@ const env = () => ({
   standalone: window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true,
 });
 
-// QUIET_CHOICES are the minutes the server waits before archiving a quiet
-// thread that does not need me; 0 is off.
-export const QUIET_CHOICES = [0, 5, 10, 30, 60];
-export const quietLabel = (m) => (m ? `${m} min` : 'Off');
+// QUIET_CHOICES are the minutes a read thread stays quiet before the server
+// moves it out of the inbox; -1 is Off (never), 0 is immediately.
+export const QUIET_CHOICES = [-1, 0, 5, 10, 30, 60];
+export const quietLabel = (m) => (m < 0 ? 'Off' : m === 0 ? 'Immediately' : `${m} min`);
 
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 
@@ -32,7 +32,7 @@ export function checkRow(id, label, get, set) {
   return el('label', { class: 'check-row', for: id }, box, ' ' + label);
 }
 
-export function createSettingsView({ root, toast, themes, getTheme, setTheme, getKeyHints, setKeyHints, skins = [], getSkin, setSkin, autoArchive, connection, signOut }) {
+export function createSettingsView({ root, toast, themes, getTheme, setTheme, getKeyHints, setKeyHints, skins = [], getSkin, setSkin, autoArchive, connection, signOut, onQuietArchive }) {
   let active = false;
   let authRequired = false;
   const push = { support: null, reg: null, sub: null, view: null, hubOn: true, form: formFromSub(null), msg: '', busy: false, loaded: false };
@@ -169,12 +169,18 @@ export function createSettingsView({ root, toast, themes, getTheme, setTheme, ge
     const draw = () => seg.replaceChildren(...QUIET_CHOICES.map((m) => btn(quietLabel(m), async () => {
       try {
         await api.putSettings({ autoArchiveQuietMinutes: m });
+        onQuietArchive?.(m);
         current = m;
         draw();
       } catch { toast('Could not save. Try again.'); }
     }, '', { 'aria-pressed': String(m === current) })));
     box.append(el('p', { class: 'muted seg-label', text: 'Archive quiet threads after' }), seg,
-      el('p', { class: 'muted', text: 'A thread that does not need you (a report after your answer, a closed thread, a note) is archived once it has had no new message for this long. Threads waiting on your answer never are. The server does this, so it works with no browser open.' }));
+      ...[
+        'Off: answered and done threads stay until you archive them.',
+        'Immediately: a thread leaves as soon as you answer it or it is done.',
+        'A wait: a read thread moves to Done after that long with no new message; its next message brings it back.',
+        'Unread threads and questions waiting for your answer always stay.',
+      ].map((text) => el('p', { class: 'muted', text })));
     api.settings().then((st) => {
       current = st?.autoArchiveQuietMinutes ?? null;
       draw();
