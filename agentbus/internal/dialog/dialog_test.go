@@ -125,3 +125,25 @@ func TestCompileRulesRejectsInvalidRegex(t *testing.T) {
 		t.Fatal("expected invalid regex error")
 	}
 }
+
+func TestLinesBelowRule(t *testing.T) {
+	question := "☐ Scope\n\nWhich packages?\n\n❯ 1. Only agentbus\n  2. Everything\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n"
+	tests := []struct {
+		name   string
+		screen string
+		want   int
+	}{
+		{"idle screen: the status line", claudeIdleScreen("❯ "), 1},
+		{"trailing blank lines do not count", claudeIdleScreen("❯ ") + "\n\n", 1},
+		{"a question prompt under an old box", claudeIdleScreen("❯ ") + question, 6},
+		{"no rule", question, -1},
+		{"empty", "", -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := LinesBelowRule(tt.screen); got != tt.want {
+				t.Fatalf("LinesBelowRule = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

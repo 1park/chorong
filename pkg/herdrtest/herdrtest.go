@@ -54,7 +54,12 @@ case "$1 $2" in
   if [ -e "$d/$m.prompt-error" ]; then echo '{"error":{"code":"pane_not_found"}}' >&2; exit 1; fi
   if [ -e "$d/$m.prompt" ]; then cat "$d/$m.prompt"; exit 0; fi
   echo '{"result":{}}' ;;
-"agent read") cat "$d/$m.screen" ;;
+"agent read")
+  if [ "$5" = "recent" ] && [ -e "$d/$m.screen-recent" ]; then cat "$d/$m.screen-recent"; exit 0; fi
+  cat "$d/$m.screen" ;;
+"pane get")
+  if [ -e "$d/$m.pane-get" ]; then cat "$d/$m.pane-get"; exit 0; fi
+  echo '{"error":{"code":"pane_not_found"}}' >&2; exit 1 ;;
 "pane send-text"|"pane send-keys"|"pane run")
   if [ "$2" = "send-keys" ] && [ -e "$d/$m.after-keys.$3" ]; then mv "$d/$m.after-keys.$3" "$d/$m.process-info.$3"; fi
   echo '{"result":{}}' ;;
@@ -70,7 +75,9 @@ esac
 // m ("local" without --machine):
 //
 //   - m.agents is the `agent list` output, and m.screen the `agent read`
-//     output.
+//     output. `agent read --source recent` prints m.screen-recent when it
+//     exists. m.pane-get is the `pane get` output; without it `pane get`
+//     fails with a herdr error.
 //   - m.tabs is the `tab list` output. Without it, m has one tab w2:t1,
 //     labelled "<m>-tab". `tab close` always succeeds.
 //   - m.tab-create is the `tab create` output. Without it, the new tab

@@ -65,10 +65,13 @@ func (w *InventoryWarning) Error() string {
 const (
 	HoldDraft        = "user draft in composer"
 	HoldDraftUnknown = "draft-unknown"
-	// HoldScrolled means the visible screen has no input box and the
-	// bottom of the buffer does. The pane is scrolled up. The message
-	// stays held until the visible read finds the box, even when the
-	// box at the bottom is empty.
+	// HoldScrolled means the visible screen has no input box, the pane
+	// is scrolled up, and the bottom of the buffer has one, and the pane
+	// is focused (or scrolled_pane is "hold"). The user may be reading
+	// it, so the message stays held until the visible read finds the
+	// box. Otherwise an unfocused scrolled pane is judged by the box at
+	// the bottom instead. A pane that is not scrolled up is
+	// HoldDraftUnknown: a box in the buffer is an old one.
 	HoldScrolled = "pane scrolled up"
 	HoldFocused  = "pane focused"
 	// HoldAmbiguous means the deliver call failed and the text may already be on screen.

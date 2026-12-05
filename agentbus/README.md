@@ -351,8 +351,8 @@ target's transcript showed an auth error reply or no turn started within
 `verify_delivery_within`; `reason` is `auth` or `no-turn`), `failed`,
 `expired`, or `unknown` (no such id). Fields that do not apply are
 omitted. `held_reason` is one of `transport unreachable`, `composer busy`
-(the target's composer is not empty, or the pane is scrolled up or
-focused), `target not ready` (including `held: target login expired`,
+(the target's composer is not empty, a focused pane is scrolled up, or
+a focused pane has no composer parser), `target not ready` (including `held: target login expired`,
 which records `held_detail` with the matched pattern, trimmed line, and
 transcript position in `status` and `held` event logs, and holds later
 bus messages to that recipient until the target shows new activity—a
@@ -410,6 +410,7 @@ remote_timeout = "5s"             # bound on each call to another machine
 list_liveness_max_age = "15s"     # list refreshes cached liveness older than this
 hold_notice_after = "10m"         # one notice after a hold this long; "0s" sends none
 stale_composer_after = "10m"      # one notice per tab for unchanged composer text; "0s" sends none
+scrolled_pane = "unfocused"       # Claude panes only. "hold" holds every scrolled-up pane; "unfocused" delivers to an unfocused one whose box is empty
 hibernate_warn_within = "60s"     # hibernating this soon after a delivery logs a warning; "0s" logs none
 gone_after = "1h"                 # a raw pane handle gone this long: its message expires; "0s" at once
 verify_delivery_within = "60s"    # check readable transcript after delivery; "0s" disables
