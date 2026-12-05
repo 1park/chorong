@@ -154,6 +154,10 @@ type Config struct {
 	JobStatus jobs.StatusSink
 	// DialogRules are extra regex rules for dialog detection.
 	DialogRules []config.DialogRule
+	// DialogsParallel bounds concurrent screen reads in op dialogs. Zero uses 8.
+	DialogsParallel int
+	// DialogsReadTimeout bounds each screen read in op dialogs. Zero uses 3s.
+	DialogsReadTimeout time.Duration
 	// ExpectReplySenders are sender names, handles, or globs whose
 	// delivered messages expect a reply unless already replied to.
 	ExpectReplySenders []string
@@ -233,14 +237,18 @@ type Request struct {
 	Reason string `json:"reason,omitempty"`
 	DryRun bool   `json:"dryRun,omitempty"`
 	Force  bool   `json:"force,omitempty"`
-	// OlderThan, Reasons, NotReasons, From, ExpectReply, and DialogRules
-	// support send --expect-reply and the held, asks, and dialogs ops.
-	OlderThan   string              `json:"olderThan,omitempty"`
-	Reasons     []string            `json:"reasons,omitempty"`
-	NotReasons  []string            `json:"notReasons,omitempty"`
-	From        string              `json:"from,omitempty"`
-	ExpectReply bool                `json:"expectReply,omitempty"`
-	DialogRules []config.DialogRule `json:"dialogRules,omitempty"`
+	// OlderThan, Reasons, NotReasons, From, ExpectReply, DialogRules,
+	// Timeout, DialogsParallel, and DialogsReadTimeout support send
+	// --expect-reply and the held, asks, and dialogs ops.
+	OlderThan          string              `json:"olderThan,omitempty"`
+	Reasons            []string            `json:"reasons,omitempty"`
+	NotReasons         []string            `json:"notReasons,omitempty"`
+	From               string              `json:"from,omitempty"`
+	ExpectReply        bool                `json:"expectReply,omitempty"`
+	DialogRules        []config.DialogRule `json:"dialogRules,omitempty"`
+	Timeout            string              `json:"timeout,omitempty"`
+	DialogsParallel    int                 `json:"dialogsParallel,omitempty"`
+	DialogsReadTimeout string              `json:"dialogsReadTimeout,omitempty"`
 	// RedactBodies replaces message bodies with "[redacted]" in thread replies.
 	RedactBodies bool `json:"redactBodies,omitempty"`
 }
@@ -332,6 +340,8 @@ type Response struct {
 	Asks []mailbox.Ask `json:"asks,omitempty"`
 	// Dialogs answers op dialogs.
 	Dialogs []DialogEntry `json:"dialogs,omitempty"`
+	// DialogsResult carries scan metadata for op dialogs.
+	DialogsResult *DialogsResult `json:"dialogsResult,omitempty"`
 	// Revision is the running daemon's VCS revision, returned by op ping.
 	Revision string `json:"revision,omitempty"`
 }
@@ -524,6 +534,7 @@ func newServer(ctx context.Context, stateDir string, cfg Config, lg *eventlog.Lo
 		adapters: cfg.Adapters, timing: cfg.LeaseTiming.WithDefaults(),
 		leaseNotify: slices.Clone(cfg.LeaseNotify), notify: cfg.Notify,
 		clock: cfg.Now, dialogRules: cfg.DialogRules,
+		dialogsParallel: cfg.DialogsParallel, dialogsReadTimeout: cfg.DialogsReadTimeout,
 		wakeTimeout: cfg.WakeTimeout, wakeModelByName: slices.Clone(cfg.WakeModelByName),
 		hibernateExempt: slices.Clone(cfg.HibernateExempt),
 		restartLaunch:   slices.Clone(cfg.RestartLaunch), restartPrompt: cfg.RestartPrompt,
@@ -639,6 +650,8 @@ type server struct {
 	// clock is the Config's Now. Nil uses time.Now.
 	clock                func() time.Time
 	dialogRules          []config.DialogRule
+	dialogsParallel      int
+	dialogsReadTimeout   time.Duration
 	wakeTimeout          time.Duration
 	wakeModelByName      []config.WakeModelRule
 	hibernateExempt      []string

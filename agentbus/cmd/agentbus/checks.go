@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
@@ -166,11 +167,29 @@ func cmdAsks(ctx context.Context, args, env []string, stdout, stderr io.Writer) 
 	return 0
 }
 
+func parsePositiveCheckDuration(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, errors.New("want a positive duration like 15s or 30s")
+	}
+	return d, nil
+}
+
+type dialogsJSON struct {
+	Dialogs    []daemon.DialogEntry `json:"dialogs"`
+	Unread     []string             `json:"unread"`
+	Partial    bool                 `json:"partial"`
+	AgentsRead int                  `json:"agents_read"` //nolint:tagliatelle // CLI JSON shape
+	ScanMS     int64                `json:"scan_ms"`     //nolint:tagliatelle // CLI JSON shape
+}
+
 func cmdDialogs(ctx context.Context, args, env []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dialogs", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	machine := fs.String("machine", "", "filter by machine name (e.g. local, linux2)")
-	asJSON := fs.Bool("json", false, "print a JSON array of active dialogs")
+	timeout := fs.String("timeout", daemon.DefaultDialogsTimeout.String(), "overall scan deadline (e.g. 15s, 30s)")
+	asJSON := fs.Bool("json", false, "print a JSON object with dialogs, unread, partial, agents_read, and scan_ms")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -178,16 +197,27 @@ func cmdDialogs(ctx context.Context, args, env []string, stdout, stderr io.Write
 		fmt.Fprintln(stderr, "agentbus dialogs: unexpected arguments")
 		return 2
 	}
+	timeoutDur, err := parsePositiveCheckDuration(*timeout)
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbus dialogs: --timeout %q: %s\n", *timeout, err)
+		return 2
+	}
 	cfg, err := hubSettings(env)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus dialogs: %s\n", err)
 		return 2
 	}
-	resp, err := dialBus(ctx, env, daemon.Request{
-		Op:          "dialogs",
-		Machine:     *machine,
-		DialogRules: cfg.DialogRules,
-	})
+	req := daemon.Request{
+		Op:              "dialogs",
+		Machine:         *machine,
+		DialogRules:     cfg.DialogRules,
+		Timeout:         timeoutDur.String(),
+		DialogsParallel: cfg.DialogsParallel,
+	}
+	if cfg.DialogsReadTimeout > 0 {
+		req.DialogsReadTimeout = cfg.DialogsReadTimeout.String()
+	}
+	resp, err := dialBus(ctx, env, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus dialogs: %s\n", err)
 		return 2
@@ -196,12 +226,36 @@ func cmdDialogs(ctx context.Context, args, env []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "agentbus dialogs: %s\n", resp.Error)
 		return 2
 	}
+	return writeDialogsOutput(resp, *asJSON, stdout, stderr)
+}
+
+func writeDialogsOutput(resp daemon.Response, asJSON bool, stdout, stderr io.Writer) int {
 	items := resp.Dialogs
-	if *asJSON {
-		if items == nil {
-			items = []daemon.DialogEntry{}
+	if items == nil {
+		items = []daemon.DialogEntry{}
+	}
+	var unread []string
+	var partial bool
+	var agentsRead int
+	var scanMS int64
+	if resp.DialogsResult != nil {
+		unread = resp.DialogsResult.Unread
+		partial = resp.DialogsResult.Partial
+		agentsRead = resp.DialogsResult.AgentsRead
+		scanMS = resp.DialogsResult.ScanMS
+	}
+	if unread == nil {
+		unread = []string{}
+	}
+	if asJSON {
+		out := dialogsJSON{
+			Dialogs:    items,
+			Unread:     unread,
+			Partial:    partial,
+			AgentsRead: agentsRead,
+			ScanMS:     scanMS,
 		}
-		if err := json.NewEncoder(stdout).Encode(items); err != nil {
+		if err := json.NewEncoder(stdout).Encode(out); err != nil {
 			fmt.Fprintf(stderr, "agentbus dialogs: %s\n", err)
 			return 2
 		}
@@ -210,6 +264,15 @@ func cmdDialogs(ctx context.Context, args, env []string, stdout, stderr io.Write
 			who := cmp.Or(d.Name, d.Handle)
 			fmt.Fprintf(stdout, "%s/%s (%s) [%s]: %s\n", d.Machine, d.Pane, who, d.Rule, d.Text)
 		}
+		if len(unread) > 0 {
+			fmt.Fprintf(stderr, "agentbus dialogs: %d unread (read timeout)\n", len(unread))
+		}
+		if partial {
+			fmt.Fprintf(stderr, "agentbus dialogs: partial scan (timeout exceeded)\n")
+		}
+	}
+	if partial {
+		return 3
 	}
 	if len(items) > 0 {
 		return 1

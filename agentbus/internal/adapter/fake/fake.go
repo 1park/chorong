@@ -50,10 +50,15 @@ type Adapter struct {
 	PaneScreens map[string]string
 	// ScreenErr, when it has the handle, is ReadScreen's error for it.
 	ScreenErr map[string]error
+	// ReadScreenFunc, when non-nil, overrides ReadScreen.
+	ReadScreenFunc func(ctx context.Context, handle string) (string, error)
 }
 
 // ReadScreen returns the configured screen for handle.
-func (a *Adapter) ReadScreen(_ context.Context, handle string) (string, error) {
+func (a *Adapter) ReadScreen(ctx context.Context, handle string) (string, error) {
+	if a.ReadScreenFunc != nil {
+		return a.ReadScreenFunc(ctx, handle)
+	}
 	if err, ok := a.ScreenErr[handle]; ok {
 		return "", err
 	}

@@ -340,10 +340,11 @@ func commands() []command {
 		},
 		{
 			name:    "dialogs",
-			summary: "List agent panes whose screen shows a pending dialog or input prompt. Exit 0: none match; 1: any match; 2: bus, config, or usage error.",
-			usage:   "agentbus dialogs [--machine M] [--json]",
+			summary: "List agent panes whose screen shows a pending dialog or input prompt. Exit 0: none match; 1: any match; 2: bus, config, or usage error; 3: partial scan (overall timeout expired).",
+			usage:   "agentbus dialogs [--machine M] [--timeout D] [--json]",
 			flags: "--machine <M>  filter by machine name, e.g. local or linux2 (default: all)\n" +
-				"--json         print a JSON array with pane, agent_name, machine, rule, and text (default: false)",
+				"--timeout <D>  overall scan deadline, e.g. 15s, 30s (default: 15s)\n" +
+				"--json         print a JSON object with dialogs, unread, partial, agents_read, and scan_ms (default: false)",
 			example: "agentbus dialogs --json",
 			run:     noStdin(cmdDialogs),
 		},
@@ -523,6 +524,9 @@ Config ($XDG_CONFIG_HOME/agentbus/config.toml):
                           start prompt for 'agentbus restart --fresh'
   dialog_rules = {"trust" = 'Do you trust'}
                           extra regex rules for 'agentbus dialogs' and hibernate
+  dialogs_parallel = 8    concurrent pane reads in 'agentbus dialogs' (default: 8)
+  dialogs_read_timeout = "3s"
+                          per-pane read timeout in 'agentbus dialogs' (default: 3s)
   expect_reply_senders = ["ops/reviewer"]
                           sender names/globs whose delivered messages expect a reply
   services = {"ops/bot" = {unit = "bot.service", when = "runs bot"}}

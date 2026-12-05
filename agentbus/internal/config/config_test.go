@@ -961,3 +961,38 @@ when = "syncs"
 		})
 	}
 }
+
+func TestParseDialogsSettings(t *testing.T) {
+	got, err := Parse(`dialogs_parallel = 16 # workers
+dialogs_read_timeout = "4s" # per-pane read timeout
+`)
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if got.DialogsParallel != 16 {
+		t.Fatalf("DialogsParallel = %d, want 16", got.DialogsParallel)
+	}
+	if got.DialogsReadTimeout != 4*time.Second {
+		t.Fatalf("DialogsReadTimeout = %v, want 4s", got.DialogsReadTimeout)
+	}
+
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{"zero parallel", "dialogs_parallel = 0\n"},
+		{"negative parallel", "dialogs_parallel = -2\n"},
+		{"quoted parallel", `dialogs_parallel = "8"` + "\n"},
+		{"non-int parallel", "dialogs_parallel = abc\n"},
+		{"trailing garbage parallel", "dialogs_parallel = 8 extra\n"},
+		{"zero read timeout", `dialogs_read_timeout = "0s"` + "\n"},
+		{"negative read timeout", `dialogs_read_timeout = "-1s"` + "\n"},
+		{"bad read timeout", `dialogs_read_timeout = "nope"` + "\n"},
+	} {
+		t.Run("bad/"+bad.name, func(t *testing.T) {
+			if _, err := Parse(bad.raw); err == nil {
+				t.Errorf("Parse(%q) succeeded, want error", bad.raw)
+			}
+		})
+	}
+}

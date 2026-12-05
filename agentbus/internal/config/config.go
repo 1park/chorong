@@ -34,6 +34,8 @@
 //	hibernate_min_idle = "30m"    # least idle time of an agent it stops
 //	hibernate_interval = "1m"     # how often it reads the available memory
 //	dialog_rules = {"oauth" = 'Paste code'}  # extra dialog regex rules
+//	dialogs_parallel = 8            # concurrent pane reads in dialogs
+//	dialogs_read_timeout = "3s"     # per-pane read timeout in dialogs
 //	expect_reply_senders = ["ops/reviewer"]  # senders whose messages expect a reply
 //	services = {"ops/bot" = {unit = "bot.service", when = "runs bot"}}
 package config
@@ -177,6 +179,12 @@ type Config struct {
 	// DialogRules are extra regex rules (on top of the built-in ones)
 	// for detecting a dialog or input prompt on an agent pane's screen.
 	DialogRules []DialogRule
+	// DialogsParallel is the bounded worker pool size for `agentbus dialogs`
+	// screen reads. Zero uses the default (8).
+	DialogsParallel int
+	// DialogsReadTimeout bounds each screen read in `agentbus dialogs`.
+	// Zero uses the default (3s).
+	DialogsReadTimeout time.Duration
 	// ExpectReplySenders are sender names, handles, or globs whose
 	// delivered messages expect a reply unless already replied to.
 	ExpectReplySenders []string
@@ -552,8 +560,10 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 	case "machines":
 		return parseMachines(cfg, value)
 	case "remote_timeout", "list_liveness_max_age", "lease_check_interval", "lease_checkin_repeat", "lease_idle_grace", "lease_notify_repeat", "wake_timeout",
-		"hibernate_min_idle", "hibernate_interval", "hold_notice_after", "gone_after", "verify_delivery_within", "stale_composer_after", "hibernate_warn_within":
+		"hibernate_min_idle", "hibernate_interval", "hold_notice_after", "gone_after", "verify_delivery_within", "stale_composer_after", "hibernate_warn_within", "dialogs_read_timeout":
 		return parseDurationKey(cfg, key, value)
+	case "dialogs_parallel":
+		return parsePositiveInt(&cfg.DialogsParallel, key, value, "8")
 	case "auth_error_patterns", "composer_placeholders", "expect_reply_senders":
 		return parsePatternListKey(cfg, key, value)
 	case "scrolled_pane":
@@ -1196,9 +1206,26 @@ func parseDurationKey(cfg *Config, key, value string) error {
 		return parseOptionalDuration(&cfg.StaleComposerAfter, key, value, "10m")
 	case "hibernate_warn_within":
 		return parseOptionalDuration(&cfg.HibernateWarnWithin, key, value, "60s")
+	case "dialogs_read_timeout":
+		return parseDuration(&cfg.DialogsReadTimeout, key, value, "3s")
 	default:
 		return parseDuration(&cfg.WakeTimeout, key, value, "60s")
 	}
+}
+
+// parsePositiveInt reads a positive integer followed by an optional comment into dst.
+func parsePositiveInt(dst *int, key, value, example string) error {
+	raw := value
+	if idx := strings.IndexByte(value, '#'); idx >= 0 {
+		raw = value[:idx]
+	}
+	raw = strings.TrimSpace(raw)
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return fmt.Errorf("%s must be a positive integer, such as %s", key, example)
+	}
+	*dst = n
+	return nil
 }
 
 // parseDuration reads a positive duration string into dst.

@@ -117,7 +117,17 @@ set to `true`. Text output stays `<id> <state>`.
 
 # dialogs --json
 
-`dialogs --json` prints a JSON array (or `[]` when empty) of objects with:
+`dialogs --json` prints a JSON object with:
+
+| Field | Value |
+|-------|-------|
+| `dialogs` | Array of dialog objects (or `[]` when empty), sorted by `machine`, `pane`, `handle`. |
+| `unread` | Sorted array of handles whose screen read timed out (`[]` when none). |
+| `partial` | `true` when the overall `--timeout` expired before all panes were scanned. |
+| `agents_read` | Number of agent panes whose screens were read during the scan. |
+| `scan_ms` | Total scan wall time in milliseconds. |
+
+Each element of `dialogs` has:
 
 | Field | Value |
 |-------|-------|

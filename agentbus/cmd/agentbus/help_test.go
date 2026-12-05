@@ -94,7 +94,7 @@ func TestCommandHelpListsFlagsWithDefaults(t *testing.T) {
 		{"log", []string{"--since", "--name", "--msg", "--event", "--follow", "--json"}},
 		{"held", []string{"--older-than", "--reason", "--not-reason", "--to", "--json"}},
 		{"asks", []string{"--unanswered", "--from", "--to", "--json"}},
-		{"dialogs", []string{"--machine", "--json"}},
+		{"dialogs", []string{"--machine", "--timeout", "--json"}},
 		{"restart", []string{"--fresh", "--resume", "--model", "--machine", "--handoff-timeout", "--no-handoff", "--no-resend", "--dry-run"}},
 		{"report-failure", []string{"--msg", "--name", "--since", "--output", "--bodies", "--"}},
 	} {

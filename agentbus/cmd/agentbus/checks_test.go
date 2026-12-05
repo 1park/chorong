@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,10 +304,11 @@ func TestDialogsCommandBuiltinConfiguredIdleAndErrors(t *testing.T) {
 	if code != 1 || stderr != "" {
 		t.Fatalf("dialogs --json = %d, stderr %q", code, stderr)
 	}
-	var entries []daemon.DialogEntry
-	if err := json.Unmarshal([]byte(stdout), &entries); err != nil {
+	var report dialogsJSON
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 		t.Fatal(err)
 	}
+	entries := report.Dialogs
 	if len(entries) != 2 {
 		t.Fatalf("entries = %+v, want 2 (idle screen must not false-positive)", entries)
 	}
@@ -314,6 +317,9 @@ func TestDialogsCommandBuiltinConfiguredIdleAndErrors(t *testing.T) {
 	}
 	if entries[1].Pane != "w2:p1" || entries[1].Machine != "m2" || entries[1].Rule != "confirm" || entries[1].Text != "Approve [y/N]?" {
 		t.Fatalf("entries[1] = %+v", entries[1])
+	}
+	if report.Partial || len(report.Unread) != 0 || report.AgentsRead != 3 || report.ScanMS < 0 {
+		t.Fatalf("report metadata = %+v, want partial=false unread=[] agents_read=3 scan_ms>=0", report)
 	}
 
 	// --machine filter
@@ -324,16 +330,38 @@ func TestDialogsCommandBuiltinConfiguredIdleAndErrors(t *testing.T) {
 
 	// --machine with no dialogs -> exit 0
 	code, stdout, _ = runCmd([]string{"dialogs", "--machine", "m3", "--json"}, env(""))
-	if code != 0 || strings.TrimSpace(stdout) != "[]" {
+	if code != 0 {
 		t.Fatalf("dialogs --machine m3 = %d, %q", code, stdout)
+	}
+	report = dialogsJSON{}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Dialogs) != 0 || report.AgentsRead != 0 || report.Partial || len(report.Unread) != 0 {
+		t.Fatalf("dialogs --machine m3 report = %+v", report)
 	}
 
 	// Clear dialogs -> only idle remains -> exit 0!
 	ad.PaneScreens[pPerm] = rule + "\n❯ \n" + rule + "\n"
 	ad.PaneScreens[pCustom] = "> \n"
 	code, stdout, _ = runCmd([]string{"dialogs", "--json"}, env(""))
-	if code != 0 || strings.TrimSpace(stdout) != "[]" {
+	if code != 0 {
 		t.Fatalf("dialogs idle only = %d, %q", code, stdout)
+	}
+	report = dialogsJSON{}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Dialogs) != 0 || report.AgentsRead != 3 || report.Partial {
+		t.Fatalf("dialogs idle only report = %+v", report)
+	}
+
+	// Invalid --timeout -> exit 2!
+	if code, _, _ := runCmd([]string{"dialogs", "--timeout", "0s"}, env("")); code != 2 {
+		t.Fatalf("dialogs --timeout 0s = %d, want 2", code)
+	}
+	if code, _, _ := runCmd([]string{"dialogs", "--timeout", "bogus"}, env("")); code != 2 {
+		t.Fatalf("dialogs --timeout bogus = %d, want 2", code)
 	}
 
 	// Invalid config regex -> exit 2!
@@ -358,6 +386,105 @@ func TestDialogsCommandBuiltinConfiguredIdleAndErrors(t *testing.T) {
 	downEnv := []string{"XDG_RUNTIME_DIR=" + shortRuntime(t), "XDG_STATE_HOME=" + t.TempDir(), "HOME=" + t.TempDir()}
 	if code, _, _ := runCmd([]string{"dialogs"}, downEnv); code != 2 {
 		t.Fatalf("down bus dialogs = %d, want 2", code)
+	}
+}
+
+func TestDialogsCommandReadTimeoutAndOverallTimeoutExit3(t *testing.T) {
+	t.Parallel()
+	const (
+		pHung   = "herdr:m2/s1/w1:p1"
+		pDialog = "herdr:local/s1/w1:p2"
+		pIdle   = "herdr:local/s1/w1:p3"
+		perm    = "⏺ Bash(ls)\nDo you want to proceed?\n❯ 1. Yes\n"
+	)
+	var mu sync.Mutex
+	dialogActive := true
+	ad := &fake.Adapter{
+		AdapterName: "herdr",
+		InventoryAgents: []adapter.Agent{
+			{Handle: pHung, PaneID: "w1:p1", Kind: "claude", Status: "working"},
+			{Handle: pDialog, PaneID: "w1:p2", Kind: "claude", Status: "blocked"},
+			{Handle: pIdle, PaneID: "w1:p3", Kind: "claude", Status: "idle"},
+		},
+		ReadScreenFunc: func(ctx context.Context, handle string) (string, error) {
+			if handle == pHung {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			if handle == pDialog {
+				mu.Lock()
+				active := dialogActive
+				mu.Unlock()
+				if active {
+					return perm, nil
+				}
+			}
+			return "❯ \n", nil
+		},
+	}
+	env := checkWorld(t, ad, nil, "dialogs_parallel = 4\ndialogs_read_timeout = \"80ms\"\n")
+
+	// Per-read timeout: hung pane listed in unread, other pane's dialog still reported (exit 1).
+	code, stdout, stderr := runCmd([]string{"dialogs", "--json", "--timeout", "2s"}, env(""))
+	if code != 1 || stderr != "" {
+		t.Fatalf("dialogs --json with hung pane = %d, stderr %q, stdout %q", code, stderr, stdout)
+	}
+	var report dialogsJSON
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Partial {
+		t.Fatalf("Partial = true, want false")
+	}
+	if !slices.Equal(report.Unread, []string{pHung}) {
+		t.Fatalf("Unread = %v, want [%s]", report.Unread, pHung)
+	}
+	if report.AgentsRead != 2 {
+		t.Fatalf("AgentsRead = %d, want 2", report.AgentsRead)
+	}
+	if len(report.Dialogs) != 1 || report.Dialogs[0].Handle != pDialog {
+		t.Fatalf("Dialogs = %+v, want [%s]", report.Dialogs, pDialog)
+	}
+
+	// Text mode reports unread count and dialog line.
+	code, stdout, stderr = runCmd([]string{"dialogs", "--timeout", "2s"}, env(""))
+	if code != 1 || !strings.Contains(stdout, "local/w1:p2") || !strings.Contains(stderr, "1 unread") {
+		t.Fatalf("text dialogs with hung pane = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// With no dialogs and 1 unread: still exits 0 (unread never fails the call).
+	mu.Lock()
+	dialogActive = false
+	mu.Unlock()
+	code, stdout, stderr = runCmd([]string{"dialogs", "--timeout", "2s"}, env(""))
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "1 unread") {
+		t.Fatalf("text dialogs unread-only = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// Overall deadline shorter than read timeout: partial result with exit code 3.
+	mu.Lock()
+	dialogActive = true
+	mu.Unlock()
+	envLongRead := checkWorld(t, ad, nil, "dialogs_parallel = 4\ndialogs_read_timeout = \"5s\"\n")
+	code, stdout, stderr = runCmd([]string{"dialogs", "--json", "--timeout", "100ms"}, envLongRead(""))
+	if code != 3 || stderr != "" {
+		t.Fatalf("dialogs --json partial = %d, stderr %q, stdout %q; want 3", code, stderr, stdout)
+	}
+	report = dialogsJSON{}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.Partial {
+		t.Fatalf("Partial = false, want true")
+	}
+	if len(report.Dialogs) != 1 || report.Dialogs[0].Handle != pDialog {
+		t.Fatalf("partial Dialogs = %+v, want [%s]", report.Dialogs, pDialog)
+	}
+
+	// Text mode partial exits 3 and notes partial scan.
+	code, stdout, stderr = runCmd([]string{"dialogs", "--timeout", "100ms"}, envLongRead(""))
+	if code != 3 || !strings.Contains(stdout, "local/w1:p2") || !strings.Contains(stderr, "partial") {
+		t.Fatalf("text dialogs partial = %d, stdout %q, stderr %q; want 3", code, stdout, stderr)
 	}
 }
 

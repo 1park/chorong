@@ -269,7 +269,7 @@ handle: herdr:local/default/w1:p1
 | `health [--json]`                 | Whether the bus can deliver now. Exit 0 ok, 1 daemon unreachable, 4 a transport down.          |
 | `held [flags]`                    | List held messages (`--older-than`, `--reason`, `--not-reason`, `--to`, `--json`). Exit 0/1/2. |
 | `asks [flags]`                    | List unanswered asks (`--unanswered`, `--from`, `--to`, `--json`). Exit 0/1/2.                 |
-| `dialogs [--machine M] [--json]`  | List panes showing a pending dialog or input prompt. Exit 0/1/2.                               |
+| `dialogs [--machine M] [--timeout D] [--json]` | List panes showing a pending dialog or input prompt. Exit 0/1/2/3.             |
 | `report-failure [flags] [-- cmd]` | Bundle a bus failure into one issue-ready Markdown block on stdout (works with daemon down; bodies redacted unless `--bodies`). |
 | `install-hooks`                   | Install the observe-only `SendMessage` hook and the prompt guard.                              |
 | `hook`                            | Internal. `install-hooks` runs it to record one `SendMessage` call.                            |
@@ -311,6 +311,8 @@ report, and 4 when the daemon is up but a transport is down.
 and panes waiting on dialogs without starting the daemon. All three
 follow the same exit codes for scripts: `0` when nothing matches, `1`
 when one or more items match, and `2` on a bus, config, or usage error.
+`dialogs` also exits `3` when its overall `--timeout` expires and
+returns partial results.
 
 - `agentbus held [--older-than D] [--reason R]... [--not-reason R]... [--to NAME] [--json]`:
   lists messages in `held` state with id, from, to, held reason text,
@@ -328,15 +330,21 @@ when one or more items match, and `2` on a bus, config, or usage error.
   `?` after trimming whitespace (`rule: "question-mark"`), or sender
   matching `expect_reply_senders` (`rule: "sender-skill"`). Agents and
   skills whose workflows expect replies should pass `--expect-reply`.
-- `agentbus dialogs [--machine M] [--json]`: lists agent panes whose
-  screen currently shows a dialog or input prompt, reusing the same
-  built-in detector as `hibernate` (`permission prompt`,
+- `agentbus dialogs [--machine M] [--timeout D] [--json]`: scans agent
+  panes concurrently using a bounded worker pool (`dialogs_parallel`,
+  default `8`) with a per-pane read timeout (`dialogs_read_timeout`,
+  default `3s`) and an overall deadline (`--timeout`, default `15s`). It
+  lists panes whose screen currently shows a dialog or input prompt,
+  reusing the same built-in detector as `hibernate` (`permission prompt`,
   `question prompt`) plus any regexes configured in `dialog_rules`, with
   no LLM involved. Normal idle Claude screens whose input box parses
-  never trigger a false positive. Each entry reports `pane`,
-  `agent_name`, `machine`, matched `rule`, and one-line truncated
-  `text`. Invalid regexes in `dialog_rules` fail loud on config load
-  with exit `2`.
+  never trigger a false positive. A read that times out is skipped
+  without failing the call and is listed by handle in `unread` under
+  `--json` (and as a count on stderr in text output). When `--timeout`
+  expires, `dialogs` returns what was found so far marked `partial: true`
+  and exits `3`. Each dialog entry reports `pane`, `agent_name`,
+  `machine`, matched `rule`, and one-line truncated `text`. Invalid
+  regexes in `dialog_rules` fail loud on config load with exit `2`.
 
 `status --json <id>...` is for a UI that shows delivery state per
 message. It takes several ids, message or client ids, in one call, and
@@ -455,6 +463,8 @@ hibernate_interval = "1m"         # how often the policy reads available memory
 
 # Health-check rules.
 # dialog_rules = {"trust" = 'Do you trust.*\? \[y/N\]'}  # extra regexes for dialogs/hibernate
+dialogs_parallel = 8              # concurrent pane reads in dialogs
+dialogs_read_timeout = "3s"       # per-pane read timeout in dialogs
 # expect_reply_senders = ["ops/reviewer", "ask/*"]     # senders whose delivered messages expect a reply
 
 # Send-only systemd user service callers (daemon side, Linux only).

@@ -119,6 +119,9 @@ Config file ($XDG_CONFIG_HOME/agentbus/config.toml, optional):
                           how often the available memory is read (default: 1m)
   hibernate_exempt = ["ops/*"]
                           names, handles, or globs never hibernated
+  dialogs_parallel = 8    concurrent pane reads in 'agentbus dialogs' (default: 8)
+  dialogs_read_timeout = "3s"
+                          per-pane read timeout in 'agentbus dialogs' (default: 3s)
   services = {"ops/bot" = {unit = "bot.service", when = "runs bot"}}
                           send-only systemd user units (Linux only); use
                           units = ["a.service", "b.service"] for multiple units
@@ -268,6 +271,8 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 		JobDecider:           gateDecider(exec.LookPath, runOutput),
 		JobStatus:            decideStatusSink(exec.LookPath, runOutput),
 		DialogRules:          cfg.DialogRules,
+		DialogsParallel:      cfg.DialogsParallel,
+		DialogsReadTimeout:   cfg.DialogsReadTimeout,
 		ExpectReplySenders:   cfg.ExpectReplySenders,
 		Services:             cfg.Services,
 		Machine:              cfg.Machine,
