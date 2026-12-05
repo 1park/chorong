@@ -14,8 +14,9 @@
 // GH_THROTTLE_BACKOFF, GH_THROTTLE_MAX_BACKOFF, GH_THROTTLE_OFF=1 to
 // bypass the limiter, GH_THROTTLE_CACHE_TTL to turn on the read cache,
 // GH_THROTTLE_NO_CACHE=1 to skip it for one call,
-// GH_THROTTLE_POINTS_PER_MIN, GH_THROTTLE_SEARCH_PER_MIN, and
-// GH_THROTTLE_GRAPHQL_SECS_PER_MIN for the per-minute budgets, and
+// GH_THROTTLE_POINTS_PER_MIN, GH_THROTTLE_SEARCH_PER_MIN,
+// GH_THROTTLE_SEARCH_MIN_GAP, and GH_THROTTLE_GRAPHQL_SECS_PER_MIN for
+// the per-minute budgets and search spacing, and
 // GH_THROTTLE_PAGINATE_TIMEOUT to cap --paginate calls.
 //
 // Preflight calls (such as gh auth status) during an active cooldown

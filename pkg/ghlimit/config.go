@@ -23,9 +23,11 @@ const (
 	EnvMaxBackoff    = "GH_THROTTLE_MAX_BACKOFF"
 	EnvCacheTTL      = "GH_THROTTLE_CACHE_TTL"
 	// EnvPointsPerMin, EnvSearchPerMin, and EnvGraphQLSecsPerMin set the
-	// per-minute budgets; 0 turns one off.
+	// per-minute budgets; 0 turns one off. EnvSearchMinGap sets the
+	// minimum spacing between search calls; 0 turns spacing off.
 	EnvPointsPerMin      = "GH_THROTTLE_POINTS_PER_MIN"
 	EnvSearchPerMin      = "GH_THROTTLE_SEARCH_PER_MIN"
+	EnvSearchMinGap      = "GH_THROTTLE_SEARCH_MIN_GAP"
 	EnvGraphQLSecsPerMin = "GH_THROTTLE_GRAPHQL_SECS_PER_MIN"
 	// EnvPaginateTimeout caps how long a single --paginate call may run; 0
 	// turns the cap off.
@@ -60,6 +62,10 @@ type Config struct {
 	// GraphQL search) started in any 60s by all of the user's processes.
 	// Zero turns it off.
 	SearchPerMin int
+	// SearchMinGap is the least time between the start of one search
+	// call and the start of the next across all of the user's processes.
+	// Zero turns spacing off.
+	SearchMinGap time.Duration
 	// GraphQLTimePerMin caps the summed wall time of the GraphQL calls
 	// started in any 60s, a proxy for GitHub's GraphQL CPU limit. Zero
 	// turns it off.
@@ -70,9 +76,10 @@ type Config struct {
 }
 
 // DefaultConfig is one call at a time, mutations 1s apart, a 60s
-// backoff capped at 5m, a 10m lock wait, a 60s paginate timeout, and
-// per-minute budgets of 1500 points, 20 search calls, and 40s of GraphQL
-// time, below GitHub's 2000, 30, and 60s.
+// backoff capped at 5m, a 10m lock wait, a 60s paginate timeout,
+// per-minute budgets of 1500 points, 20 search calls, and 40s of
+// GraphQL time (below GitHub's 2000, 30, and 60s), and 3s minimum
+// spacing between search calls (60s / SearchPerMin).
 func DefaultConfig() Config {
 	return Config{
 		MaxConcurrent:     1,
@@ -82,6 +89,7 @@ func DefaultConfig() Config {
 		MaxWait:           10 * time.Minute,
 		PointsPerMin:      1500,
 		SearchPerMin:      20,
+		SearchMinGap:      3 * time.Second,
 		GraphQLTimePerMin: 40 * time.Second,
 		PaginateTimeout:   time.Minute,
 	}
@@ -116,6 +124,13 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		}
 		*c.dst = n
 	}
+	if getenv(EnvSearchPerMin) != "" && getenv(EnvSearchMinGap) == "" {
+		if cfg.SearchPerMin > 0 {
+			cfg.SearchMinGap = budgetWindow / time.Duration(cfg.SearchPerMin)
+		} else {
+			cfg.SearchMinGap = 0
+		}
+	}
 	for _, d := range []struct {
 		name string
 		dst  *time.Duration
@@ -124,6 +139,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		{EnvBackoff, &cfg.Backoff},
 		{EnvMaxBackoff, &cfg.MaxBackoff},
 		{EnvCacheTTL, &cfg.CacheTTL},
+		{EnvSearchMinGap, &cfg.SearchMinGap},
 		{EnvGraphQLSecsPerMin, &cfg.GraphQLTimePerMin},
 		{EnvPaginateTimeout, &cfg.PaginateTimeout},
 	} {

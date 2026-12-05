@@ -13,10 +13,11 @@ import (
 	"time"
 )
 
-// Wait reasons for the rolling per-minute budgets.
+// Wait reasons for the rolling per-minute budgets and search spacing.
 const (
 	ReasonPointsBudget      = "points_budget"
 	ReasonSearchBudget      = "search_budget"
+	ReasonSearchSpacing     = "search_spacing"
 	ReasonGraphQLTimeBudget = "graphql_time_budget"
 )
 
@@ -47,14 +48,15 @@ type durationHistory struct {
 
 // budgetState is the budget file shared by all of the user's processes.
 type budgetState struct {
-	Calls     []budgetCall                `json:"calls"`
-	Durations map[string]*durationHistory `json:"durations,omitempty"`
+	Calls      []budgetCall                `json:"calls"`
+	LastSearch int64                       `json:"lastSearch,omitempty"`
+	Durations  map[string]*durationHistory `json:"durations,omitempty"`
 }
 
 var budgetSeq atomic.Int64
 
 func (l *Limiter) budgetsOn() bool {
-	return l.Config.PointsPerMin > 0 || l.Config.SearchPerMin > 0 || l.Config.GraphQLTimePerMin > 0
+	return l.Config.PointsPerMin > 0 || l.Config.SearchPerMin > 0 || l.Config.SearchMinGap > 0 || l.Config.GraphQLTimePerMin > 0
 }
 
 // tryReserve reserves a call in the budget window if it fits without
@@ -82,6 +84,7 @@ func (l *Limiter) tryReserve(ctx context.Context, info CallInfo, force bool) (st
 		c := budgetCall{ID: id, Start: now.UnixNano(), Points: info.Points}
 		if info.Kind == KindSearch {
 			c.Search = 1
+			s.LastSearch = max(s.LastSearch, now.UnixNano())
 		}
 		if info.GraphQL() {
 			c.GraphQL = int64(s.expected(info))
@@ -173,9 +176,10 @@ func (s *budgetState) expected(info CallInfo) time.Duration {
 	return time.Duration(sorted[len(sorted)/2])
 }
 
-// waitFor is how long until a call classified as info fits both
-// budgets, and the reason of the longer wait. A call into an empty
-// window always fits. s must be pruned.
+// waitFor is how long until a call classified as info fits the
+// budgets and search spacing, and the reason of the longer wait. A
+// call into an empty window always fits the per-minute budgets. s must
+// be pruned.
 func (s *budgetState) waitFor(info CallInfo, cfg Config, now time.Time) (time.Duration, string) {
 	var (
 		longest time.Duration
@@ -202,11 +206,28 @@ func (s *budgetState) waitFor(info CallInfo, cfg Config, now time.Time) (time.Du
 	consider(ReasonPointsBudget, int64(cfg.PointsPerMin), int64(info.Points), func(c budgetCall) int64 { return int64(c.Points) })
 	if info.Kind == KindSearch {
 		consider(ReasonSearchBudget, int64(cfg.SearchPerMin), 1, func(c budgetCall) int64 { return int64(c.Search) })
+		if cfg.SearchMinGap > 0 {
+			if last := s.lastSearchStart(); last > 0 {
+				if d := time.Unix(0, last).Add(cfg.SearchMinGap).Sub(now); d > longest {
+					longest, reason = d, ReasonSearchSpacing
+				}
+			}
+		}
 	}
 	if info.GraphQL() {
 		consider(ReasonGraphQLTimeBudget, int64(cfg.GraphQLTimePerMin), int64(s.expected(info)), func(c budgetCall) int64 { return c.GraphQL })
 	}
 	return longest, reason
+}
+
+func (s *budgetState) lastSearchStart() int64 {
+	last := s.LastSearch
+	for _, c := range s.Calls {
+		if c.Search > 0 && c.Start > last {
+			last = c.Start
+		}
+	}
+	return last
 }
 
 func sumOf(calls []budgetCall, f func(budgetCall) int64) int64 {

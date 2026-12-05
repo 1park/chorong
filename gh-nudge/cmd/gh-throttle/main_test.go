@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 )
@@ -401,5 +402,44 @@ exit 1
 		if !strings.Contains(statsText, want) {
 			t.Errorf("--stats missing %q:\n%s", want, statsText)
 		}
+	}
+}
+
+func TestMainSearchSpacingLoggedAndShownInStats(t *testing.T) {
+	h := newHarness(t, "echo ok\n")
+	h.env["GH_THROTTLE_SEARCH_MIN_GAP"] = "0.5"
+
+	start := time.Now()
+	for i := range 2 {
+		if code := h.run([]string{"search", "prs", "--author", "@me"}, ""); code != 0 {
+			t.Fatalf("search %d exit %d stderr %q", i, code, h.stderr.String())
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 500*time.Millisecond {
+		t.Fatalf("two searches took %v, want >= 500ms", elapsed)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(h.env["XDG_STATE_HOME"], "gh-throttle", "log.jsonl"))
+	if err != nil {
+		t.Fatalf("read log.jsonl: %v", err)
+	}
+	var e struct {
+		Reason string `json:"reason"`
+		WaitMS int64  `json:"waitMs"`
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &e) != nil {
+		t.Fatalf("log.jsonl = %q, want one JSON line", raw)
+	}
+	if e.Reason != "search_spacing" || e.WaitMS <= 200 {
+		t.Fatalf("wait entry = %+v, want reason=search_spacing waitMs>200", e)
+	}
+
+	h.stdout.Reset()
+	if code := h.run([]string{"--stats"}, ""); code != 0 {
+		t.Fatalf("--stats exit %d stderr %q", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stdout.String(), "search_spacing") {
+		t.Fatalf("--stats missing search_spacing:\n%s", h.stdout.String())
 	}
 }

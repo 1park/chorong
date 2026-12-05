@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -188,7 +189,9 @@ func (l *Limiter) runAttempt(ctx context.Context, args []string, info CallInfo, 
 		if err != nil {
 			return Result{}, waits, nil, false, err
 		}
-		waits = append(waits, slotWait)
+		if slotWait.d > 0 || slotWait.reason == ReasonSlotTimeout {
+			coalesceWait(&waits, slotWait)
+		}
 
 		forceBudget := slotWait.reason == ReasonSlotTimeout || l.now().Sub(begin) >= l.Config.MaxWait
 		id, budgetWait, err := l.tryReserve(ctx, info, forceBudget)
@@ -489,7 +492,9 @@ func (l *Limiter) log(args []string, waits []wait) {
 			continue
 		}
 		total += w.d
-		reasons = append(reasons, w.reason)
+		if !slices.Contains(reasons, w.reason) {
+			reasons = append(reasons, w.reason)
+		}
 	}
 	if total <= LogThreshold && !timeout {
 		return

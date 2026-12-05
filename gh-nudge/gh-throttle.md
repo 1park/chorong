@@ -85,8 +85,8 @@ through instead of waiting for the slot its parent holds.
   process name), `args` (command, subcommand and flag names, with every value
   replaced by `_`), `reason` (`cooldown`, `slot`, `slot_timeout`,
   `mutation_gap`, `backoff`, `points_budget`, `search_budget`,
-  `graphql_time_budget`, joined by `+`) and `waitMs`. A read served from the
-  cache logs a `cache_hit` line.
+  `search_spacing`, `graphql_time_budget`, joined by `+`) and `waitMs`. A read
+  served from the cache logs a `cache_hit` line.
 
 gh's stderr is held until gh exits so a retried attempt's error is not
 shown. When stderr is a terminal it is shown live as well. When stdout is a
@@ -99,10 +99,10 @@ window (default one hour):
 
 - **waits:** how many calls waited and for how long, by reason (`cooldown`, `slot`,
   `mutation_gap`, `backoff`, `points_budget`, `search_budget`,
-  `graphql_time_budget`, ...) and by caller. Many `points_budget`,
-  `search_budget`, or `graphql_time_budget` waits mean the budgets are holding
-  calls back; many `backoff` or `cooldown` waits mean GitHub still rejected
-  calls, so the budgets may be too high.
+  `search_spacing`, `graphql_time_budget`, ...) and by caller. Many
+  `points_budget`, `search_budget`, `search_spacing`, or `graphql_time_budget`
+  waits mean the budgets are holding calls back; many `backoff` or `cooldown`
+  waits mean GitHub still rejected calls, so the budgets may be too high.
 - **calls:** the calls, points and GraphQL time in the window, the number of
   rate-limited calls, cooldowns, and cache hits.
 - **cooldowns by cause:** which caller, rate-limit cause (`secondary_rate_limit`,
@@ -151,19 +151,34 @@ directory (guarded by `budget.lock`):
 - `search_per_min` (default 20): search calls started in the window, covering
   REST `/search/*` endpoints, `gh search` subcommands, and GraphQL queries that
   select `search`. Paginated search calls charge one unit per page.
+- `search_min_gap` (default `60s / search_per_min`, so `3s` with the default
+  `20`; `0` turns spacing off): least time between the start of one search call
+  and the start of the next across all of the user's processes. This smooths
+  bursts within the minute so search calls do not cluster and trip secondary
+  rate limits before hitting `search_per_min`. Non-search calls are not delayed
+  by search spacing.
 - `graphql_secs_per_min` (default 40): the summed wall time of the GraphQL
   calls started in the window, as a proxy for GraphQL CPU. `gh api graphql`
   (including GraphQL `search`) counts, and so does every gh command other than
   `gh api` and `gh search`, since most of them use GraphQL. REST `gh api` and
   `gh search` calls do not.
 
-Before a call runs, gh-throttle adds its points, search count, and expected
-GraphQL time (the median of the last runs of the same query hash or gh
-command) to the window. If that would pass a budget, it releases any held slot,
-waits until enough of the oldest calls leave the window, and logs the wait with
-reason `points_budget`, `search_budget`, or `graphql_time_budget`. A call into
-an empty window always runs, and a wait longer than `max_wait` runs the call
-anyway. Cache hits cost nothing.
+Before a call runs, gh-throttle checks search spacing (for search calls) and
+adds the call's points, search count, and expected GraphQL time (the median of
+the last runs of the same query hash or gh command) to the window. If that would
+pass a budget or the search gap, it releases any held slot, waits until enough
+of the oldest calls leave the window or the gap elapses, and logs the wait with
+reason `points_budget`, `search_budget`, `search_spacing`, or
+`graphql_time_budget`. A call into an empty window always fits the per-minute
+budgets, and a wait longer than `max_wait` runs the call anyway. Cache hits cost
+nothing.
+
+Because `budget.json` lives in the local runtime directory, gh-throttle only
+coordinates processes on one machine. When several machines share the same
+GitHub account, give each machine a lower per-minute budget (for example, set
+`GH_THROTTLE_SEARCH_PER_MIN` to a share of the account budget; leaving
+`GH_THROTTLE_SEARCH_MIN_GAP` unset automatically scales the search spacing to
+`60s / search_per_min`).
 
 Every call, including a cache hit and each run of a retried call, is logged
 as one JSON line in `$XDG_STATE_HOME/gh-throttle/calls.jsonl`. At 20 MB the
@@ -243,6 +258,7 @@ by default.
 | `GH_THROTTLE_NO_CACHE`             | unset   | `1` skips the read cache for one call           |
 | `GH_THROTTLE_POINTS_PER_MIN`       | `1500`  | Points budget per 60s; `0` turns it off               |
 | `GH_THROTTLE_SEARCH_PER_MIN`       | `20`    | Search calls budget per 60s; `0` turns it off         |
+| `GH_THROTTLE_SEARCH_MIN_GAP`       | `3s`    | Least time between search calls (`60s / search_per_min`); `0` turns it off |
 | `GH_THROTTLE_GRAPHQL_SECS_PER_MIN` | `40`    | GraphQL time budget per 60s; `0` turns it off         |
 | `GH_THROTTLE_PAGINATE_TIMEOUT`     | `1m`    | Max duration of one `--paginate` call; `0` disables   |
 
