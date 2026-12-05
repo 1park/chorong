@@ -844,20 +844,22 @@ type scriptGH struct {
 	historyWorked int
 	// historySkip are paths a history call leaves out, as if each failed
 	// on its own.
-	historySkip map[string]bool
-	heads       map[string]string
-	headErr     error
-	headCalls   int
-	coverCalls  int
-	fileCalls   int
-	load        map[string]int
-	loadErr     error
-	loadCalls   int
-	active      map[string]bool
-	activeErr   error
-	waives      map[int]gh.WaiveTimeline
-	waiveErr    error
-	waiveCalls  map[int]int
+	historySkip  map[string]bool
+	heads        map[string]string
+	headErr      error
+	headCalls    int
+	coverCalls   int
+	fileCalls    int
+	load         map[string]int
+	loadErr      error
+	loadErrAfter int
+	loadCalls    int
+	loadLogins   []string
+	active       map[string]bool
+	activeErr    error
+	waives       map[int]gh.WaiveTimeline
+	waiveErr     error
+	waiveCalls   map[int]int
 }
 
 type snapResult struct {
@@ -1071,7 +1073,8 @@ func (g *scriptGH) DirectReviewCount(ctx context.Context, org, login string) (in
 	}
 	g.coverCalls++
 	g.loadCalls++
-	if g.loadErr != nil {
+	g.loadLogins = append(g.loadLogins, login)
+	if g.loadErr != nil && g.loadCalls > g.loadErrAfter {
 		return 0, g.loadErr
 	}
 	if g.load == nil {

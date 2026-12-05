@@ -496,7 +496,7 @@ func TestRunTeamCoverPermissionAndRateLimit(t *testing.T) {
 		}
 	})
 
-	t.Run("rate limit stops the round", func(t *testing.T) {
+	t.Run("rate limit in load ranks without load", func(t *testing.T) {
 		t.Parallel()
 		g := teamCoverGH(map[string]memberCall{
 			"acme/foo": {members: []gh.TeamMember{{Login: "carol", Type: "User"}, {Login: "bob", Type: "User"}}},
@@ -508,8 +508,12 @@ func TestRunTeamCoverPermissionAndRateLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The team waits for the next round, marked skipped.
-		assertSkipped(t, doc.PRs[0].TeamReviewSuggestions, "skipped: rate limited", "acme/foo")
+		got := doc.PRs[0].TeamReviewSuggestions
+		if len(got) != 1 || got[0].UncoveredReason != "" || len(got[0].Suggest) != 1 ||
+			got[0].Suggest[0].Login != "bob" ||
+			!slices.Equal(got[0].Suggest[0].Reasons, []string{"load skipped (rate limited)"}) {
+			t.Fatalf("suggestions = %+v, want bob ranked without load", got)
+		}
 		if g.loadCalls != 1 {
 			t.Fatalf("load searches = %d, want none after the rate limit", g.loadCalls)
 		}

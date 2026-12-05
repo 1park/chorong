@@ -45,6 +45,7 @@ type coverCache struct {
 	codeownersTTL time.Duration
 	active        map[string]bool
 	loadSkipped   bool
+	loadStop      string
 	activeSkip    bool
 	rulesFailed   map[string]bool
 	// budget counts the round's GitHub calls against maxCalls.
@@ -61,10 +62,12 @@ type coverCache struct {
 	stop     string
 	stopStep string
 	// deferred are the history keys of paths left for the next round,
-	// deferredTeams the teams whose members were not looked up, and
-	// deferredPRs the PRs left without suggestions.
-	deferred      map[string]bool
-	deferredTeams map[string]bool
+	// deferredTeams the teams whose members were not looked up,
+	// deferredLogins the org/login keys whose review load was not looked up,
+	// and deferredPRs the PRs left without suggestions.
+	deferred       map[string]bool
+	deferredTeams  map[string]bool
+	deferredLogins map[string]bool
 	// stale are the paths, by history key, whose expired history the
 	// round uses because no call was left to refetch it.
 	stale map[string]staleUse
@@ -109,29 +112,30 @@ var errStopped = errors.New("team-cover stopped")
 
 func newCoverCache(cfg config.Config, now time.Time) *coverCache {
 	return &coverCache{
-		historySince:  now.AddDate(0, 0, -cfg.TeamCoverHistoryDays),
-		activeSince:   now.AddDate(0, 0, -cfg.TeamCoverActiveDays),
-		members:       map[string]cachedMembers{},
-		files:         map[string][]string{},
-		rules:         map[string][]codeRule{},
-		history:       map[string]gh.PathHistory{},
-		historyTTL:    cfg.TeamCoverHistoryTTL,
-		historySlack:  cfg.TeamCoverHistorySlackDays,
-		batch:         cfg.TeamCoverBatchPaths,
-		maxBatch:      cfg.TeamCoverBatchPaths,
-		load:          map[string]int{},
-		loadTTL:       cfg.TeamCoverLoadTTL,
-		membersTTL:    cfg.TeamCoverMembersTTL,
-		codeownersTTL: cfg.TeamCoverCodeownersTTL,
-		deferredTeams: map[string]bool{},
-		active:        map[string]bool{},
-		rulesFailed:   map[string]bool{},
-		budget:        gh.NewCallBudget(cfg.TeamCoverMaxCalls),
-		maxCalls:      cfg.TeamCoverMaxCalls,
-		refreshMax:    cfg.TeamCoverRefreshMaxCalls,
-		deferred:      map[string]bool{},
-		stale:         map[string]staleUse{},
-		heads:         map[string]string{},
+		historySince:   now.AddDate(0, 0, -cfg.TeamCoverHistoryDays),
+		activeSince:    now.AddDate(0, 0, -cfg.TeamCoverActiveDays),
+		members:        map[string]cachedMembers{},
+		files:          map[string][]string{},
+		rules:          map[string][]codeRule{},
+		history:        map[string]gh.PathHistory{},
+		historyTTL:     cfg.TeamCoverHistoryTTL,
+		historySlack:   cfg.TeamCoverHistorySlackDays,
+		batch:          cfg.TeamCoverBatchPaths,
+		maxBatch:       cfg.TeamCoverBatchPaths,
+		load:           map[string]int{},
+		loadTTL:        cfg.TeamCoverLoadTTL,
+		membersTTL:     cfg.TeamCoverMembersTTL,
+		codeownersTTL:  cfg.TeamCoverCodeownersTTL,
+		deferredTeams:  map[string]bool{},
+		deferredLogins: map[string]bool{},
+		active:         map[string]bool{},
+		rulesFailed:    map[string]bool{},
+		budget:         gh.NewCallBudget(cfg.TeamCoverMaxCalls),
+		maxCalls:       cfg.TeamCoverMaxCalls,
+		refreshMax:     cfg.TeamCoverRefreshMaxCalls,
+		deferred:       map[string]bool{},
+		stale:          map[string]staleUse{},
+		heads:          map[string]string{},
 	}
 }
 
@@ -163,6 +167,8 @@ func (c *coverCache) deferredWork() string {
 		return fmt.Sprintf("%d teams", len(c.deferredTeams))
 	case stepHistory, stepBaseHead:
 		return fmt.Sprintf("%d paths", len(c.deferred))
+	case stepLoad:
+		return fmt.Sprintf("%d logins", len(c.deferredLogins))
 	default:
 		return fmt.Sprintf("%d PRs", c.deferredPRs)
 	}
@@ -477,6 +483,12 @@ func (c *coverCache) deferTeams(teams []string) {
 	}
 }
 
+func (c *coverCache) deferLogins(org string, logins []string) {
+	for _, login := range logins {
+		c.deferredLogins[org+"/"+strings.ToLower(login)] = true
+	}
+}
+
 // teamCoverDue reports whether this round runs the job under
 // team_cover_every. Without a counter every round runs.
 func teamCoverDue(ctx context.Context, rounds RoundCounter, cfg config.Config) bool {
@@ -583,18 +595,21 @@ func (c *coverCache) prepare(ctx context.Context, client GH, cfg config.Config, 
 }
 
 // finish is the last pass: history from loadHistory, activity, load, and
-// the suggestions. A PR waits (errStopped) after a rate limit, while all
-// of its paths are deferred, or when the cap stops a call it needs. With
-// only some deferred it ranks on the rest, and each suggestion says so.
+// the suggestions. A PR waits (errStopped) after a rate limit before load,
+// while all of its paths are deferred, or when the cap stops a call it
+// needs before load. With only some paths deferred it ranks on the rest,
+// and when load hits a rate limit or the call cap it ranks without load;
+// in each case the suggestions say so.
 func (c *coverCache) finish(ctx context.Context, client GH, cfg config.Config, doc *Document, cover *prCover) ([]TeamReviewSuggestion, error) {
 	if cover.final {
 		return cover.suggest, nil
 	}
-	if c.stop == stopRateLimited {
+	if c.stop == stopRateLimited && c.stopStep != stepLoad {
 		return nil, errStopped
 	}
 	facts := &cover.facts
 	deferred := 0
+	loadNote := ""
 	if cover.ranking {
 		if cover.history {
 			deferred = c.countDeferred(cover.pr, facts.files)
@@ -607,18 +622,23 @@ func (c *coverCache) finish(ctx context.Context, client GH, cfg config.Config, d
 		if err := c.fillActivity(ctx, client, cfg, doc, org, facts); err != nil {
 			return nil, err
 		}
-		if err := c.fillLoad(ctx, client, doc, org, facts); err != nil {
+		var err error
+		loadNote, err = c.fillLoad(ctx, client, doc, org, facts)
+		if err != nil {
 			return nil, err
 		}
 	}
 	suggestions := suggestTeams(*facts)
 	if deferred > 0 {
-		noteHistory(suggestions, fmt.Sprintf("history partial (%d of %d paths deferred)", deferred, len(facts.files)))
+		noteSuggestions(suggestions, fmt.Sprintf("history partial (%d of %d paths deferred)", deferred, len(facts.files)))
 	}
 	if cover.history {
 		if at, ok := c.staleSince(cover.pr, facts.files); ok {
-			noteHistory(suggestions, "history as of "+at.UTC().Format(time.DateOnly))
+			noteSuggestions(suggestions, "history as of "+at.UTC().Format(time.DateOnly))
 		}
+	}
+	if loadNote != "" {
+		noteSuggestions(suggestions, loadNote)
 	}
 	return suggestions, nil
 }
@@ -636,8 +656,8 @@ func (c *coverCache) staleSince(pr PR, files []string) (time.Time, bool) {
 	return oldest, found
 }
 
-// noteHistory adds reason to each suggested reviewer.
-func noteHistory(suggestions []TeamReviewSuggestion, reason string) {
+// noteSuggestions adds reason to each suggested reviewer.
+func noteSuggestions(suggestions []TeamReviewSuggestion, reason string) {
 	for i := range suggestions {
 		for k := range suggestions[i].Suggest {
 			item := &suggestions[i].Suggest[k]
@@ -1229,30 +1249,61 @@ func (c *coverCache) fillActivity(ctx context.Context, client GH, cfg config.Con
 	return nil
 }
 
-func (c *coverCache) fillLoad(ctx context.Context, client GH, doc *Document, org string, facts *coverFacts) error {
+func (c *coverCache) fillLoad(ctx context.Context, client GH, doc *Document, org string, facts *coverFacts) (string, error) {
 	if !signalEnabled(facts.signals, "load") {
-		return nil
+		return "", nil
 	}
 	if c.loadSkipped {
 		facts.signals = dropSignal(facts.signals, "load")
 		facts.loadOn = false
-		return nil
+		return "", nil
 	}
+	var missing []string
 	for _, login := range loginsToCheck(*facts) {
-		count, ok, err := c.reviewLoad(ctx, client, doc, org, login)
+		if count, ok := c.cachedLoad(org, login); ok {
+			facts.load[login] = count
+			continue
+		}
+		missing = append(missing, login)
+	}
+	if len(missing) == 0 {
+		facts.loadOn = true
+		return "", nil
+	}
+	if c.loadStop != "" {
+		if c.loadStop == stopCallCap {
+			c.deferLogins(org, missing)
+		}
+		facts.signals = dropSignal(facts.signals, "load")
+		facts.loadOn = false
+		facts.load = map[string]int{}
+		return loadSkippedReason(c.loadStop), nil
+	}
+	for i, login := range missing {
+		count, ok, err := c.fetchReviewLoad(ctx, client, doc, org, login)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if !ok {
+			if c.loadStop == stopCallCap {
+				c.deferLogins(org, missing[i:])
+			}
 			facts.signals = dropSignal(facts.signals, "load")
 			facts.loadOn = false
 			facts.load = map[string]int{}
-			return nil
+			return loadSkippedReason(c.loadStop), nil
 		}
 		facts.load[login] = count
 	}
 	facts.loadOn = true
-	return nil
+	return "", nil
+}
+
+func loadSkippedReason(stop string) string {
+	if stop == "" {
+		return ""
+	}
+	return fmt.Sprintf("load skipped (%s)", stop)
 }
 
 // snapshot is the PR's author and latest reviews. With a stored cache it
@@ -1373,6 +1424,9 @@ func (c *coverCache) inactiveLogin(ctx context.Context, client GH, org, login st
 	if active, ok := c.active[key]; ok {
 		return !active, nil
 	}
+	if c.stop == stopRateLimited {
+		return false, gh.ErrRateLimited
+	}
 	active, err := client.OrgActive(ctx, org, login, c.activeSince)
 	if err != nil {
 		return false, fmt.Errorf("org activity for %s: %w", login, err)
@@ -1381,35 +1435,41 @@ func (c *coverCache) inactiveLogin(ctx context.Context, client GH, org, login st
 	return !active, nil
 }
 
-func (c *coverCache) reviewLoad(ctx context.Context, client GH, doc *Document, org, login string) (int, bool, error) {
-	if c.loadSkipped {
-		return 0, false, nil
-	}
+func (c *coverCache) cachedLoad(org, login string) (int, bool) {
 	key := org + "/" + strings.ToLower(login)
 	if count, ok := c.load[key]; ok {
-		return count, true, nil
+		return count, true
 	}
-	stored := c.stored != nil && c.loadTTL > 0
-	if stored {
+	if c.stored != nil && c.loadTTL > 0 {
 		if count, ok := c.stored.ReviewLoad(org, login); ok {
 			c.load[key] = count
-			return count, true, nil
+			return count, true
 		}
 	}
+	return 0, false
+}
+
+func (c *coverCache) fetchReviewLoad(ctx context.Context, client GH, doc *Document, org, login string) (int, bool, error) {
 	count, err := client.DirectReviewCount(ctx, org, login)
 	if err != nil {
 		if stop := contextStop(ctx, err); stop != nil {
 			return 0, false, stop
 		}
 		if c.halted(stepLoad, err) {
-			return 0, false, errStopped
+			if gh.IsRateLimited(err) {
+				c.loadStop = stopRateLimited
+			} else {
+				c.loadStop = stopCallCap
+			}
+			return 0, false, nil
 		}
 		c.loadSkipped = true
 		loud(doc, "skipping team_cover load signal: "+err.Error())
 		return 0, false, nil
 	}
+	key := org + "/" + strings.ToLower(login)
 	c.load[key] = count
-	if stored {
+	if c.stored != nil && c.loadTTL > 0 {
 		c.stored.PutReviewLoad(org, login, count)
 	}
 	return count, true, nil

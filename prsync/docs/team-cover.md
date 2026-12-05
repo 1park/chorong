@@ -40,10 +40,15 @@ and a stderr warning. The scan continues. A review-request search
 failure skips that signal for the rest of the run, warns, and still
 suggests from the remaining signals. An events-API error skips the
 activity filter instead of dropping candidates. A rate limit (primary
-or secondary) on any team-cover call stops team-cover for the round at
-once: the call is not retried, no later team-cover call is made, no
-signal is dropped to fall back on, and PRs not ranked yet get no
-`team_review_suggestions` until a later round. The round output and the
+or secondary) on any team-cover call stops further team-cover calls for
+the round at once: the call is not retried and no later team-cover call
+is made. When that happens in the `load` step (or when the call cap is
+reached in `load`), any counts already fetched stay cached, PRs with
+uncached candidates still rank on the remaining signals instead of
+waiting, and each suggestion adds `load skipped (rate limited)` or
+`load skipped (call cap)`. On any earlier step, no signal is dropped to
+fall back on, and PRs not ranked yet wait until a later round (marked
+`skipped: rate limited`). The round output and the
 warnings say `team-cover: stopped (rate limited)`. With the feature off,
 scan does not call team members, CODEOWNERS, path history, or the
 review-request search. With it on, a round where no PR has a requested
@@ -165,7 +170,11 @@ the cap the remaining paths and teams wait for the next round, and the cache
 fills over several rounds. A PR with only some of its paths deferred
 still ranks, on the history it has, and each of its suggestions adds the
 reason `history partial (N of M paths deferred)`, in the JSON and the
-stderr hint line. A PR the round stopped before ranking, such as one whose
+stderr hint line. Likewise, when the `load` step hits the call cap or a
+rate limit, counts fetched so far stay cached, cached counts are reused
+on later rounds while only missing logins are fetched, and a PR with
+missing counts ranks without `load` and adds `load skipped (call cap)`
+or `load skipped (rate limited)` to each suggestion. A PR the round stopped before ranking, such as one whose
 paths were all deferred, gets no suggestion that round: each of its
 requested teams, not counting `team_cover_skip_teams`, gets an entry with
 `covered_by: null`, `suggest: []` and `uncovered_reason: "skipped: call cap"`,
@@ -173,8 +182,8 @@ or `"skipped: rate limited"` when a rate limit stopped the round. A team the
 round already knows is covered, or whose members could not be listed, keeps
 its usual entry. The stderr hint lines show the same reason. The round output and the warnings name
 the step that was cut short and what it left: `team-cover: call cap 40 reached during history; 120 paths deferred`,
-or `during team members; 12 teams deferred`; other steps (`reviews`,
-`files`, `codeowners`, `activity`, `load`) count deferred PRs. Must be >= 1.
+`during team members; 12 teams deferred`, or `during load; 8 logins deferred`;
+other steps (`reviews`, `files`, `codeowners`, `activity`) count deferred PRs. Must be >= 1.
 
 The cap goes to the PRs that need it most. Before any call, the round
 cache's review snapshots and team members sort the PRs into three tiers.

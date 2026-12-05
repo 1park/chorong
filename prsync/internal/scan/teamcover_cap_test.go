@@ -161,6 +161,211 @@ func TestRunTeamCoverLoadCachedAcrossRounds(t *testing.T) {
 	}
 }
 
+func TestRunTeamCoverLoadRateLimitRanksWithoutLoad(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow
+	cache := newRoundCache(t, &clock)
+	cache.SetLoadTTL(time.Hour)
+
+	g := teamCoverGH(map[string]memberCall{
+		"acme/big": {members: []gh.TeamMember{
+			{Login: "bob", Type: "User"},
+			{Login: "carol", Type: "User"},
+			{Login: "dave", Type: "User"},
+		}},
+		"acme/other": {members: []gh.TeamMember{
+			{Login: "erin", Type: "User"},
+		}},
+		"acme/small": {members: []gh.TeamMember{
+			{Login: "bob", Type: "User"},
+		}},
+	})
+	g.list["acme/widgets"] = listResult{prs: []gh.PRListItem{
+		teamPRSlug(1, "big"),
+		teamPRSlug(2, "other"),
+		teamPRSlug(3, "small"),
+	}}
+	g.files = map[string][]string{
+		"acme/widgets#1": {"src/a.go"},
+		"acme/widgets#2": {"src/b.go"},
+		"acme/widgets#3": {"src/c.go"},
+	}
+	g.history = map[string]gh.PathHistory{
+		"acme/widgets\x00src/a.go": {Authors: []string{"carol"}},
+	}
+	g.load = map[string]int{"acme/bob": 5}
+	g.loadErr = gh.ErrRateLimited
+	g.loadErrAfter = 1
+
+	cfg := teamCoverCfg()
+	cfg.TeamCoverSignals = []string{"history", "load"}
+	deps := depsWith(g, fixtureHerdr{})
+	deps.History = cache
+	doc, err := Run(context.Background(), deps, cfg, []string{"acme/widgets"}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bob succeeded, carol hit rate limit; dave and erin were not queried.
+	if !slices.Equal(g.loadLogins, []string{"bob", "carol"}) {
+		t.Fatalf("load logins = %q, want [bob carol]", g.loadLogins)
+	}
+	// bob's count fetched before the stop stays cached.
+	if got, ok := cache.ReviewLoad("acme", "bob"); !ok || got != 5 {
+		t.Fatalf("cached bob load = %d, %v; want 5, true", got, ok)
+	}
+	// PR 1 ranks by history without load and says load was skipped.
+	got1 := doc.PRs[0].TeamReviewSuggestions
+	want1 := []string{"authored 1 recent change", "load skipped (rate limited)"}
+	if len(got1) != 1 || got1[0].UncoveredReason != "" || len(got1[0].Suggest) != 1 ||
+		got1[0].Suggest[0].Login != "carol" || !slices.Equal(got1[0].Suggest[0].Reasons, want1) {
+		t.Fatalf("PR 1 suggestions = %+v, want carol with %q", got1, want1)
+	}
+	// PR 2 has an uncached candidate and also ranks without load (not skipped).
+	got2 := doc.PRs[1].TeamReviewSuggestions
+	want2 := []string{"load skipped (rate limited)"}
+	if len(got2) != 1 || got2[0].UncoveredReason != "" || len(got2[0].Suggest) != 1 ||
+		got2[0].Suggest[0].Login != "erin" || !slices.Equal(got2[0].Suggest[0].Reasons, want2) {
+		t.Fatalf("PR 2 suggestions = %+v, want erin with %q", got2, want2)
+	}
+	// PR 3's only candidate (bob) is already cached, so it uses load with 0 calls.
+	got3 := doc.PRs[2].TeamReviewSuggestions
+	want3 := []string{"5 open direct requests"}
+	if len(got3) != 1 || got3[0].UncoveredReason != "" || len(got3[0].Suggest) != 1 ||
+		got3[0].Suggest[0].Login != "bob" || !slices.Equal(got3[0].Suggest[0].Reasons, want3) {
+		t.Fatalf("PR 3 suggestions = %+v, want bob with %q", got3, want3)
+	}
+	if countSubstr(doc.Warnings, "team-cover: stopped (rate limited)") != 1 {
+		t.Fatalf("warnings = %q, want the stopped warning once", doc.Warnings)
+	}
+}
+
+func TestRunTeamCoverLoadCallCapRanksWithoutLoad(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow
+	cache := newRoundCache(t, &clock)
+	cache.SetLoadTTL(time.Hour)
+
+	g := teamCoverGH(map[string]memberCall{
+		"acme/foo": {members: []gh.TeamMember{
+			{Login: "bob", Type: "User"},
+			{Login: "carol", Type: "User"},
+			{Login: "dave", Type: "User"},
+		}},
+	})
+	g.files = map[string][]string{"acme/widgets#1": {"src/a.go"}}
+	g.codeowners = map[string]string{"acme/widgets@main": "/src/a.go @carol\n"}
+	g.load = map[string]int{"acme/bob": 9, "acme/carol": 1, "acme/dave": 2}
+
+	cfg := teamCoverCfg()
+	cfg.TeamCoverSignals = []string{"codeowners", "load"}
+	// Snapshot(1) + members(1) + files(1) + codeowners(1) + bob load(1) = 5;
+	// carol hits the call cap.
+	cfg.TeamCoverMaxCalls = 5
+	deps := depsWith(g, fixtureHerdr{})
+	deps.History = cache
+	doc, err := Run(context.Background(), deps, cfg, []string{"acme/widgets"}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(g.loadLogins, []string{"bob"}) {
+		t.Fatalf("load logins = %q, want [bob] before cap", g.loadLogins)
+	}
+	if got, ok := cache.ReviewLoad("acme", "bob"); !ok || got != 9 {
+		t.Fatalf("cached bob load = %d, %v; want 9, true", got, ok)
+	}
+	got := doc.PRs[0].TeamReviewSuggestions
+	wantReasons := []string{"codeowner: /src/a.go", "load skipped (call cap)"}
+	if len(got) != 1 || got[0].UncoveredReason != "" || len(got[0].Suggest) != 1 ||
+		got[0].Suggest[0].Login != "carol" || !slices.Equal(got[0].Suggest[0].Reasons, wantReasons) {
+		t.Fatalf("suggestions = %+v, want carol with %q", got, wantReasons)
+	}
+	wantNote := "team-cover: call cap 5 reached during load; 2 logins deferred"
+	if !slices.Contains(doc.TeamCoverNotes, wantNote) {
+		t.Fatalf("notes = %q, want %q", doc.TeamCoverNotes, wantNote)
+	}
+}
+
+func TestRunTeamCoverLoadReusesCachedAndFetchesMissingAcrossRounds(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow
+	cache := newRoundCache(t, &clock)
+	cache.SetLoadTTL(time.Hour)
+
+	runRound := func(loadErr error, errAfter int) (*scriptGH, Document) {
+		t.Helper()
+		g := teamCoverGH(map[string]memberCall{
+			"acme/foo": {members: []gh.TeamMember{
+				{Login: "bob", Type: "User"},
+				{Login: "carol", Type: "User"},
+				{Login: "dave", Type: "User"},
+				{Login: "erin", Type: "User"},
+			}},
+		})
+		g.load = map[string]int{
+			"acme/bob":   10,
+			"acme/carol": 8,
+			"acme/dave":  1,
+			"acme/erin":  5,
+		}
+		g.loadErr = loadErr
+		g.loadErrAfter = errAfter
+		cfg := teamCoverCfg()
+		cfg.TeamCoverSignals = []string{"load"}
+		deps := depsWith(g, fixtureHerdr{})
+		deps.History = cache
+		doc, err := Run(context.Background(), deps, cfg, []string{"acme/widgets"}, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g, doc
+	}
+
+	// Round 1: bob and carol succeed, dave hits rate limit.
+	// Ranks without load -> login order picks bob (partial load does not
+	// distort ranking against uncached logins).
+	g1, doc1 := runRound(gh.ErrRateLimited, 2)
+	if !slices.Equal(g1.loadLogins, []string{"bob", "carol", "dave"}) {
+		t.Fatalf("round 1 load logins = %q, want [bob carol dave]", g1.loadLogins)
+	}
+	got1 := doc1.PRs[0].TeamReviewSuggestions
+	if len(got1) != 1 || got1[0].UncoveredReason != "" || len(got1[0].Suggest) != 1 ||
+		got1[0].Suggest[0].Login != "bob" ||
+		!slices.Equal(got1[0].Suggest[0].Reasons, []string{"load skipped (rate limited)"}) {
+		t.Fatalf("round 1 suggestions = %+v, want bob without load", got1)
+	}
+
+	// Round 2: bob and carol are reused from cache; only dave and erin are
+	// missing. dave succeeds, erin hits rate limit.
+	clock = fixtureNow.Add(20 * time.Minute)
+	g2, doc2 := runRound(gh.ErrRateLimited, 1)
+	if !slices.Equal(g2.loadLogins, []string{"dave", "erin"}) {
+		t.Fatalf("round 2 load logins = %q, want [dave erin]", g2.loadLogins)
+	}
+	got2 := doc2.PRs[0].TeamReviewSuggestions
+	if len(got2) != 1 || got2[0].UncoveredReason != "" || len(got2[0].Suggest) != 1 ||
+		got2[0].Suggest[0].Login != "bob" ||
+		!slices.Equal(got2[0].Suggest[0].Reasons, []string{"load skipped (rate limited)"}) {
+		t.Fatalf("round 2 suggestions = %+v, want bob without load", got2)
+	}
+
+	// Round 3: bob, carol, dave are reused from cache; only erin is fetched.
+	// Full load is now available and dave (load 1) wins.
+	clock = fixtureNow.Add(40 * time.Minute)
+	g3, doc3 := runRound(nil, 0)
+	if !slices.Equal(g3.loadLogins, []string{"erin"}) {
+		t.Fatalf("round 3 load logins = %q, want [erin]", g3.loadLogins)
+	}
+	got3 := doc3.PRs[0].TeamReviewSuggestions
+	if len(got3) != 1 || got3[0].UncoveredReason != "" || len(got3[0].Suggest) != 1 ||
+		got3[0].Suggest[0].Login != "dave" ||
+		!slices.Equal(got3[0].Suggest[0].Reasons, []string{"1 open direct request"}) {
+		t.Fatalf("round 3 suggestions = %+v, want dave with 1 open direct request", got3)
+	}
+}
+
 // pathHistoryLife is the age at which path stops being a hit.
 func pathHistoryLife(c *roundcache.Cache, clock *time.Time, start time.Time, repo, ref, path, version string, ttl time.Duration) time.Duration {
 	lo, hi := time.Duration(0), ttl
