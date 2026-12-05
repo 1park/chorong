@@ -350,6 +350,7 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 		if err != nil {
 			fail := failItem(c, err)
 			fail.Kind = candidateKind(c, pc.cfg, pc.candidateRequest(c))
+			fail.ReviewID = candidateReviewID(c)
 			logResult(pc.ctx, fail)
 			pc.results[idx] = fail
 			if pc.fatalErr == nil {
@@ -361,6 +362,7 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 		if !acquired {
 			skipped := inFlightItem(c, key, tabKey, holder)
 			skipped.Kind = candidateKind(c, pc.cfg, pc.candidateRequest(c))
+			skipped.ReviewID = candidateReviewID(c)
 			pc.recordStaticItem(idx, key, c, skipped)
 			return false
 		}
@@ -370,6 +372,7 @@ func (pc *parallelCoordinator) tryScheduleCandidate(idx int, wg *sync.WaitGroup)
 				_ = pc.reg.Release(pc.ctx, key)
 				fail := failItem(c, err)
 				fail.Kind = candidateKind(c, pc.cfg, pc.candidateRequest(c))
+				fail.ReviewID = candidateReviewID(c)
 				logResult(pc.ctx, fail)
 				pc.results[idx] = fail
 				if pc.fatalErr == nil {
@@ -484,6 +487,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	c := j.cand
 	req := pc.candidateRequest(c)
 	kind := candidateKind(c, pc.cfg, req)
+	reviewID := candidateReviewID(c)
 	openedTab := ""
 	if j.needsOpen {
 		pc.openMu.Lock()
@@ -493,6 +497,9 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 		if item.Action != "" {
 			if item.Kind == "" {
 				item.Kind = kind
+			}
+			if item.ReviewID == "" {
+				item.ReviewID = reviewID
 			}
 			logResult(pc.ctx, item)
 			return workerDone{
@@ -511,6 +518,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	if err := pc.ctx.Err(); err != nil {
 		item := failItem(c, err)
 		item.Kind = kind
+		item.ReviewID = reviewID
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:      j.idx,
@@ -527,7 +535,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	pc.gateMu.Lock()
 	if pc.stopGate.Load() {
 		pc.gateMu.Unlock()
-		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued, Kind: kind}
+		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued, Kind: kind, ReviewID: reviewID}
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:     j.idx,
@@ -547,6 +555,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	if errors.Is(err, ErrTimeout) {
 		item := gateTimeoutItem(c, res.Busy, pc.req.Doc)
 		item.Kind = kind
+		item.ReviewID = reviewID
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:           j.idx,
@@ -560,7 +569,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 		}
 	}
 	if errors.Is(err, ErrDirtyTree) {
-		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionGateUnsafe, Kind: kind, Detail: res.Reason}
+		item := Item{Repo: c.Repo, Number: c.Number, Action: ActionGateUnsafe, Kind: kind, ReviewID: reviewID, Detail: res.Reason}
 		logResult(pc.ctx, item)
 		return workerDone{
 			idx:           j.idx,
@@ -576,6 +585,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 	if err != nil {
 		failed := failItem(c, err)
 		failed.Kind = kind
+		failed.ReviewID = reviewID
 		logResult(pc.ctx, failed)
 		return workerDone{
 			idx:           j.idx,
@@ -598,6 +608,7 @@ func (pc *parallelCoordinator) runWorker(j workerJob) workerDone {
 
 	item := markOpenedTab(sendPrompt(pc.ctx, pc.h, pc.cfg, c, req, pc.clock, pc.sleeper), openedTab)
 	item.Kind = kind
+	item.ReviewID = reviewID
 	logResult(pc.ctx, item)
 	return workerDone{
 		idx:           j.idx,
@@ -620,6 +631,14 @@ func (pc *parallelCoordinator) handleDone(done workerDone) {
 		delete(pc.inFlightPan, done.paneKey)
 	}
 	pc.results[done.idx] = done.item
+	if done.item.TabID != "" && done.cand.PR != nil && done.cand.PR.Tab != nil {
+		for _, pIdx := range pc.pending {
+			if pc.cands[pIdx].Repo == done.cand.Repo && pc.cands[pIdx].Number == done.cand.Number &&
+				pc.cands[pIdx].PR != nil && pc.cands[pIdx].PR.Tab == nil {
+				pc.cands[pIdx] = withTab(pc.cands[pIdx], *done.cand.PR.Tab)
+			}
+		}
+	}
 	if done.blockedHolder != nil {
 		pc.blockedHolder = done.blockedHolder
 	}
@@ -679,13 +698,15 @@ func (pc *parallelCoordinator) drainRemaining() {
 	for _, idx := range pc.pending {
 		c := pc.cands[idx]
 		kind := candidateKind(c, pc.cfg, pc.candidateRequest(c))
+		reviewID := candidateReviewID(c)
 		var item Item
 		if pc.gateErr == nil && pc.fatalErr == nil && pc.ctx.Err() != nil {
 			item = failItem(c, pc.ctx.Err())
 			item.Kind = kind
+			item.ReviewID = reviewID
 			pc.fatalErr = fmt.Errorf("dispatch: %w", pc.ctx.Err())
 		} else {
-			item = Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued, Kind: kind}
+			item = Item{Repo: c.Repo, Number: c.Number, Action: ActionQueued, Kind: kind, ReviewID: reviewID}
 		}
 		logResult(pc.ctx, item)
 		pc.results[idx] = item

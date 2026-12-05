@@ -1673,3 +1673,197 @@ func TestCLILoopHoldLabelsAndMissingHoldFile(t *testing.T) {
 		}
 	})
 }
+
+func TestCLILoopMainReviews(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	ghBin, herdrBin := fixtureBins(t)
+
+	emptyThreads := filepath.Join(t.TempDir(), "empty-threads.json")
+	writeFile(t, emptyThreads, `{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}}}`)
+	t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyThreads)
+
+	runOneRound := func(t *testing.T, stateDir, timelineJSON string, extraCfg ...string) loop.RoundResult {
+		t.Helper()
+		tlPath := filepath.Join(t.TempDir(), "main-review.json")
+		writeFile(t, tlPath, timelineJSON)
+		t.Setenv("GH_FAKE_MAIN_REVIEW_FILE", tlPath)
+
+		lines := append([]string{"dispatch_main_reviews=on", "loop_quiet_pause=0s"}, extraCfg...)
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(stateDir, "state.json"), lines...)
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{
+			"loop", "--config", cfgPath, "--max-rounds", "1", "--pause", "0s",
+		}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+		}
+		var res loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &res); err != nil {
+			t.Fatalf("decode RoundResult: %v\nstdout=%s", err, stdout.String())
+		}
+		return res
+	}
+
+	t.Run("COMMENTED review with body dispatches once and dedupes on round 2", func(t *testing.T) {
+		stateDir := t.TempDir()
+		tl := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_1","author":{"__typename":"User","login":"bob"},"state":"COMMENTED","body":"Please add a nil check.","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-1","submittedAt":"2026-06-01T10:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}
+			}}}
+		}`
+		r1 := runOneRound(t, stateDir, tl)
+		if len(r1.Dispatch.Results) != 1 {
+			t.Fatalf("round 1 results = %+v, want 1", r1.Dispatch.Results)
+		}
+		it := r1.Dispatch.Results[0]
+		if it.Kind != dispatch.KindMainReview || it.Action != dispatch.ActionDispatched || it.ReviewID != "PRR_1" {
+			t.Fatalf("round 1 item = %+v, want dispatched main_review PRR_1", it)
+		}
+		if r1.Dispatches[dispatch.KindMainReview][dispatch.ActionDispatched] != 1 {
+			t.Errorf("round 1 dispatches = %+v, want main_review.dispatched=1", r1.Dispatches)
+		}
+		if !strings.Contains(it.RenderedPrompt, "https://github.com/acme/widgets/pull/123#pullrequestreview-1") ||
+			!strings.Contains(it.RenderedPrompt, "bob") ||
+			strings.Contains(it.RenderedPrompt, "--add-reviewer") {
+			t.Errorf("unexpected rendered prompt:\n%s", it.RenderedPrompt)
+		}
+
+		// Second round within dedupe_ttl: skipped_deduped.
+		r2 := runOneRound(t, stateDir, tl)
+		if len(r2.Dispatch.Results) != 1 || r2.Dispatch.Results[0].Kind != dispatch.KindMainReview || r2.Dispatch.Results[0].Action != dispatch.ActionSkippedDeduped {
+			t.Fatalf("round 2 results = %+v, want skipped_deduped main_review", r2.Dispatch.Results)
+		}
+		if r2.Skips[dispatch.ActionSkippedDeduped] != 1 {
+			t.Errorf("round 2 skips = %+v, want skipped_deduped=1", r2.Skips)
+		}
+	})
+
+	t.Run("later PR author comment marks addressed unless matching ignore pattern", func(t *testing.T) {
+		// Ignored author comment (/retest) does NOT mark addressed -> dispatches.
+		tlIgnored := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_1","author":{"__typename":"User","login":"bob"},"state":"COMMENTED","body":"Fix this","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-1","submittedAt":"2026-06-01T10:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"IC_1","author":{"__typename":"User","login":"alice"},"body":"/retest","url":"https://github.com/acme/widgets/pull/123#issuecomment-1","createdAt":"2026-06-01T10:05:00Z"}
+				]}
+			}}}
+		}`
+		rIgnored := runOneRound(t, t.TempDir(), tlIgnored, "main_review_ignore_patterns=^/retest$")
+		if len(rIgnored.Dispatch.Results) != 1 || rIgnored.Dispatch.Results[0].Kind != dispatch.KindMainReview || rIgnored.Dispatch.Results[0].Action != dispatch.ActionDispatched {
+			t.Fatalf("ignored author comment result = %+v, want dispatched main_review", rIgnored.Dispatch.Results)
+		}
+
+		// Non-ignored author comment marks addressed -> skipped_addressed.
+		tlAnswered := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_1","author":{"__typename":"User","login":"bob"},"state":"COMMENTED","body":"Fix this","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-1","submittedAt":"2026-06-01T10:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"IC_2","author":{"__typename":"User","login":"alice"},"body":"Done in latest commit.","url":"https://github.com/acme/widgets/pull/123#issuecomment-2","createdAt":"2026-06-01T10:10:00Z"}
+				]}
+			}}}
+		}`
+		rAnswered := runOneRound(t, t.TempDir(), tlAnswered, "main_review_ignore_patterns=^/retest$")
+		if len(rAnswered.Dispatch.Results) != 1 || rAnswered.Dispatch.Results[0].Kind != dispatch.KindMainReview || rAnswered.Dispatch.Results[0].Action != dispatch.ActionSkippedAddressed {
+			t.Fatalf("answered result = %+v, want skipped_addressed main_review", rAnswered.Dispatch.Results)
+		}
+		if rAnswered.Skips[dispatch.ActionSkippedAddressed] != 1 {
+			t.Errorf("skips = %+v, want skipped_addressed=1", rAnswered.Skips)
+		}
+	})
+
+	t.Run("later APPROVED review by same reviewer marks addressed", func(t *testing.T) {
+		tl := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_1","author":{"__typename":"User","login":"bob"},"state":"CHANGES_REQUESTED","body":"Needs tests","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-1","submittedAt":"2026-06-01T10:00:00Z"},
+					{"id":"PRR_2","author":{"__typename":"User","login":"bob"},"state":"APPROVED","body":"","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-2","submittedAt":"2026-06-01T11:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}
+			}}}
+		}`
+		res := runOneRound(t, t.TempDir(), tl)
+		if len(res.Dispatch.Results) != 1 || res.Dispatch.Results[0].Kind != dispatch.KindMainReview || res.Dispatch.Results[0].Action != dispatch.ActionSkippedAddressed {
+			t.Fatalf("approved result = %+v, want skipped_addressed main_review", res.Dispatch.Results)
+		}
+	})
+
+	t.Run("review with empty body is ignored", func(t *testing.T) {
+		tl := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_empty","author":{"__typename":"User","login":"bob"},"state":"COMMENTED","body":"","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-1","submittedAt":"2026-06-01T10:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}
+			}}}
+		}`
+		res := runOneRound(t, t.TempDir(), tl)
+		for _, it := range res.Dispatch.Results {
+			if it.Kind == dispatch.KindMainReview {
+				t.Fatalf("empty-body review produced unexpected main_review result: %+v", it)
+			}
+		}
+	})
+
+	t.Run("held PR is skipped_held", func(t *testing.T) {
+		stateDir := t.TempDir()
+		holdPath := filepath.Join(stateDir, "holds.tsv")
+		writeFile(t, holdPath, "acme/widgets#123\tmanual review\n")
+		tl := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_1","author":{"__typename":"User","login":"bob"},"state":"COMMENTED","body":"Please refactor","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-1","submittedAt":"2026-06-01T10:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}
+			}}}
+		}`
+		res := runOneRound(t, stateDir, tl, "dispatch_hold_file="+holdPath)
+		if len(res.Dispatch.Results) != 1 || res.Dispatch.Results[0].Kind != dispatch.KindMainReview || res.Dispatch.Results[0].Action != dispatch.ActionSkippedHeld {
+			t.Fatalf("held result = %+v, want skipped_held main_review", res.Dispatch.Results)
+		}
+	})
+
+	t.Run("team filtering matches only members of main_review_teams", func(t *testing.T) {
+		teamFile := filepath.Join(t.TempDir(), "team-members.json")
+		writeFile(t, teamFile, `[{"login":"bob","type":"User"}]`)
+		t.Setenv("GH_FAKE_TEAM_MEMBERS_FILE", teamFile)
+
+		// Outsider review is ignored.
+		tlOutsider := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_out","author":{"__typename":"User","login":"dave"},"state":"COMMENTED","body":"Outsider note","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-1","submittedAt":"2026-06-01T10:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}
+			}}}
+		}`
+		rOut := runOneRound(t, t.TempDir(), tlOutsider, "main_review_teams=acme/core")
+		for _, it := range rOut.Dispatch.Results {
+			if it.Kind == dispatch.KindMainReview {
+				t.Fatalf("outsider review should be ignored by main_review_teams: %+v", it)
+			}
+		}
+
+		// Team member review dispatches.
+		tlMember := `{
+			"data":{"repository":{"pullRequest":{
+				"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+					{"id":"PRR_in","author":{"__typename":"User","login":"bob"},"state":"COMMENTED","body":"Core team feedback","url":"https://github.com/acme/widgets/pull/123#pullrequestreview-2","submittedAt":"2026-06-01T10:00:00Z"}
+				]},
+				"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}
+			}}}
+		}`
+		rIn := runOneRound(t, t.TempDir(), tlMember, "main_review_teams=acme/core")
+		if len(rIn.Dispatch.Results) != 1 || rIn.Dispatch.Results[0].Kind != dispatch.KindMainReview || rIn.Dispatch.Results[0].Action != dispatch.ActionDispatched || rIn.Dispatch.Results[0].ReviewID != "PRR_in" {
+			t.Fatalf("team member result = %+v, want dispatched main_review PRR_in", rIn.Dispatch.Results)
+		}
+	})
+}

@@ -230,6 +230,31 @@ type Config struct {
 	// DispatchHoldFile is an optional path to a tab-separated per-PR hold file
 	// read at the start of each round. Empty disables the hold file.
 	DispatchHoldFile string
+	// DispatchMainReviews is off (default) or on. When on, PR-level review
+	// bodies (and top-level PR comments if MainReviewComments is true) are
+	// dispatched as main_review items.
+	DispatchMainReviews string
+	// MainReviewStates lists submitted review states whose non-empty bodies
+	// qualify for main_review dispatch. Default: COMMENTED, CHANGES_REQUESTED.
+	MainReviewStates []string
+	// MainReviewComments enables top-level PR comments as main_review items.
+	MainReviewComments bool
+	// MainReviewTeams restricts main_review authors to members of these
+	// org/team slugs (unioned with MainReviewLogins).
+	MainReviewTeams []string
+	// MainReviewLogins restricts main_review authors to these logins (unioned
+	// with MainReviewTeams). When both are empty, any human reviewer except
+	// the PR author counts. Bots are always excluded.
+	MainReviewLogins []string
+	// MainReviewLabels restricts main_review dispatch to PRs having at least
+	// one of these labels. Empty means all PRs.
+	MainReviewLabels []string
+	// MainReviewIgnorePatterns are regexes matching PR-author top-level
+	// comments (such as CI re-run commands) that do not mark a main_review
+	// item as addressed.
+	MainReviewIgnorePatterns []*regexp.Regexp
+	// MainReviewPromptTemplate is the prompt rendered for main_review items.
+	MainReviewPromptTemplate string
 	// PromptSuffix is appended after a blank line to every rendered dispatch
 	// prompt. Empty leaves prompts unchanged. It is not part of dedupe.
 	PromptSuffix string
@@ -472,6 +497,9 @@ func Defaults() Config {
 		DispatchCatchupWhen:       DispatchCatchupWhenNever,
 		DispatchRerequest:         "on",
 		DispatchThreads:           DispatchThreadsUnaddressed,
+		DispatchMainReviews:       DispatchMainReviewsOff,
+		MainReviewStates:          slices.Clone(defaultMainReviewStates),
+		MainReviewPromptTemplate:  defaultMainReviewPromptTemplate,
 		CIFixPromptTemplate:       defaultCIFixPromptTemplate,
 		DispatchMaxParallel:       1,
 		DispatchLeaseInstruction:  defaultDispatchLeaseInstruction,
@@ -702,7 +730,7 @@ func validateDispatchPromptOptions(c Config) error {
 	if c.DispatchThreads != DispatchThreadsUnaddressed && c.DispatchThreads != DispatchThreadsUnresolved {
 		return &KeyError{Key: "dispatch_threads", Reason: fmt.Sprintf("invalid value %q", c.DispatchThreads)}
 	}
-	return nil
+	return validateMainReview(c)
 }
 
 func validateWaive(c Config) error {
@@ -931,6 +959,8 @@ func applyExtraKey(cfg *Config, key, val string) error {
 	case key == "agentbus_bin":
 		cfg.AgentbusBin = strings.TrimSpace(val)
 		return nil
+	case key == "dispatch_main_reviews" || strings.HasPrefix(key, "main_review_"):
+		return applyMainReviewKey(cfg, key, val)
 	case strings.HasPrefix(key, "loop_"):
 		return applyLoopKey(cfg, key, val)
 	case strings.HasPrefix(key, "waive_"):
@@ -1008,6 +1038,11 @@ func ResolveBuiltinPrompt(tmpl string, cfg Config) string {
 		}
 		return out
 	case defaultCIFixPromptTemplate:
+		if cfg.DispatchCatchup == "merge" {
+			return strings.Replace(tmpl, branchSwitchPreamble, mergeBranchSwitchPreamble, 1)
+		}
+		return tmpl
+	case defaultMainReviewPromptTemplate:
 		if cfg.DispatchCatchup == "merge" {
 			return strings.Replace(tmpl, branchSwitchPreamble, mergeBranchSwitchPreamble, 1)
 		}

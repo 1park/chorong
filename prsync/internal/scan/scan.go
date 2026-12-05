@@ -179,6 +179,9 @@ func Run(ctx context.Context, deps Deps, cfg config.Config, repos []string, now 
 	if err := detectStaleWaives(ctx, deps, cfg, &doc); err != nil {
 		return finish(doc, err)
 	}
+	if err := collectMainReviews(ctx, deps, cfg, &doc); err != nil {
+		return finish(doc, err)
+	}
 	return finish(doc, nil)
 }
 
@@ -240,6 +243,9 @@ func RunTargets(ctx context.Context, deps Deps, cfg config.Config, targets []Tar
 		return finish(doc, err)
 	}
 	if err := detectStaleWaives(ctx, deps, cfg, &doc); err != nil {
+		return finish(doc, err)
+	}
+	if err := collectMainReviews(ctx, deps, cfg, &doc); err != nil {
 		return finish(doc, err)
 	}
 	return finish(doc, nil)

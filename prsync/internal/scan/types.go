@@ -94,6 +94,10 @@ type PR struct {
 	// StaleWaive is set only when waive_comment_prefix is configured and the
 	// PR's latest waive comment covers an older head than HeadSHA.
 	StaleWaive *StaleWaive `json:"stale_waive,omitempty"` //nolint:tagliatelle // brief outbound contract
+	// MainReviews lists qualifying PR-level review bodies and (when
+	// main_review_comments is enabled) top-level PR comments. Populated only
+	// when dispatch_main_reviews=on.
+	MainReviews []MainReview `json:"main_reviews,omitempty"` //nolint:tagliatelle // outbound contract
 
 	statusChecks   []gh.StatusCheck
 	statusCheckErr string
@@ -168,6 +172,26 @@ type TeamReviewSuggestion struct {
 type SuggestedReviewer struct {
 	Login   string   `json:"login"`
 	Reasons []string `json:"reasons"`
+}
+
+// MainReviewKind values identify the source of a MainReview item.
+const (
+	MainReviewKindReview  = "review"
+	MainReviewKindComment = "comment"
+)
+
+// MainReview is one PR-level review body or top-level PR comment evaluated
+// for main_review dispatch.
+type MainReview struct {
+	ID              string    `json:"id"`
+	Kind            string    `json:"kind"`
+	State           string    `json:"state,omitempty"`
+	Author          string    `json:"author"`
+	URL             string    `json:"url"`
+	Body            string    `json:"body"`
+	CreatedAt       time.Time `json:"created_at"`                 //nolint:tagliatelle // outbound contract
+	Addressed       bool      `json:"addressed,omitempty"`        //nolint:tagliatelle // outbound contract
+	AddressedReason string    `json:"addressed_reason,omitempty"` //nolint:tagliatelle // outbound contract
 }
 
 // Comment is one unresolved review thread whose last author is not the PR author

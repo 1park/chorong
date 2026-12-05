@@ -407,3 +407,51 @@ func TestLoopRoundOutputSortsAndSerializesHeldPRs(t *testing.T) {
 		t.Errorf("skips = %+v, want skipped_held=2", got.Skips)
 	}
 }
+
+func TestLoopRoundOutputReportsMainReviewDispatchesAndSkips(t *testing.T) {
+	t.Parallel()
+
+	cfg := testCfg(t, "main-review-json.config")
+	cfg.LoopQuietPause = 0
+	clk := &fakeClock{now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	slp := &fakeSleeper{clock: clk}
+
+	var stdout bytes.Buffer
+	runner := RoundFunc(func(_ context.Context, _ config.Config, _ int) RoundResult {
+		clk.Advance(time.Second)
+		return RoundResult{
+			Scanned: 3,
+			Dispatch: dispatch.Document{
+				Results: []dispatch.Item{
+					{Repo: "acme/widgets", Number: 1, Action: dispatch.ActionDispatched, Kind: dispatch.KindMainReview, ReviewID: "PRR_1"},
+					{Repo: "acme/widgets", Number: 2, Action: dispatch.ActionSkippedAddressed, Kind: dispatch.KindMainReview, ReviewID: "PRR_2", Detail: "replied by author"},
+					{Repo: "acme/widgets", Number: 3, Action: dispatch.ActionSkippedHeld, Kind: dispatch.KindMainReview, ReviewID: "PRR_3", Detail: "held by file"},
+				},
+			},
+		}
+	})
+
+	if err := Run(context.Background(), cfg, runner, Options{
+		MaxRounds:         1,
+		HeartbeatInterval: time.Hour,
+		Clock:             clk,
+		Sleeper:           slp,
+		Stdout:            &stdout,
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	var got RoundResult
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &got); err != nil {
+		t.Fatalf("decode stdout JSON: %v\n%s", err, stdout.String())
+	}
+	if got.Dispatches[dispatch.KindMainReview][dispatch.ActionDispatched] != 1 {
+		t.Errorf("dispatches = %+v, want main_review.dispatched=1", got.Dispatches)
+	}
+	if got.Skips[dispatch.ActionSkippedAddressed] != 1 || got.Skips[dispatch.ActionSkippedHeld] != 1 {
+		t.Errorf("skips = %+v, want skipped_addressed=1 skipped_held=1", got.Skips)
+	}
+	if len(got.Dispatch.Results) != 3 || got.Dispatch.Results[0].Kind != dispatch.KindMainReview || got.Dispatch.Results[1].Detail != "replied by author" {
+		t.Errorf("dispatch.results = %+v", got.Dispatch.Results)
+	}
+}

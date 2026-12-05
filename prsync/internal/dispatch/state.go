@@ -47,15 +47,16 @@ type State map[string]Entry
 
 // Entry is one PR's last successful dispatch.
 type Entry struct {
-	DispatchedCommentIDs       []string `json:"dispatched_comment_ids"`                   //nolint:tagliatelle // brief outbound contract
-	DispatchedHeadSHA          string   `json:"dispatched_head_sha,omitempty"`            //nolint:tagliatelle // brief outbound contract
-	DispatchedCIFixSHA         string   `json:"dispatched_ci_fix_sha,omitempty"`          //nolint:tagliatelle // brief outbound contract
-	DispatchedMergeQueueFixSHA string   `json:"dispatched_merge_queue_fix_sha,omitempty"` //nolint:tagliatelle // brief outbound contract
-	DispatchedMergeSHA         string   `json:"dispatched_merge_sha,omitempty"`           //nolint:tagliatelle // brief outbound contract
-	PostedHeadSHA              string   `json:"posted_head_sha,omitempty"`                //nolint:tagliatelle // brief outbound contract
-	PostedBody                 string   `json:"posted_body,omitempty"`                    //nolint:tagliatelle // brief outbound contract
-	DispatchedAt               string   `json:"dispatched_at"`                            //nolint:tagliatelle // brief outbound contract
-	DedupeScanCount            int      `json:"dedupe_scan_count,omitempty"`              //nolint:tagliatelle // brief outbound contract
+	DispatchedCommentIDs       []string          `json:"dispatched_comment_ids"`                   //nolint:tagliatelle // brief outbound contract
+	DispatchedMainReviews      map[string]string `json:"dispatched_main_reviews,omitempty"`        //nolint:tagliatelle // outbound contract
+	DispatchedHeadSHA          string            `json:"dispatched_head_sha,omitempty"`            //nolint:tagliatelle // brief outbound contract
+	DispatchedCIFixSHA         string            `json:"dispatched_ci_fix_sha,omitempty"`          //nolint:tagliatelle // brief outbound contract
+	DispatchedMergeQueueFixSHA string            `json:"dispatched_merge_queue_fix_sha,omitempty"` //nolint:tagliatelle // brief outbound contract
+	DispatchedMergeSHA         string            `json:"dispatched_merge_sha,omitempty"`           //nolint:tagliatelle // brief outbound contract
+	PostedHeadSHA              string            `json:"posted_head_sha,omitempty"`                //nolint:tagliatelle // brief outbound contract
+	PostedBody                 string            `json:"posted_body,omitempty"`                    //nolint:tagliatelle // brief outbound contract
+	DispatchedAt               string            `json:"dispatched_at"`                            //nolint:tagliatelle // brief outbound contract
+	DedupeScanCount            int               `json:"dedupe_scan_count,omitempty"`              //nolint:tagliatelle // brief outbound contract
 }
 
 // FileStore loads dispatch state from a JSON file.
@@ -237,6 +238,7 @@ func (s State) Record(key string, commentIDs []string, at time.Time) {
 	prev := s[key]
 	s[key] = Entry{
 		DispatchedCommentIDs:       ids,
+		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
@@ -245,6 +247,50 @@ func (s State) Record(key string, commentIDs []string, at time.Time) {
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),
 	}
+}
+
+// DedupedMainReview reports whether (key, itemID) was dispatched within ttl
+// relative to now, returning the recorded RFC3339 timestamp when deduped.
+func (s State) DedupedMainReview(key, itemID string, now time.Time, ttl time.Duration) (bool, string) {
+	if s == nil || itemID == "" || ttl <= 0 {
+		return false, ""
+	}
+	entry, ok := s[key]
+	if !ok || len(entry.DispatchedMainReviews) == 0 {
+		return false, ""
+	}
+	atStr, ok := entry.DispatchedMainReviews[itemID]
+	if !ok || atStr == "" {
+		return false, ""
+	}
+	at, err := time.Parse(time.RFC3339, atStr)
+	if err != nil {
+		return false, ""
+	}
+	if !now.Before(at.Add(ttl)) {
+		return false, ""
+	}
+	return true, atStr
+}
+
+// RecordMainReview records that main_review itemID for PR key was dispatched
+// at time at. Every other field on the PR entry is preserved.
+func (s State) RecordMainReview(key, itemID string, at time.Time) {
+	if itemID == "" {
+		return
+	}
+	entry := s[key]
+	next := make(map[string]string, len(entry.DispatchedMainReviews)+1)
+	for k, v := range entry.DispatchedMainReviews {
+		next[k] = v
+	}
+	ts := at.UTC().Format(time.RFC3339)
+	next[itemID] = ts
+	entry.DispatchedMainReviews = next
+	if entry.DispatchedAt == "" {
+		entry.DispatchedAt = ts
+	}
+	s[key] = entry
 }
 
 // NoteUnresolvedScan counts one later evaluation of the same unaddressed ids.
@@ -276,6 +322,7 @@ func (s State) RecordHead(key, sha string, at time.Time) {
 	prev := s[key]
 	s[key] = Entry{
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
+		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          sha,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
@@ -303,6 +350,7 @@ func (s State) RecordCIFix(key, sha string, at time.Time) {
 	prev := s[key]
 	s[key] = Entry{
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
+		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
 		DispatchedCIFixSHA:         sha,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
@@ -330,6 +378,7 @@ func (s State) RecordMergeQueueFix(key, sha string, at time.Time) {
 	prev := s[key]
 	s[key] = Entry{
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
+		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: sha,
@@ -376,6 +425,7 @@ func (s State) RecordPosted(key, sha, body string, at time.Time) {
 	prev := s[key]
 	s[key] = Entry{
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
+		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,

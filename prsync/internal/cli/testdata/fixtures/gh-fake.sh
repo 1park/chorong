@@ -105,6 +105,13 @@ case "${cmd} ${sub}" in
           printf '%s\n' '{"data":{"repository":{"pullRequest":{"commits":{"nodes":[]},"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]},"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}}}'
         fi
         ;;
+      *'author{__typename login}'*)
+        if [ -n "${GH_FAKE_MAIN_REVIEW_FILE-}" ]; then
+          cat "$GH_FAKE_MAIN_REVIEW_FILE"
+        else
+          printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]},"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}}}'
+        fi
+        ;;
       *committedDate*)
         cat "${DIR}/gh-rca-comments.json"
         ;;
@@ -159,8 +166,12 @@ case "${cmd} ${sub}" in
     ;;
   "api --paginate")
     case "${3-}" in
-      orgs/acme/teams/platform-reviewers/members)
-        cat "${DIR}/gh-team-members.json"
+      orgs/*/teams/*/members)
+        if [ -n "${GH_FAKE_TEAM_MEMBERS_FILE-}" ]; then
+          cat "$GH_FAKE_TEAM_MEMBERS_FILE"
+        else
+          cat "${DIR}/gh-team-members.json"
+        fi
         ;;
       repos/acme/widgets/pulls/123/files)
         printf '%s\n' "src/foo/special.go"

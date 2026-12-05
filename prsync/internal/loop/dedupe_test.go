@@ -114,6 +114,13 @@ func TestRoundDeduperAcrossRounds(t *testing.T) {
 	if dup, _ := d.Deduped(pr, dispatch.KindCIFix); dup {
 		t.Fatal("pruned PR ci-fix must not remain deduped")
 	}
+
+	// main_review is deduped per (PR, item ID) in state_file with dedupe_ttl,
+	// never by head SHA in RoundDeduper.
+	d.Record(pr, dispatch.KindMainReview)
+	if dup, _ := d.Deduped(pr, dispatch.KindMainReview); dup {
+		t.Fatal("RoundDeduper must not dedupe main_review by head SHA")
+	}
 }
 
 func TestDispatchWithRoundDeduperAcrossRounds(t *testing.T) {

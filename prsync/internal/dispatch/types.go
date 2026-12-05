@@ -86,6 +86,7 @@ const (
 	KindMerge         = "merge"
 	KindCIFix         = "ci-fix"
 	KindMergeQueueFix = "merge-queue-fix"
+	KindMainReview    = "main_review"
 )
 
 // Document is the outbound dispatch JSON document.
@@ -114,10 +115,12 @@ type Item struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 	Action string `json:"action"`
-	// Kind is the prompt kind: comment, rebase, merge, ci-fix, or
-	// merge-queue-fix. Every dispatch result sets it; comment results omit it.
-	Kind   string `json:"kind,omitempty"`
-	PaneID string `json:"pane_id,omitempty"` //nolint:tagliatelle // brief outbound contract
+	// Kind is the prompt kind: comment, rebase, merge, ci-fix,
+	// merge-queue-fix, or main_review. Every dispatch result sets it; comment results omit it.
+	Kind string `json:"kind,omitempty"`
+	// ReviewID is the review or comment node ID for a main_review item.
+	ReviewID string `json:"review_id,omitempty"` //nolint:tagliatelle // outbound contract
+	PaneID   string `json:"pane_id,omitempty"`   //nolint:tagliatelle // brief outbound contract
 	// Machine is the saved herdr machine of the pane. Omitted for the
 	// local server.
 	Machine string `json:"machine,omitempty"`

@@ -311,13 +311,18 @@ func wouldOpenTab(c Candidate, cfg config.Config, st State, req Request, now tim
 		return alt
 	}
 	budget.left--
+	bodyPath := ""
+	if c.MainReview != nil {
+		bodyPath = mainReviewBodyPath(cfg, *c.PR, *c.MainReview)
+	}
 	return Item{
 		Repo:           c.Repo,
 		Number:         c.Number,
 		Action:         ActionWouldOpenTab,
 		Kind:           item.Kind,
+		ReviewID:       candidateReviewID(c),
 		Machine:        plan.machine,
-		RenderedPrompt: renderPrompt(cfg, req, *c.PR),
+		RenderedPrompt: renderCandidatePrompt(cfg, req, c, bodyPath),
 		Detail:         plan.String(),
 	}
 }

@@ -147,7 +147,7 @@ func scanDeps(ctx context.Context, exec executor.Executor, cfg config.Config, h 
 	src := &rcasetting.Source{}
 	cache, save := loadRoundCache(ctx, cfg)
 	client := gh.NewClient(exec, cfg.GHBin).WithMergeStateRetryDelay(cfg.MergeStateRetryDelay)
-	if len(cfg.Policy.HoldLabels) > 0 {
+	if len(cfg.Policy.HoldLabels) > 0 || (cfg.DispatchMainReviews == config.DispatchMainReviewsOn && len(cfg.MainReviewLabels) > 0) {
 		client = client.WithLabels()
 	}
 	if cfg.StatusChecksTTL > 0 {

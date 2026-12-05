@@ -187,8 +187,34 @@
 # PR key (owner/repo#N, GitHub PR URL, or PR number); fields after the first
 # tab are ignored free text. Missing file holds nothing; malformed lines log a
 # WARNING and are skipped. Listed PRs (and PRs with guard_hold_labels) get
-# skipped_held across threads, catch-up, CI fix, waive re-send, and open-tab.
+# skipped_held across threads, main_review, catch-up, CI fix, waive re-send, and open-tab.
 # dispatch_hold_file=~/.config/prsync/holds.tsv
+
+# Dispatch PR-level review bodies and (optionally) top-level PR comments
+# as the `main_review` kind: off (default) | on.
+# - main_review_states: comma-separated review states with non-empty bodies
+#   (default COMMENTED,CHANGES_REQUESTED). Empty-body reviews are ignored.
+# - main_review_comments: true to also dispatch top-level PR comments (default false).
+# - main_review_teams: comma- or space-separated org/team slugs whose members count.
+# - main_review_logins: comma- or space-separated logins (or @/path) that count.
+#   When both teams and logins are empty, any human reviewer except the PR author
+#   counts. Bots are always excluded.
+# - main_review_labels: optional comma-separated PR labels; only PRs with at
+#   least one matching label qualify (empty = all PRs).
+# - main_review_ignore_patterns: comma-separated RE2 patterns (or @/path, one per
+#   line) matching PR-author top-level comments (such as CI re-run commands) that
+#   do not mark an item addressed.
+# - main_review_prompt_template: inline or @/path prompt with {url} (the review
+#   or comment URL), {body_path} (the saved body file), {author}, and {number}.
+#   No reviewer re-request paragraph; gets the lease instruction in parallel mode.
+# dispatch_main_reviews=off
+# main_review_states=COMMENTED,CHANGES_REQUESTED
+# main_review_comments=false
+# main_review_teams=
+# main_review_logins=
+# main_review_labels=
+# main_review_ignore_patterns=
+# main_review_prompt_template=
 
 # Used only by `prsync dispatch --rebase`. Same placeholders as
 # dispatch_prompt_template. Default: checkout {head}, fetch, rebase onto

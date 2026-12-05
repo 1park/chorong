@@ -261,3 +261,31 @@ type BotRereviewSnapshot struct {
 	Threads      []ReviewThreadSummary
 	Comments     []IssueComment
 }
+
+// PRReview is one submitted pull request review with its body, URL, and actor type.
+type PRReview struct {
+	ID          string
+	Author      string
+	AuthorType  string
+	State       string
+	Body        string
+	URL         string
+	SubmittedAt time.Time
+}
+
+// PRComment is one top-level pull request conversation comment with its ID, URL, and actor type.
+type PRComment struct {
+	ID         string
+	Author     string
+	AuthorType string
+	Body       string
+	URL        string
+	CreatedAt  time.Time
+}
+
+// MainReviewTimeline holds the PR-level reviews and top-level comments used
+// to evaluate main_review dispatches.
+type MainReviewTimeline struct {
+	Reviews  []PRReview
+	Comments []PRComment
+}
