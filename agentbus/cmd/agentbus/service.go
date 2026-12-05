@@ -426,39 +426,11 @@ func renderAndPrintSpecs(backend pkgservice.Backend, specs []pkgservice.Spec, st
 }
 
 func writeServiceArtifacts(out io.Writer, artifacts []pkgservice.Artifact) error {
-	for i, art := range artifacts {
-		if i > 0 {
-			if _, err := fmt.Fprintln(out); err != nil {
-				return fmt.Errorf("write artifact separator: %w", err)
-			}
-		}
-		if _, err := fmt.Fprintf(out, "# %s\n%s", art.Path, art.Content); err != nil {
-			return fmt.Errorf("write artifact %s: %w", art.Path, err)
-		}
-		if !strings.HasSuffix(art.Content, "\n") {
-			if _, err := fmt.Fprintln(out); err != nil {
-				return fmt.Errorf("write artifact newline: %w", err)
-			}
-		}
-	}
-	return nil
+	return pkgservice.WriteArtifacts(out, artifacts)
 }
 
 func printServiceStatus(out io.Writer, st pkgservice.Status) {
-	fmt.Fprintf(out, "backend: %s\ninstalled: %t\nenabled: %t\nrunning: %t\n",
-		st.Backend, st.Installed, st.Enabled, st.Running)
-	if st.PID > 0 {
-		fmt.Fprintf(out, "pid: %d\n", st.PID)
-	}
-	if st.LastExitCode != nil {
-		fmt.Fprintf(out, "last_exit_code: %d\n", *st.LastExitCode)
-	}
-	if len(st.UnitPaths) > 0 {
-		fmt.Fprintf(out, "units: %s\n", strings.Join(st.UnitPaths, ", "))
-	}
-	if st.Detail != "" {
-		fmt.Fprintf(out, "detail: %s\n", st.Detail)
-	}
+	_ = pkgservice.WriteStatus(out, st, false)
 }
 
 func encodeIndentedJSON(out io.Writer, v any) error {

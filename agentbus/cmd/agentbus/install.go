@@ -144,6 +144,7 @@ func parseInstallFlags(cmdName string, args []string, allowJobsRunner bool, stde
 	fs := flag.NewFlagSet(cmdName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	backend := fs.String("backend", "", "service backend: auto, launchd, or systemd")
+	mode := fs.String("mode", "", "execution mode: daemon")
 	dryRun := fs.Bool("dry-run", false, "print rendered service artifacts without writing files or loading")
 	noLoad := fs.Bool("no-load", false, "write service unit files without loading or starting")
 	var jobsRunner *bool
@@ -158,11 +159,22 @@ func parseInstallFlags(cmdName string, args []string, allowJobsRunner bool, stde
 		return installFlags{}, 2
 	}
 	set := false
+	modeSet := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "backend" {
+		switch f.Name {
+		case "backend":
 			set = true
+		case "mode":
+			modeSet = true
 		}
 	})
+	if modeSet {
+		m := strings.ToLower(strings.TrimSpace(*mode))
+		if m != string(pkgservice.ModeDaemon) {
+			fmt.Fprintf(stderr, "agentbus %s: --mode %q is not supported by agentbus (supported: daemon)\n", cmdName, *mode)
+			return installFlags{}, 2
+		}
+	}
 	val := strings.ToLower(strings.TrimSpace(*backend))
 	if set {
 		if val == "" {

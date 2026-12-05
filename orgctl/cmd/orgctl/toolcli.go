@@ -9,5 +9,6 @@ func newOrgctlTool() toolcli.Tool {
 		Name:        "orgctl",
 		MainPackage: "github.com/chorong-sh/chorong/orgctl/cmd/orgctl",
 		SkillText:   skillText,
+		Service:     newOrgctlServiceCLI(),
 	}
 }

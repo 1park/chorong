@@ -144,6 +144,7 @@ prsync ledger   [--config PATH] [--pr owner/repo#N] [--kind KIND] [--head SHA] [
 prsync comment  [--config PATH] [--pr owner/repo#N ...] [--all] [--go] [--stdin] [--allow-duplicate] [--repost-waives] [--body TEXT]
 prsync gate     [--config PATH] [--tab-machine M]
 prsync logs     [--path]
+prsync service  <install|uninstall|start|stop|restart|status> [--backend auto|launchd|systemd|cron] [--mode daemon|schedule] [--interval D | --cron EXPR] [--config PATH] [--dry-run] [--no-load] [--json]
 prsync version  [--json]
 prsync update   [--check] [--ref REF] [--json]
 prsync doctor   [--config PATH] [--json] [--offline]

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chorong-sh/chorong/pkg/service"
 	"github.com/chorong-sh/chorong/pkg/version"
 )
 
@@ -117,6 +118,9 @@ type Tool struct {
 	// without running the standard doctor output.
 	RegisterDoctorFlags func(fs *flag.FlagSet) func(ctx context.Context, stdout, stderr io.Writer) (int, bool)
 
+	// Service, when non-nil, handles `<tool> service <install|uninstall|start|stop|restart|status>`.
+	Service *service.CLI
+
 	// Optional dependency-injection hooks (default to OS/runtime implementations).
 	ReadBuildInfo func() BuildInfo
 	Installer     Installer
@@ -143,6 +147,11 @@ func (t Tool) Handle(ctx context.Context, args []string, stdout, stderr io.Write
 		return t.cmdDoctor(ctx, args[1:], stdout, stderr), true
 	case "skill":
 		return t.cmdSkill(args[1:], stdout, stderr), true
+	case "service":
+		if t.Service == nil {
+			return 0, false
+		}
+		return t.Service.Run(ctx, args[1:], stdout, stderr), true
 	default:
 		return 0, false
 	}

@@ -2,16 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	"github.com/chorong-sh/chorong/decide"
 	"github.com/chorong-sh/chorong/decide/tui"
 	"github.com/chorong-sh/chorong/decide/web"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"golang.org/x/sys/unix"
 )
 
@@ -37,6 +40,15 @@ func cmdWeb(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err, 1)
 	}
+	lock, err := pkgservice.AcquireLock(filepath.Join(backend.Dir, "web.lock"))
+	if err != nil {
+		if errors.Is(err, pkgservice.ErrAlreadyRunning) {
+			fmt.Fprintf(stderr, "decide web: %v\n", err)
+			return 0
+		}
+		return fail(stderr, err, 1)
+	}
+	defer func() { _ = lock.Close() }()
 	if *addr != "" {
 		cfg.Web.Addr = *addr
 	}

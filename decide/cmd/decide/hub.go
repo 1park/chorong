@@ -28,6 +28,7 @@ var localCommands = map[string]bool{
 	"skill":   true,
 	"avatars": true,
 	"keys":    true,
+	"service": true,
 }
 
 // callerCommands send the hub-mode caller's handle and agentbus names: an

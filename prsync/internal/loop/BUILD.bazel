@@ -17,6 +17,7 @@ go_library(
     importpath = "github.com/chorong-sh/chorong/prsync/internal/loop",
     visibility = ["//prsync:__subpackages__"],
     deps = [
+        "//pkg/service:go_default_library",
         "//prsync/internal/config:go_default_library",
         "//prsync/internal/dispatch:go_default_library",
         "//prsync/internal/ledger:go_default_library",

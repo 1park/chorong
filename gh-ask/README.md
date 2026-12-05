@@ -84,9 +84,13 @@ gh-ask serve
 ```
 
 It prints `gh-ask: listening on 127.0.0.1:8765` and stays in the
-foreground. It refuses to start without the token file, and it
-refuses a token file that group or others can read. The default
-listen address is `127.0.0.1:8765`. Any other address is refused.
+foreground (guarded by a single-instance `flock` at
+`$XDG_STATE_HOME/gh-ask/gh-ask.lock`). It refuses to start without the token
+file, and it refuses a token file that group or others can read. The default
+listen address is `127.0.0.1:8765`. Any other address is refused. To install
+and manage `gh-ask serve` as a background user service (`launchd` or
+`systemd`), run `gh-ask service install [--config PATH] [--backend auto|launchd|systemd] [--dry-run] [--no-load]`,
+and inspect or control it with `gh-ask service status [--json]|start|stop|restart|uninstall`.
 
 6. Install the userscript in Violentmonkey or Tampermonkey.
    - Open

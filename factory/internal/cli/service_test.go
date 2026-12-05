@@ -464,3 +464,78 @@ func TestTickCLIEmitsNotifyFileAndSurvivesSinkError(t *testing.T) {
 		t.Fatalf("event = %+v", ev)
 	}
 }
+
+func TestFactoryTickAndRunSingletonLock(t *testing.T) {
+	cfgPath, cwd := writeStartConfig(t, "", "")
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+
+	src := startFake()
+	useSources(t, map[string]*fake.Source{"acme": src})
+
+	// Hold the factory lock externally before invoking tick and run.
+	lockPath := factoryLockPath(dbPath)
+	held, err := pkgservice.AcquireLock(lockPath)
+	if err != nil {
+		t.Fatalf("AcquireLock(%s): %v", lockPath, err)
+	}
+
+	stdout, stderr, code := runCmd(t, "tick", "--apply", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK {
+		_ = held.Close()
+		t.Fatalf("locked tick code=%d (want 0), stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "already running") || !strings.Contains(stderr, lockPath) {
+		_ = held.Close()
+		t.Fatalf("locked tick stderr = %q, want already running + lock path", stderr)
+	}
+
+	stdout, stderr, code = runCmd(t, "run", "--interval", "1m", "--apply", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK {
+		_ = held.Close()
+		t.Fatalf("locked run code=%d (want 0), stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "already running") || !strings.Contains(stderr, lockPath) {
+		_ = held.Close()
+		t.Fatalf("locked run stderr = %q, want already running + lock path", stderr)
+	}
+
+	if err := held.Close(); err != nil {
+		t.Fatalf("close lock: %v", err)
+	}
+
+	// After releasing the lock, tick proceeds normally.
+	mock := tickMock(t, emptyTabs, true, cwd)
+	stdout, stderr, code = runCmd(t, "tick", "--apply", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || !strings.Contains(stdout, "started PRJ-1 in factory/PRJ-1\n") {
+		t.Fatalf("unlocked tick code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFactoryServiceConformance(t *testing.T) {
+	cfgPath := writeDoctorConfig(t, nextSource{name: "acme"})
+	pkgservice.RunCLIConformance(t, pkgservice.ConformanceConfig{
+		SupportsDaemon:   true,
+		SupportsSchedule: true,
+		ExtraInstallArgs: []string{"--config", cfgPath},
+		Run: func(sys *pkgservice.System, args []string) (string, string, int) {
+			prevSys := testServiceSystem
+			prevExe := testServiceExecutable
+			prevLook := testServiceLookPath
+			prevEnv := testServiceEnviron
+			testServiceSystem = sys
+			testServiceExecutable = func() (string, error) { return "/opt/chorong/bin/factory", nil }
+			testServiceLookPath = func(file string) (string, error) { return "/usr/bin/" + file, nil }
+			testServiceEnviron = func() []string { return []string{"HOME=/home/tester", "PATH=/usr/bin:/bin"} }
+			defer func() {
+				testServiceSystem = prevSys
+				testServiceExecutable = prevExe
+				testServiceLookPath = prevLook
+				testServiceEnviron = prevEnv
+			}()
+			return runCmd(t, append([]string{"service"}, args...)...)
+		},
+	})
+}

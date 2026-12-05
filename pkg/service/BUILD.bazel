@@ -3,11 +3,14 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "go_default_library",
     srcs = [
+        "cli.go",
+        "conformance.go",
         "cron.go",
         "cronexpr.go",
         "doc.go",
         "env.go",
         "launchd.go",
+        "lock.go",
         "resolve.go",
         "service.go",
         "system.go",
@@ -15,14 +18,17 @@ go_library(
     ],
     importpath = "github.com/chorong-sh/chorong/pkg/service",
     visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_sys//unix:go_default_library"],
 )
 
 go_test(
     name = "go_default_test",
     srcs = [
+        "cli_test.go",
         "cron_test.go",
         "fake_test.go",
         "launchd_test.go",
+        "lock_test.go",
         "resolve_test.go",
         "service_test.go",
         "systemd_test.go",

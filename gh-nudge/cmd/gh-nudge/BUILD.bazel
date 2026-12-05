@@ -4,6 +4,7 @@ go_library(
     name = "go_default_library",
     srcs = [
         "main.go",
+        "service.go",
         "skill.go",
         "toolcli.go",
     ],
@@ -16,6 +17,7 @@ go_library(
         "//gh-nudge/internal/models:go_default_library",
         "//gh-nudge/internal/notification:go_default_library",
         "//gh-nudge/internal/slack:go_default_library",
+        "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
         "@com_github_jaeyeom_go_cmdexec//:go_default_library",
     ],
@@ -31,6 +33,7 @@ go_test(
     name = "go_default_test",
     srcs = [
         "main_test.go",
+        "service_test.go",
         "toolcli_test.go",
     ],
     embed = [":go_default_library"],
@@ -39,6 +42,7 @@ go_test(
         "//gh-nudge/internal/models:go_default_library",
         "//gh-nudge/internal/notification:go_default_library",
         "//gh-nudge/internal/slack:go_default_library",
+        "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
         "@com_github_slack_go_slack//:go_default_library",
     ],

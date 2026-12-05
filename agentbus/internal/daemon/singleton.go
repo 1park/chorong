@@ -5,30 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"golang.org/x/sys/unix"
 )
 
 // ErrAlreadyRunning means another daemon holds the state directory and
 // answers on the socket. The process should exit 0.
 var ErrAlreadyRunning = errors.New("agentbusd is already running")
-
-// flock is per process, so a second Serve in this process would also
-// acquire it. heldDirs makes that call lose the same way a second
-// process loses the flock.
-var (
-	heldMu   sync.Mutex
-	heldDirs = map[string]struct{}{}
-)
 
 // lockDaemon takes an exclusive non-blocking flock on daemon.lock and
 // holds it until the returned function runs. The lock is taken before
@@ -38,63 +29,16 @@ func lockDaemon(dirs paths.Dirs) (func(), error) {
 	if err := os.MkdirAll(dirs.StateDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create state dir: %w", err)
 	}
-	heldMu.Lock()
-	if _, ok := heldDirs[dirs.StateDir]; ok {
-		heldMu.Unlock()
-		return nil, lockHeld(dirs)
-	}
-	heldDirs[dirs.StateDir] = struct{}{}
-	heldMu.Unlock()
-
-	path := filepath.Join(dirs.StateDir, "daemon.lock")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := pkgservice.AcquireLock(filepath.Join(dirs.StateDir, "daemon.lock"))
 	if err != nil {
-		unhold(dirs.StateDir)
+		if errors.Is(err, pkgservice.ErrAlreadyRunning) {
+			return nil, lockHeld(dirs)
+		}
 		return nil, fmt.Errorf("open daemon lock: %w", err)
 	}
-	got, err := tryLock(f)
-	if err != nil {
-		_ = f.Close()
-		unhold(dirs.StateDir)
-		return nil, err
-	}
-	if !got {
-		_ = f.Close()
-		unhold(dirs.StateDir)
-		return nil, lockHeld(dirs)
-	}
-	// The pid is recorded only after the lock is held, so a reader that
-	// finds the lock busy can trust it. flock does not stop a later
-	// write; the daemon is the only writer.
-	if err := writeLockPID(f, os.Getpid()); err != nil {
-		_ = f.Close()
-		unhold(dirs.StateDir)
-		return nil, err
-	}
 	return func() {
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:gosec // G115: a file descriptor fits in int
-		_ = f.Close()
-		unhold(dirs.StateDir)
+		_ = lock.Close()
 	}, nil
-}
-
-func writeLockPID(f *os.File, pid int) error {
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("record daemon lock pid: %w", err)
-	}
-	if err := f.Truncate(0); err != nil {
-		return fmt.Errorf("record daemon lock pid: %w", err)
-	}
-	if _, err := f.WriteString(strconv.Itoa(pid) + "\n"); err != nil {
-		return fmt.Errorf("record daemon lock pid: %w", err)
-	}
-	return nil
-}
-
-func unhold(stateDir string) {
-	heldMu.Lock()
-	delete(heldDirs, stateDir)
-	heldMu.Unlock()
 }
 
 func lockHeld(dirs paths.Dirs) error {
@@ -177,53 +121,14 @@ func readPIDFile(path string) int {
 	return pid
 }
 
-// tryLock takes an exclusive flock on f without blocking. The kernel
-// drops it when f is closed or the process dies.
-func tryLock(f *os.File) (bool, error) {
-	for {
-		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) //nolint:gosec // G115: a file descriptor fits in int
-		switch {
-		case err == nil:
-			return true, nil
-		case errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN):
-			return false, nil
-		case errors.Is(err, unix.EINTR):
-			continue
-		default:
-			return false, fmt.Errorf("flock %s: %w", f.Name(), err)
-		}
-	}
-}
-
 // LockHolder reports the pid recorded in the state dir's daemon lock.
-// held is false when the lock file is missing or unlocked. It must not
-// run in the daemon process: flock is per process, so taking it here
-// and closing the file would release the daemon's lock.
+// held is false when the lock file is missing or unlocked.
 func LockHolder(stateDir string) (pid int, held bool, err error) {
-	f, err := os.OpenFile(filepath.Join(stateDir, "daemon.lock"), os.O_RDWR, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, false, nil
-	}
+	pid, held, err = pkgservice.InspectLock(filepath.Join(stateDir, "daemon.lock"))
 	if err != nil {
-		return 0, false, fmt.Errorf("open daemon lock: %w", err)
+		return 0, false, fmt.Errorf("inspect daemon lock: %w", err)
 	}
-	defer f.Close()
-	got, err := tryLock(f)
-	if err != nil {
-		return 0, false, err
-	}
-	if got {
-		return 0, false, nil
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return 0, true, fmt.Errorf("read daemon lock: %w", err)
-	}
-	pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0, true, nil
-	}
-	return pid, true, nil
+	return pid, held, nil
 }
 
 // inode is the identity of a bound socket. A later bind at the same

@@ -458,10 +458,42 @@ func TestServiceBadUsageExitsTwo(t *testing.T) {
 		{"service", "restart", "extra"},
 		{"service", "uninstall", "extra"},
 		{"service", "--backend"},
+		{"service", "install", "--mode", "schedule"},
 	} {
 		code, _, _ := h.run(argv...)
 		if code != 2 {
 			t.Errorf("%v: code=%d, want 2", argv, code)
 		}
 	}
+}
+
+func TestAgentbusServiceConformance(t *testing.T) {
+	t.Parallel()
+	pkgservice.RunCLIConformance(t, pkgservice.ConformanceConfig{
+		SupportsDaemon:   true,
+		SupportsSchedule: false,
+		Run: func(sys *pkgservice.System, args []string) (string, string, int) {
+			binDir := t.TempDir()
+			for _, name := range []string{"agentbus", "agentbusd", "herdr"} {
+				p := filepath.Join(binDir, name)
+				if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil { //nolint:gosec // G306: test stub binary
+					t.Fatal(err)
+				}
+			}
+			env := []string{
+				"HOME=" + sys.Env.Getenv("HOME"),
+				"XDG_CONFIG_HOME=" + t.TempDir(),
+				"XDG_RUNTIME_DIR=" + shortRuntime(t),
+				"XDG_STATE_HOME=" + t.TempDir(),
+				"PATH=" + binDir,
+			}
+			ctx := withCmdHooks(context.Background(), cmdHooks{
+				serviceSystem:     sys,
+				serviceExecutable: func() (string, error) { return filepath.Join(binDir, "agentbus"), nil },
+			})
+			var out, errBuf bytes.Buffer
+			code := run(ctx, append([]string{"service"}, args...), env, strings.NewReader(""), &out, &errBuf)
+			return out.String(), errBuf.String(), code
+		},
+	})
 }

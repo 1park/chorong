@@ -59,5 +59,6 @@ func newRoot(stdout, stderr io.Writer, exec executor.Executor, logFile **runlog.
 	root.AddCommand(newCommentCmd(stdout, exec))
 	root.AddCommand(newGateCmd(stdout, exec))
 	root.AddCommand(newLogsCmd(stdout))
+	root.AddCommand(newServiceCmd(stdout, stderr))
 	return root
 }

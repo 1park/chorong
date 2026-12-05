@@ -62,7 +62,16 @@ Please see [README.md](README.md) file for the full configuration.
 
   # Show verbose output
   gh-nudge --verbose
+
+  # Install or manage a scheduled user service (launchd, systemd timer, or cron)
+  gh-nudge service install [--config /path/to/config.yaml] [--interval 1h | --cron "0 9 * * 1-5"] [--backend auto|launchd|systemd|cron] [--dry-run] [--no-load]
+  gh-nudge service status [--json]
+  gh-nudge service uninstall
 ```
+
+Each run acquires a non-blocking single-instance advisory lock (`gh-nudge.lock`
+next to `notifications.json`) so overlapping scheduled runs skip cleanly without
+double-notifying.
 
 ### Notification Persistence
 

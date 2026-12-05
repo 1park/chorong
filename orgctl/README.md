@@ -269,6 +269,7 @@ orgctl render agents-md --root DIR [--check] SPEC.json
 orgctl tree   [--root ROLE] [--root-label TEXT] [--depth N] [--live] [--json] [--ascii] SPEC.json
 orgctl diff   [--full] [--json] OLD.json NEW.json
 orgctl cron publish --role ROLE --file FILE [--state-dir DIR]
+orgctl service <install|uninstall|start|stop|restart|status> [--backend auto|launchd|systemd|cron] [--spec SPEC.json] [--command plan|drift] [--interval D | --cron EXPR] [--dry-run] [--no-load] [--json]
 ```
 
 `check`, `plan`, `drift`, `import`, `tree`, and `diff` only read. `tree` reads
@@ -332,4 +333,4 @@ in the [reference](docs/reference.md).
 
 ## Standard CLI protocol
 
-`orgctl` implements `version [--json]`, `update [--check] [--ref <ref>] [--json]`, `doctor [--json] [--offline]`, and `skill [install|uninstall|status ...]`.
+`orgctl` implements `version [--json]`, `update [--check] [--ref <ref>] [--json]`, `doctor [--json] [--offline]`, `skill [install|uninstall|status ...]`, and `service <install|uninstall|start|stop|restart|status>` (schedule mode for periodic `plan` or `drift` runs via `launchd`, `systemd`, or `cron`, with per-spec advisory locking to prevent overlapping runs).

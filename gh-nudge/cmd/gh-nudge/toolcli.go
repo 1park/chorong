@@ -26,6 +26,7 @@ func newGHNudgeTool() toolcli.Tool {
 		Name:             "gh-nudge",
 		MainPackage:      "github.com/chorong-sh/chorong/gh-nudge/cmd/gh-nudge",
 		SkillText:        skillText,
+		Service:          newGHNudgeServiceCLI(),
 		ConfigPath:       defaultGHNudgeConfigPath,
 		RequiredCommands: []string{"gh"},
 		CheckConfig: func() error {

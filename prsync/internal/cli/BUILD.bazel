@@ -16,6 +16,7 @@ go_library(
         "root.go",
         "scan.go",
         "scope.go",
+        "service.go",
         "skill.go",
         "tabs.go",
         "toolcli.go",
@@ -25,6 +26,7 @@ go_library(
     visibility = ["//prsync:__subpackages__"],
     deps = [
         "//gh-nudge/rcasetting:go_default_library",
+        "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
         "//prsync/internal/backend:go_default_library",
         "//prsync/internal/comment:go_default_library",
@@ -66,6 +68,7 @@ go_test(
         "cli_probes_test.go",
         "cli_scan_test.go",
         "cli_scope_test.go",
+        "cli_service_test.go",
         "cli_tabs_test.go",
         "cli_test.go",
         "contrib_test.go",
@@ -80,6 +83,7 @@ go_test(
     deps = [
         "//pkg/ghlimit:go_default_library",
         "//pkg/herdrtest:go_default_library",
+        "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
         "//prsync/internal/config:go_default_library",
         "//prsync/internal/dispatch:go_default_library",

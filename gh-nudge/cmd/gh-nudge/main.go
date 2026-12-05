@@ -3,8 +3,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,28 +18,17 @@ import (
 	"github.com/chorong-sh/chorong/gh-nudge/internal/models"
 	"github.com/chorong-sh/chorong/gh-nudge/internal/notification"
 	"github.com/chorong-sh/chorong/gh-nudge/internal/slack"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	executor "github.com/jaeyeom/go-cmdexec"
 )
 
-var (
-	configPath string
-	dryRun     bool
-	verbose    bool
-)
-
-func registerFlags() {
-	flag.StringVar(&configPath, "config", "", "Path to configuration file")
-	flag.BoolVar(&dryRun, "dry-run", false, "Run in dry-run mode (no notifications sent)")
-	flag.BoolVar(&verbose, "verbose", false, "Show verbose output")
-}
-
 // setupLogger configures the application logger based on verbosity level.
-func setupLogger() *slog.Logger {
+func setupLogger(verbose bool, out io.Writer) *slog.Logger {
 	logLevel := slog.LevelInfo
 	if verbose {
 		logLevel = slog.LevelDebug
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+	logger := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{
 		Level: logLevel,
 	}))
 	slog.SetDefault(logger)
@@ -45,7 +36,7 @@ func setupLogger() *slog.Logger {
 }
 
 // getNotificationPath determines the path for storing notification data.
-func getNotificationPath() (string, error) {
+func getNotificationPath(configPath string) (string, error) {
 	if configPath != "" {
 		// If config path is specified, use the same directory
 		return filepath.Join(filepath.Dir(configPath), "notifications.json"), nil
@@ -60,7 +51,7 @@ func getNotificationPath() (string, error) {
 }
 
 // initializeClients sets up the GitHub and Slack clients.
-func initializeClients(cfg *config.Config) (*github.Client, *slack.Client) {
+func initializeClients(cfg *config.Config, dryRun bool) (*github.Client, *slack.Client) {
 	// Initialize GitHub client
 	ctx := context.Background()
 	exec := github.GHExecutor(executor.NewBasicExecutor())
@@ -318,36 +309,61 @@ func firstReviewRequestAllowsNudge(pr models.PullRequest, reviewer models.Review
 }
 
 func main() {
-	if code, ok := newGHNudgeTool().Handle(context.Background(), os.Args[1:], os.Stdout, os.Stderr); ok {
-		os.Exit(code)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if code, ok := newGHNudgeTool().Handle(context.Background(), args, stdout, stderr); ok {
+		return code
 	}
-	registerFlags()
-	flag.Parse()
+
+	fs := flag.NewFlagSet("gh-nudge", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", "", "Path to configuration file")
+	dryRun := fs.Bool("dry-run", false, "Run in dry-run mode (no notifications sent)")
+	verbose := fs.Bool("verbose", false, "Show verbose output")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 
 	// Set up logging
-	setupLogger()
+	setupLogger(*verbose, stdout)
+
+	// Determine notification path and acquire single-instance lock to prevent
+	// overlapping scheduled runs.
+	notificationPath, err := getNotificationPath(*configPath)
+	if err != nil {
+		slog.Error("Failed to determine notification path", "error", err)
+		return 1
+	}
+	lock, err := pkgservice.AcquireLock(filepath.Join(filepath.Dir(notificationPath), "gh-nudge.lock"))
+	if err != nil {
+		if errors.Is(err, pkgservice.ErrAlreadyRunning) {
+			fmt.Fprintf(stderr, "gh-nudge: %v\n", err)
+			return 0
+		}
+		slog.Error("Failed to acquire instance lock", "error", err)
+		return 1
+	}
+	defer func() { _ = lock.Close() }()
 
 	// Load configuration
-	cfg, err := config.LoadConfig(configPath)
+	cfg, err := config.LoadConfig(*configPath)
 	if err != nil {
 		slog.Error("Failed to load configuration", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Initialize clients
-	githubClient, slackClient := initializeClients(cfg)
-
-	// Initialize notification tracker with persistence
-	notificationPath, err := getNotificationPath()
-	if err != nil {
-		slog.Error("Failed to determine notification path", "error", err)
-		os.Exit(1)
-	}
+	githubClient, slackClient := initializeClients(cfg, *dryRun)
 
 	notificationTracker, err := initializeNotificationTracker(notificationPath)
 	if err != nil {
 		slog.Error("Failed to initialize notification tracker", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Get pending pull requests
@@ -355,7 +371,7 @@ func main() {
 	prs, err := githubClient.GetPendingPullRequests()
 	if err != nil {
 		slog.Error("Failed to fetch pull requests", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	slog.Info("Found pull requests", "count", len(prs))
@@ -366,6 +382,7 @@ func main() {
 	}
 
 	slog.Info("Finished processing pull requests")
+	return 0
 }
 
 // labelAgesAllowNudge reports whether every configured label-age rule is met.

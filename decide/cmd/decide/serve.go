@@ -2,16 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	"github.com/chorong-sh/chorong/decide"
 	"github.com/chorong-sh/chorong/decide/inboxrpc"
 	"github.com/chorong-sh/chorong/decide/tui"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"golang.org/x/sys/unix"
 )
 
@@ -108,6 +111,15 @@ func cmdFollow(args []string, _, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err, 1)
 	}
+	lock, err := pkgservice.AcquireLock(filepath.Join(backend.Dir, "follow.lock"))
+	if err != nil {
+		if errors.Is(err, pkgservice.ErrAlreadyRunning) {
+			fmt.Fprintf(stderr, "decide follow: %v\n", err)
+			return 0
+		}
+		return fail(stderr, err, 1)
+	}
+	defer func() { _ = lock.Close() }()
 	if *once {
 		if err := backend.FollowDue(); err != nil {
 			return fail(stderr, err, 1)

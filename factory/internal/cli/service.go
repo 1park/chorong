@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +35,15 @@ func newServiceCmd(ctx context.Context) *cobra.Command {
 		Short:         "Manage background factory service via launchd, systemd, or cron",
 		SilenceErrors: true,
 		SilenceUsage:  true,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return usageError{err: fmt.Errorf("service: unknown subcommand %q (want install, uninstall, start, stop, restart, or status)", args[0])}
+			}
+			return nil
+		},
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return usageError{err: errors.New("service: expected subcommand (install, uninstall, start, stop, restart, or status)")}
+		},
 	}
 	cmd.PersistentFlags().StringVar(&backendFlag, "backend", "", "service backend: auto, launchd, systemd, or cron")
 
@@ -205,13 +213,7 @@ func runServiceInstall(ctx context.Context, cmd *cobra.Command, flags serviceIns
 	if err != nil {
 		return err //nolint:wrapcheck // pkg/service error already carries context
 	}
-	paths := make([]string, len(res.Artifacts))
-	for i, art := range res.Artifacts {
-		paths[i] = art.Path
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "installed factory service (%s, mode=%s, loaded=%t, changed=%t): %s\n",
-		res.Backend, resolved.Mode, res.Loaded, res.Changed, strings.Join(paths, ", "))
-	return err
+	return pkgservice.WriteInstallSummary(cmd.OutOrStdout(), factoryServiceName, pkgservice.Mode(resolved.Mode), res)
 }
 
 func runServiceLifecycle(ctx context.Context, cmd *cobra.Command, verb string, op func(pkgservice.Backend) error) error {
@@ -255,37 +257,7 @@ func runServiceStatus(ctx context.Context, cmd *cobra.Command, asJSON bool) erro
 	if err != nil {
 		return err //nolint:wrapcheck // pkg/service error already carries context
 	}
-	if asJSON {
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetIndent("", "  ")
-		return enc.Encode(st)
-	}
-	out := cmd.OutOrStdout()
-	if _, err := fmt.Fprintf(out, "backend: %s\ninstalled: %t\nenabled: %t\nrunning: %t\n",
-		st.Backend, st.Installed, st.Enabled, st.Running); err != nil {
-		return err
-	}
-	if st.PID > 0 {
-		if _, err := fmt.Fprintf(out, "pid: %d\n", st.PID); err != nil {
-			return err
-		}
-	}
-	if st.LastExitCode != nil {
-		if _, err := fmt.Fprintf(out, "last_exit_code: %d\n", *st.LastExitCode); err != nil {
-			return err
-		}
-	}
-	if len(st.UnitPaths) > 0 {
-		if _, err := fmt.Fprintf(out, "units: %s\n", strings.Join(st.UnitPaths, ", ")); err != nil {
-			return err
-		}
-	}
-	if st.Detail != "" {
-		if _, err := fmt.Fprintf(out, "detail: %s\n", st.Detail); err != nil {
-			return err
-		}
-	}
-	return nil
+	return pkgservice.WriteStatus(cmd.OutOrStdout(), st, asJSON)
 }
 
 func resolveBackendOnly(cmd *cobra.Command) (string, error) {
@@ -544,21 +516,5 @@ func defaultServiceDBPath() (string, error) {
 }
 
 func writeServiceArtifacts(cmd *cobra.Command, artifacts []pkgservice.Artifact) error {
-	out := cmd.OutOrStdout()
-	for i, art := range artifacts {
-		if i > 0 {
-			if _, err := fmt.Fprintln(out); err != nil {
-				return err
-			}
-		}
-		if _, err := fmt.Fprintf(out, "# %s\n%s", art.Path, art.Content); err != nil {
-			return err
-		}
-		if !strings.HasSuffix(art.Content, "\n") {
-			if _, err := fmt.Fprintln(out); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return pkgservice.WriteArtifacts(cmd.OutOrStdout(), artifacts)
 }

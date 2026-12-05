@@ -43,6 +43,7 @@ func newDecideTool() toolcli.Tool {
 		ExtraDoctorCheckGroups: []toolcli.DoctorCheckGroup{
 			checkDecideWeb,
 		},
+		Service: newDecideServiceCLI(),
 	}
 }
 

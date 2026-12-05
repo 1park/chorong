@@ -12,7 +12,10 @@ go_library(
     ],
     importpath = "github.com/chorong-sh/chorong/pkg/toolcli",
     visibility = ["//visibility:public"],
-    deps = ["//pkg/version:go_default_library"],
+    deps = [
+        "//pkg/service:go_default_library",
+        "//pkg/version:go_default_library",
+    ],
 )
 
 go_test(

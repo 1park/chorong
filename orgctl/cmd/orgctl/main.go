@@ -37,7 +37,8 @@ const usage = "usage: orgctl check [--approval-word WORD]... SPEC.json\n" +
 	"       " + diffUsage + "\n" +
 	"       orgctl import [--out FILE] [--force] [--schema PATH]\n" +
 	"       orgctl render agents-md --root DIR [--check] SPEC.json\n" +
-	"       " + cronUsage
+	"       " + cronUsage + "\n" +
+	"       orgctl service <install|uninstall|start|stop|restart|status> [--backend auto|launchd|systemd|cron] [--spec SPEC.json] [--command plan|drift] [--interval D | --cron EXPR] [--dry-run] [--no-load] [--json]"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stderr))
@@ -243,6 +244,17 @@ func runPlan(args []string, stdout, stderr io.Writer, load func(orgctl.Spec) (or
 	if !ok {
 		return 1
 	}
+	lock, skipped, err := acquireOrgctlLock("plan", cfg.specPath, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if skipped {
+		return 0
+	}
+	if lock != nil {
+		defer func() { _ = lock.Close() }()
+	}
 	data, err := os.ReadFile(cfg.specPath) //nolint:gosec // G304: the operator named the spec file
 	if err != nil {
 		fmt.Fprintf(stderr, "read spec: %v\n", err)
@@ -318,6 +330,17 @@ func runDrift(args []string, stdout, stderr io.Writer, load func(orgctl.Spec) (o
 	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, "usage: orgctl drift [--agents-only] [--agents-md-root DIR] SPEC.json")
 		return 1
+	}
+	lock, skipped, err := acquireOrgctlLock("drift", fs.Arg(0), stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if skipped {
+		return 0
+	}
+	if lock != nil {
+		defer func() { _ = lock.Close() }()
 	}
 	data, err := os.ReadFile(fs.Arg(0)) //nolint:gosec // G304: the operator named the spec file
 	if err != nil {

@@ -4,6 +4,7 @@ go_library(
     name = "go_default_library",
     srcs = [
         "main.go",
+        "service.go",
         "skill.go",
         "toolcli.go",
     ],
@@ -12,6 +13,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//gh-ask:go_default_library",
+        "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
         "@org_golang_x_sys//unix:go_default_library",
     ],
@@ -28,10 +30,14 @@ go_test(
     size = "small",
     srcs = [
         "main_test.go",
+        "service_test.go",
         "toolcli_test.go",
     ],
     embed = [":go_default_library"],
-    deps = ["//pkg/toolcli:go_default_library"],
+    deps = [
+        "//pkg/service:go_default_library",
+        "//pkg/toolcli:go_default_library",
+    ],
 )
 
 exports_files(

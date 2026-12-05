@@ -1214,7 +1214,7 @@ interval = "10m"      # duration >= 1m (mutually exclusive with cron in schedule
 # all    = false      # pass --all to tick/run (--all)
 ```
 
-`factory service install` captures `PATH` entries for `factory`, `git`, `gh`, `herdr`, `agentbus`, and any configured `[[notify]]` binaries so supervised runs find the same tools as an interactive shell. `--dry-run` prints rendered unit files without touching disk or invoking the supervisor; `--no-load` writes unit files without loading or starting them. `cron` supports `schedule` mode only (`install`, `uninstall`, and `status`).
+`factory service install` captures `PATH` entries for `factory`, `git`, `gh`, `herdr`, `agentbus`, and any configured `[[notify]]` binaries so supervised runs find the same tools as an interactive shell. `--dry-run` prints rendered unit files without touching disk or invoking the supervisor; `--no-load` writes unit files without loading or starting them. `cron` supports `schedule` mode only (`install`, `uninstall`, and `status`). Both `factory tick` and `factory run` acquire a non-blocking single-instance advisory lock (`factory.lock` beside `factory.db`) so overlapping scheduled ticks or duplicate daemons exit cleanly without double-running.
 
 ### Notifications (`[[notify]]`)
 

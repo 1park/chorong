@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	executor "github.com/jaeyeom/go-cmdexec"
@@ -23,6 +24,7 @@ import (
 	"github.com/chorong-sh/chorong/factory/internal/tick"
 	"github.com/chorong-sh/chorong/factory/internal/verify"
 	"github.com/chorong-sh/chorong/pkg/notify"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 )
 
 // testNotifyRunner overrides external command execution for notify sinks in tests.
@@ -114,7 +116,7 @@ func newRunCmd(ctx context.Context) *cobra.Command {
 }
 
 func runTick(ctx context.Context, cmd *cobra.Command, apply, enqueue bool, scope scopeFlags) error {
-	return runEngine(ctx, cmd, apply, scope, func(ctx context.Context, eng *tick.Engine) error {
+	return runEngine(ctx, cmd, apply, true, scope, func(ctx context.Context, eng *tick.Engine) error {
 		if enqueue {
 			// Jobs alone on stdout, so it can be piped to a queue.
 			eng.Enqueue = true
@@ -133,7 +135,7 @@ func runTick(ctx context.Context, cmd *cobra.Command, apply, enqueue bool, scope
 }
 
 func runSettle(ctx context.Context, cmd *cobra.Command, ids []string) error {
-	return runEngine(ctx, cmd, true, scopeFlags{all: true}, func(ctx context.Context, eng *tick.Engine) error {
+	return runEngine(ctx, cmd, true, false, scopeFlags{all: true}, func(ctx context.Context, eng *tick.Engine) error {
 		return eng.Settle(ctx, ids)
 	})
 }
@@ -143,7 +145,7 @@ func runLoop(ctx context.Context, cmd *cobra.Command, interval time.Duration, ap
 	// current tick finish, then returns.
 	ctx, stop := signal.NotifyContext(ctx, unix.SIGINT, unix.SIGTERM)
 	defer stop()
-	return runEngine(ctx, cmd, apply, scope, func(ctx context.Context, eng *tick.Engine) error {
+	return runEngine(ctx, cmd, apply, true, scope, func(ctx context.Context, eng *tick.Engine) error {
 		notifier, err := buildNotifier(eng.Config, cmd.ErrOrStderr())
 		if err != nil {
 			return err
@@ -163,7 +165,7 @@ func buildNotifier(cfg *config.Config, stderr io.Writer) (notify.Notifier, error
 	})
 }
 
-func runEngine(ctx context.Context, cmd *cobra.Command, apply bool, scope scopeFlags, fn func(context.Context, *tick.Engine) error) (err error) {
+func runEngine(ctx context.Context, cmd *cobra.Command, apply, singleton bool, scope scopeFlags, fn func(context.Context, *tick.Engine) error) (err error) {
 	if ctx == nil {
 		return errors.New("tick: expected a context, found nil")
 	}
@@ -185,6 +187,22 @@ func runEngine(ctx context.Context, cmd *cobra.Command, apply bool, scope scopeF
 	if err != nil {
 		return err
 	}
+	if singleton {
+		lock, skipped, lerr := acquireFactoryLock(cmd)
+		if lerr != nil {
+			return lerr
+		}
+		if skipped {
+			return nil
+		}
+		if lock != nil {
+			defer func() {
+				if cerr := lock.Close(); cerr != nil {
+					err = errors.Join(err, fmt.Errorf("release lock: %w", cerr))
+				}
+			}()
+		}
+	}
 	st, err := openDB(ctx, cmd)
 	if err != nil {
 		return err
@@ -200,6 +218,33 @@ func runEngine(ctx context.Context, cmd *cobra.Command, apply bool, scope scopeF
 	}
 	eng.Only = only
 	return fn(ctx, eng)
+}
+
+func factoryLockPath(dbPath string) string {
+	if dbPath == "" || dbPath == ":memory:" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(dbPath), "factory.lock")
+}
+
+func acquireFactoryLock(cmd *cobra.Command) (*pkgservice.InstanceLock, bool, error) {
+	dbPath, err := databasePath(cmd)
+	if err != nil {
+		return nil, false, err
+	}
+	lockPath := factoryLockPath(dbPath)
+	if lockPath == "" {
+		return nil, false, nil
+	}
+	lock, err := pkgservice.AcquireLock(lockPath)
+	if err != nil {
+		if errors.Is(err, pkgservice.ErrAlreadyRunning) {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "factory %s: %v\n", cmd.Name(), err)
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("acquire lock: %w", err)
+	}
+	return lock, false, nil
 }
 
 // laneMachine returns the herdr surface on a remote lane machine:

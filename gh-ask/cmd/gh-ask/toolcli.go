@@ -11,10 +11,16 @@ import (
 )
 
 func newGHAskTool() toolcli.Tool {
+	return newGHAskToolWithEnv(nil)
+}
+
+func newGHAskToolWithEnv(env []string) toolcli.Tool {
 	return toolcli.Tool{
-		Name:        "gh-ask",
-		MainPackage: "github.com/chorong-sh/chorong/gh-ask/cmd/gh-ask",
-		SkillText:   skillText,
+		Name:          "gh-ask",
+		MainPackage:   "github.com/chorong-sh/chorong/gh-ask/cmd/gh-ask",
+		DaemonService: "gh-ask",
+		SkillText:     skillText,
+		Service:       newGHAskServiceCLI(env),
 		ConfigPath: func() (string, bool) {
 			p, err := ghask.DefaultConfigPath(os.Environ())
 			return p, err == nil

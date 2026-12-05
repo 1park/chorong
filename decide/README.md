@@ -466,7 +466,11 @@ Custom executable `Transport` plugins (`transports` in `config.json`,
 routed by `<scheme>:<address>` over a v1 JSON stdin/stdout protocol) are
 documented in [docs/plugins.md](docs/plugins.md).
 The systemd unit and launchd agent for `decide follow` are in
-[docs/follow.md](docs/follow.md).
+[docs/follow.md](docs/follow.md). You can also manage background services
+directly via `decide service <install|uninstall|start|stop|restart|status>`
+for both `--unit follow` (default; `daemon` or `schedule` running `--once`)
+and `--unit web` (`daemon` only), backed by `launchd`, `systemd`, or `cron`
+with single-instance `flock` locking (`follow.lock` / `web.lock`).
 
 ## Using two machines
 

@@ -16,15 +16,18 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	ghask "github.com/chorong-sh/chorong/gh-ask"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"golang.org/x/sys/unix"
 )
 
 const usage = `usage:
   gh-ask token [--config PATH]   create the shared secret if missing and print it
   gh-ask serve [--config PATH]   serve POST /ask, GET /status/<id> and GET /thread on the configured 127.0.0.1 port
+  gh-ask service <install|uninstall|start|stop|restart|status> [--backend auto|launchd|systemd] [--config PATH] [--dry-run] [--no-load] [--json]
 
 The default config is $XDG_CONFIG_HOME/gh-ask/config.toml, or
 $HOME/.config/gh-ask/config.toml.
@@ -35,7 +38,7 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer, env []string) int {
-	if code, ok := newGHAskTool().Handle(context.Background(), args, stdout, stderr); ok {
+	if code, ok := newGHAskToolWithEnv(env).Handle(context.Background(), args, stdout, stderr); ok {
 		return code
 	}
 	if len(args) == 0 {
@@ -120,6 +123,15 @@ func cmdServe(args []string, stderr io.Writer, env []string) int {
 		fmt.Fprintf(stderr, "gh-ask: %v\n", err)
 		return 2
 	}
+	lock, err := pkgservice.AcquireLock(filepath.Join(filepath.Dir(cfg.StateFile), "gh-ask.lock"))
+	if err != nil {
+		fmt.Fprintf(stderr, "gh-ask: %v\n", err)
+		if errors.Is(err, pkgservice.ErrAlreadyRunning) {
+			return 0
+		}
+		return 1
+	}
+	defer func() { _ = lock.Close() }()
 	ln, err := ghask.Listen(cfg.Listen)
 	if err != nil {
 		fmt.Fprintf(stderr, "gh-ask: %v\n", err)
