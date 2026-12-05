@@ -1,4 +1,4 @@
-package main
+package daemonrun
 
 import (
 	"context"
@@ -144,7 +144,7 @@ func TestRunOutputErrorCarriesStderr(t *testing.T) {
 func TestJobsPolicyMissingAsksForEveryKind(t *testing.T) {
 	dir := t.TempDir()
 	var stderr strings.Builder
-	p := jobsPolicy([]string{"XDG_CONFIG_HOME=" + dir}, config.Config{}, &stderr, nil)
+	p := jobsPolicy("agentbusd", []string{"XDG_CONFIG_HOME=" + dir}, config.Config{}, &stderr, nil)
 	if p.Gate("rebase") != jobs.GateAsk {
 		t.Fatalf("gate = %s, want ask", p.Gate("rebase"))
 	}
@@ -165,7 +165,7 @@ func TestJobsPolicyRefusedIsLoudAndAsksForEveryKind(t *testing.T) {
 		stderr strings.Builder
 		notes  []string
 	)
-	p := jobsPolicy(nil, config.Config{JobsPolicy: path}, &stderr, func(text string) { notes = append(notes, text) })
+	p := jobsPolicy("agentbusd", nil, config.Config{JobsPolicy: path}, &stderr, func(text string) { notes = append(notes, text) })
 	if p.Gate("rebase") != jobs.GateAsk {
 		t.Fatalf("gate = %s, want ask", p.Gate("rebase"))
 	}
@@ -180,7 +180,7 @@ func TestJobsPolicyLoadsTheConfiguredFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stderr strings.Builder
-	if p := jobsPolicy(nil, config.Config{JobsPolicy: path}, &stderr, nil); p.Gate("rebase") != jobs.GateAuto {
+	if p := jobsPolicy("agentbusd", nil, config.Config{JobsPolicy: path}, &stderr, nil); p.Gate("rebase") != jobs.GateAuto {
 		t.Fatalf("gate = %s, want auto", p.Gate("rebase"))
 	}
 }

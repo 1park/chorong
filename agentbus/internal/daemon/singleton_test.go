@@ -328,6 +328,39 @@ func TestLockHolderReportsTheOtherProcess(t *testing.T) {
 	}
 }
 
+func TestCheckInstanceReportsRunningStoppedAndStaleLock(t *testing.T) {
+	dirs := testDirs(t)
+
+	// 1. Stopped when neither lock nor socket exists.
+	st, err := CheckInstance(dirs)
+	if err != nil || st.Running || st.LockHeld || st.Detail != "stopped" {
+		t.Fatalf("stopped CheckInstance = %+v, %v", st, err)
+	}
+
+	// 2. Running when daemon holds lock and answers ping.
+	stop := start(t, dirs)
+	st, err = CheckInstance(dirs)
+	if err != nil || !st.Running || !st.LockHeld || st.PID != os.Getpid() {
+		stop()
+		t.Fatalf("running CheckInstance = %+v, %v (want pid %d)", st, err, os.Getpid())
+	}
+	stop()
+
+	// 3. Stale/unresponsive lock holder fails loudly with lock path and PID.
+	if err := os.MkdirAll(dirs.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	childPID, stopChild := lockChild(t, filepath.Join(dirs.StateDir, "daemon.lock"))
+	defer stopChild()
+	st, err = CheckInstance(dirs)
+	if err == nil || st.Running || !st.LockHeld || st.PID != childPID {
+		t.Fatalf("locked CheckInstance = %+v, %v (want child pid %d)", st, err, childPID)
+	}
+	if !strings.Contains(err.Error(), "daemon.lock") || !strings.Contains(err.Error(), strconv.Itoa(childPID)) {
+		t.Fatalf("locked error = %v, want lock path and pid %d", err, childPID)
+	}
+}
+
 // lockChild holds an exclusive flock on path until the returned stop
 // runs. The child prints "locked" once it has the lock and has written
 // its pid into the file.

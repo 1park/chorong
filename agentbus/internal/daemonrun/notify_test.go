@@ -1,4 +1,4 @@
-package main
+package daemonrun
 
 import (
 	"bytes"
@@ -141,7 +141,7 @@ func TestBuildDaemonNotifierUnconfiguredFallback(t *testing.T) {
 		t.Fatalf("got %T, want notify.Nop", n)
 	}
 	var stderr bytes.Buffer
-	cb := notifyCallback(n, &stderr)
+	cb := notifyCallback("agentbusd", n, &stderr)
 	cb(lease.PausedNote("local:/repo"))
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q", stderr.String())
@@ -164,7 +164,7 @@ func TestBuildDaemonNotifierUnconfiguredFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildDaemonNotifier(nil) with decide error = %v", err)
 	}
-	cb = notifyCallback(n, &stderr)
+	cb = notifyCallback("agentbusd", n, &stderr)
 	cb(lease.NeedsAdoptNote(lease.Takeover{
 		From:      "a",
 		BackupRef: "refs/lease-backup/x",
@@ -233,7 +233,7 @@ argv = ["my-hook", "--notify"]
 	if err != nil {
 		t.Fatalf("buildDaemonNotifier(cfg.Notify) error = %v", err)
 	}
-	cb := notifyCallback(n, &stderr)
+	cb := notifyCallback("agentbusd", n, &stderr)
 
 	paused := lease.PausedNote("local:/repo")
 	adopt := lease.NeedsAdoptNote(lease.Takeover{

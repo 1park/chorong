@@ -1,4 +1,4 @@
-package main
+package daemonrun
 
 import (
 	"context"
@@ -42,12 +42,12 @@ func jobsConfig(env []string) (jobs.Config, error) {
 // or jobs-policy.json beside it. A missing, refused, or unreadable file
 // asks for every kind. It says which on stderr; a refused or unreadable
 // file also goes to the user through notify, when there is one.
-func jobsPolicy(env []string, cfg config.Config, stderr io.Writer, notify func(string)) jobs.Policy {
+func jobsPolicy(prefix string, env []string, cfg config.Config, stderr io.Writer, notify func(string)) jobs.Policy {
 	path := cfg.JobsPolicy
 	if path == "" {
 		cfgPath, err := config.Path(env)
 		if err != nil {
-			fmt.Fprintf(stderr, "agentbusd: WARNING: locate the jobs policy: %s; every job kind asks in decide first\n", err)
+			fmt.Fprintf(stderr, "%s: WARNING: locate the jobs policy: %s; every job kind asks in decide first\n", prefix, err)
 			return jobs.Policy{}
 		}
 		path = filepath.Join(filepath.Dir(cfgPath), "jobs-policy.json")
@@ -55,15 +55,15 @@ func jobsPolicy(env []string, cfg config.Config, stderr io.Writer, notify func(s
 	p, err := jobs.LoadPolicy(path)
 	switch {
 	case errors.Is(err, jobs.ErrNoPolicy):
-		fmt.Fprintf(stderr, "agentbusd: jobs policy %s is missing; every job kind asks in decide first\n", path)
+		fmt.Fprintf(stderr, "%s: jobs policy %s is missing; every job kind asks in decide first\n", prefix, path)
 	case err != nil:
 		msg := fmt.Sprintf("agentbusd jobs policy refused: %s. Every job kind asks in decide first until it is fixed and agentbusd restarts.", err)
-		fmt.Fprintf(stderr, "agentbusd: WARNING: %s\n", msg)
+		fmt.Fprintf(stderr, "%s: WARNING: %s\n", prefix, msg)
 		if notify != nil {
 			notify(msg)
 		}
 	default:
-		fmt.Fprintf(stderr, "agentbusd: jobs policy %s\n", path)
+		fmt.Fprintf(stderr, "%s: jobs policy %s\n", prefix, path)
 	}
 	return p
 }

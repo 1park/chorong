@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -25,7 +26,31 @@ func TestMain(m *testing.M) {
 	if os.Getenv("AGENTBUS_TEST_SERVE") == "1" {
 		os.Exit(serveForTest())
 	}
+	if os.Getenv("AGENTBUS_TEST_LOCK") == "1" {
+		os.Exit(holdLockForTest())
+	}
 	os.Exit(m.Run())
+}
+
+func holdLockForTest() int {
+	f, err := os.OpenFile(os.Getenv("AGENTBUS_TEST_LOCK_PATH"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil { //nolint:gosec // G115: a file descriptor fits in int
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if _, err := f.WriteString(strconv.Itoa(os.Getpid()) + "\n"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println("locked")
+	_ = os.Stdout.Sync()
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 func serveForTest() int {
@@ -304,5 +329,51 @@ func TestEnsureRefusesInHubMode(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "hub mode: not starting a local agentbusd; the hub is me@hub") {
 			t.Fatalf("Ensure = %v, want hub mode refusal", err)
 		}
+	}
+}
+
+func TestEnsureRefusesToSpawnWhenLockHeldWithoutAnsweringSocket(t *testing.T) {
+	origSup, origSpawn := supervisorRun, spawnDetached
+	supervisorRun = func(context.Context, []string) error {
+		t.Fatal("supervisorRun called while daemon.lock is held")
+		return nil
+	}
+	spawnDetached = func(string, []string) error {
+		t.Fatal("spawnDetached called while daemon.lock is held")
+		return nil
+	}
+	t.Cleanup(func() { supervisorRun, spawnDetached = origSup, origSpawn })
+
+	runtimeDir := shortDir(t)
+	stateDir := t.TempDir()
+	dirs := paths.Dirs{
+		SocketPath: filepath.Join(runtimeDir, "daemon.sock"),
+		StateDir:   stateDir,
+	}
+	lockPath := filepath.Join(stateDir, "daemon.lock")
+	cmd := exec.Command(os.Args[0], "-test.run=^$") //nolint:gosec // G204: fixed test binary, no shell
+	cmd.Env = append(os.Environ(), "AGENTBUS_TEST_LOCK=1", "AGENTBUS_TEST_LOCK_PATH="+lockPath)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	buf := make([]byte, 16)
+	if _, err := out.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = Ensure(ctx, dirs, os.Args[0], []string{"XDG_RUNTIME_DIR=" + runtimeDir, "XDG_STATE_HOME=" + stateDir})
+	if err == nil || !strings.Contains(err.Error(), "daemon.lock") || !strings.Contains(err.Error(), strconv.Itoa(cmd.Process.Pid)) {
+		t.Fatalf("Ensure = %v, want lock-held error naming daemon.lock and pid %d", err, cmd.Process.Pid)
 	}
 }

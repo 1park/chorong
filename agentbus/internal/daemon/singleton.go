@@ -102,7 +102,79 @@ func lockHeld(dirs paths.Dirs) error {
 	if daemonAnswers(dirs.SocketPath) {
 		return fmt.Errorf("%w", ErrAlreadyRunning)
 	}
+	if pid := readPIDFile(path); pid > 0 {
+		return fmt.Errorf("daemon lock %s is held (pid %d), but no daemon answers on %s", path, pid, dirs.SocketPath)
+	}
 	return fmt.Errorf("daemon lock %s is held, but no daemon answers on %s", path, dirs.SocketPath)
+}
+
+// InstanceStatus describes the current local daemon lock and socket state.
+type InstanceStatus struct {
+	Running  bool   `json:"running"`
+	LockHeld bool   `json:"lock_held"`
+	PID      int    `json:"pid,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// CheckInstance inspects daemon.lock and dirs.SocketPath without modifying
+// either. It must not be called from a process that already holds daemon.lock.
+func CheckInstance(dirs paths.Dirs) (InstanceStatus, error) {
+	pid, held, lockErr := LockHolder(dirs.StateDir)
+	if lockErr != nil {
+		return InstanceStatus{}, lockErr
+	}
+	live, isDaemon, rev := probeStatus(dirs.SocketPath)
+	if isDaemon {
+		if pid == 0 {
+			pid = readPIDFile(filepath.Join(dirs.StateDir, "daemon.pid"))
+		}
+		return InstanceStatus{
+			Running:  true,
+			LockHeld: held,
+			PID:      pid,
+			Revision: rev,
+			Detail:   "running",
+		}, nil
+	}
+	if held {
+		path := filepath.Join(dirs.StateDir, "daemon.lock")
+		msg := fmt.Sprintf("daemon lock %s is held, but no daemon answers on %s", path, dirs.SocketPath)
+		if pid > 0 {
+			msg = fmt.Sprintf("daemon lock %s is held (pid %d), but no daemon answers on %s", path, pid, dirs.SocketPath)
+		}
+		return InstanceStatus{
+			Running:  false,
+			LockHeld: true,
+			PID:      pid,
+			Detail:   msg,
+		}, errors.New(msg)
+	}
+	if live {
+		msg := fmt.Sprintf("socket %s is in use", dirs.SocketPath)
+		return InstanceStatus{
+			Running:  false,
+			LockHeld: false,
+			Detail:   msg,
+		}, errors.New(msg)
+	}
+	return InstanceStatus{
+		Running:  false,
+		LockHeld: false,
+		Detail:   "stopped",
+	}, nil
+}
+
+func readPIDFile(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
 }
 
 // tryLock takes an exclusive flock on f without blocking. The kernel
@@ -230,20 +302,25 @@ func refuseLive(path string) error {
 // probe dials path. live means a listener accepted. daemon means that
 // listener answered a ping.
 func probe(path string) (live, daemon bool) {
+	live, daemon, _ = probeStatus(path)
+	return live, daemon
+}
+
+func probeStatus(path string) (live, daemon bool, revision string) {
 	conn, err := net.DialTimeout("unix", path, 200*time.Millisecond)
 	if err != nil {
-		return false, false
+		return false, false, ""
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(200 * time.Millisecond))
 	if err := json.NewEncoder(conn).Encode(Request{Op: "ping"}); err != nil {
-		return true, false
+		return true, false, ""
 	}
 	var resp Response
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil || !resp.OK {
-		return true, false
+		return true, false, ""
 	}
-	return true, true
+	return true, true, resp.Revision
 }
 
 func daemonAnswers(path string) bool {

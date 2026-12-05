@@ -1,4 +1,4 @@
-package main
+package daemonrun
 
 import (
 	"bytes"
@@ -125,13 +125,13 @@ func buildDaemonNotifier(cfgs []notify.SinkConfig, opts notify.BuildOptions) (no
 	return &agentbusDecideNotifier{bin: decide, runner: runner}, nil
 }
 
-func notifyCallback(n notify.Notifier, stderr io.Writer) func(string) {
+func notifyCallback(prefix string, n notify.Notifier, stderr io.Writer) func(string) {
 	if n == nil {
 		return nil
 	}
 	return func(text string) {
 		if err := n.Notify(context.Background(), eventForNote(text)); err != nil {
-			fmt.Fprintf(stderr, "agentbusd: notify: %s\n", err)
+			fmt.Fprintf(stderr, "%s: notify: %s\n", prefix, err)
 		}
 	}
 }

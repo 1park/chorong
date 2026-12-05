@@ -62,8 +62,15 @@ exit 0
 // since the test binary's own directory is read-only under Bazel.
 var executable = os.Executable
 
+type installFlags struct {
+	backend    string
+	dryRun     bool
+	noLoad     bool
+	jobsRunner bool
+}
+
 func cmdInstall(ctx context.Context, args, env []string, stdout, stderr io.Writer) int {
-	flagBackend, code := parseInstallFlags(args, stderr)
+	flags, code := parseInstallFlags("install", args, false, stderr)
 	if code != 0 {
 		return code
 	}
@@ -76,45 +83,56 @@ func cmdInstall(ctx context.Context, args, env []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "agentbus install: %s\n", config.RefuseHubDaemon(cfg.Hub))
 		return 1
 	}
+	return installLocalDaemon(ctx, "agentbus install", cfg, flags, env, stdout, stderr)
+}
+
+func installLocalDaemon(ctx context.Context, prefix string, cfg config.Config, flags installFlags, env []string, stdout, stderr io.Writer) int {
 	if _, err := paths.FromEnv(env); err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
 	if _, err := homeFrom(env); err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
-	exe, err := executable()
+	exe, err := serviceExecutableFn(ctx)()
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: cannot find this executable: %s\n", err)
+		fmt.Fprintf(stderr, "%s: cannot find this executable: %s\n", prefix, err)
 		return 1
 	}
 	bin, err := client.DaemonBinBeside(exe)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
-	if _, err := lookPathIn(env, "herdr"); err != nil {
-		fmt.Fprintf(stderr, "agentbus install: herdr not found on PATH; not setting AGENTBUS_HERDR\n")
+	if _, err := serviceLookPathFn(ctx)(env, "herdr"); err != nil {
+		fmt.Fprintf(stderr, "%s: herdr not found on PATH; not setting AGENTBUS_HERDR\n", prefix)
 	}
-	noLoad := envFlag(env, "AGENTBUS_INSTALL_NO_LOAD")
-	backendName := selectedBackend(flagBackend, cfg)
-	backend, err := resolveServiceBackend(ctx, runtime.GOOS, backendName, noLoad, env)
+	noLoad := flags.noLoad || envFlag(env, "AGENTBUS_INSTALL_NO_LOAD")
+	backendName := selectedBackend(flags.backend, cfg)
+	backend, err := resolveServiceBackend(ctx, runtime.GOOS, backendName, noLoad || flags.dryRun, env)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
 	after := ""
 	if backend.Name() == pkgservice.BackendSystemd {
 		after = herdrUnit("linux", "", env)
 	}
-	spec := daemonSpec(backend.Name(), bin, herdrSupervisorEnv(env), after)
+	spec := daemonSpec(backend.Name(), bin, herdrSupervisorEnvCtx(ctx, env), after)
+	if flags.dryRun {
+		if err := renderAndPrintSpecs(backend, []pkgservice.Spec{spec}, stdout); err != nil {
+			fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
+			return 1
+		}
+		return 0
+	}
 	res, wrotePath, err := installSpec(ctx, backend, spec, noLoad)
 	if err != nil {
 		if wrotePath != "" {
-			fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", wrotePath, err)
+			fmt.Fprintf(stderr, "%s: wrote %s\n%s\n", prefix, wrotePath, err)
 		} else {
-			fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+			fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		}
 		return 1
 	}
@@ -122,16 +140,22 @@ func cmdInstall(ctx context.Context, args, env []string, stdout, stderr io.Write
 	return 0
 }
 
-func parseInstallFlags(args []string, stderr io.Writer) (string, int) {
-	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+func parseInstallFlags(cmdName string, args []string, allowJobsRunner bool, stderr io.Writer) (installFlags, int) {
+	fs := flag.NewFlagSet(cmdName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	backend := fs.String("backend", "", "service backend: auto, launchd, or systemd")
+	dryRun := fs.Bool("dry-run", false, "print rendered service artifacts without writing files or loading")
+	noLoad := fs.Bool("no-load", false, "write service unit files without loading or starting")
+	var jobsRunner *bool
+	if allowJobsRunner {
+		jobsRunner = fs.Bool("jobs-runner", false, "manage the agentbus jobs runner unit")
+	}
 	if err := fs.Parse(args); err != nil {
-		return "", 2
+		return installFlags{}, 2
 	}
 	if len(fs.Args()) != 0 {
-		fmt.Fprintf(stderr, "agentbus install: unexpected arguments\n")
-		return "", 2
+		fmt.Fprintf(stderr, "agentbus %s: unexpected arguments\n", cmdName)
+		return installFlags{}, 2
 	}
 	set := false
 	fs.Visit(func(f *flag.Flag) {
@@ -142,15 +166,23 @@ func parseInstallFlags(args []string, stderr io.Writer) (string, int) {
 	val := strings.ToLower(strings.TrimSpace(*backend))
 	if set {
 		if val == "" {
-			fmt.Fprintf(stderr, "agentbus install: --backend must not be empty (want auto, launchd, or systemd)\n")
-			return "", 2
+			fmt.Fprintf(stderr, "agentbus %s: --backend must not be empty (want auto, launchd, or systemd)\n", cmdName)
+			return installFlags{}, 2
 		}
 		if err := config.ValidateServiceBackend(val); err != nil {
-			fmt.Fprintf(stderr, "agentbus install: %s\n", err)
-			return "", 2
+			fmt.Fprintf(stderr, "agentbus %s: %s\n", cmdName, err)
+			return installFlags{}, 2
 		}
 	}
-	return val, 0
+	out := installFlags{
+		backend: val,
+		dryRun:  *dryRun,
+		noLoad:  *noLoad,
+	}
+	if jobsRunner != nil {
+		out.jobsRunner = *jobsRunner
+	}
+	return out, 0
 }
 
 func selectedBackend(flagBackend string, cfg config.Config) string {
@@ -228,8 +260,9 @@ func serviceSystem(goos string, env []string) *pkgservice.System {
 }
 
 func resolveServiceBackend(ctx context.Context, goos, backend string, noLoad bool, env []string) (pkgservice.Backend, error) {
+	sys := hooksFrom(ctx).serviceSystem
 	selected := strings.ToLower(strings.TrimSpace(backend))
-	if (selected == "" || selected == pkgservice.BackendAuto) && noLoad {
+	if sys == nil && (selected == "" || selected == pkgservice.BackendAuto) && noLoad {
 		switch goos {
 		case "darwin":
 			selected = pkgservice.BackendLaunchd
@@ -237,10 +270,13 @@ func resolveServiceBackend(ctx context.Context, goos, backend string, noLoad boo
 			selected = pkgservice.BackendSystemd
 		}
 	}
+	if sys == nil {
+		sys = serviceSystem(goos, env)
+	}
 	b, err := pkgservice.Resolve(ctx, pkgservice.ResolveOptions{
 		Backend: selected,
 		Mode:    pkgservice.ModeDaemon,
-		System:  serviceSystem(goos, env),
+		System:  sys,
 	})
 	if err != nil {
 		return nil, err //nolint:wrapcheck // pkg/service error already carries context
@@ -252,7 +288,7 @@ func installSpec(ctx context.Context, backend pkgservice.Backend, spec pkgservic
 	artifacts, renderErr := backend.Render(spec)
 	res, err := backend.Install(ctx, spec, pkgservice.InstallOptions{NoLoad: noLoad})
 	if err != nil {
-		if !noLoad && renderErr == nil && len(artifacts) > 0 {
+		if !noLoad && hooksFrom(ctx).serviceSystem == nil && renderErr == nil && len(artifacts) > 0 {
 			if _, statErr := os.Stat(artifacts[0].Path); statErr == nil {
 				return pkgservice.InstallResult{}, artifacts[0].Path, err //nolint:wrapcheck // pkg/service error already carries context
 			}
@@ -289,8 +325,12 @@ func serviceUnitPath(goos, home string, env []string, spec pkgservice.Spec) (str
 // herdrSupervisorEnv is the daemon environment, plus AGENTBUS_HERDR and
 // a PATH that starts with herdr's directory when herdr is on PATH.
 func herdrSupervisorEnv(env []string) [][2]string {
+	return herdrSupervisorEnvCtx(context.Background(), env)
+}
+
+func herdrSupervisorEnvCtx(ctx context.Context, env []string) [][2]string {
 	vars := supervisorEnv(env)
-	bin, err := lookPathIn(env, "herdr")
+	bin, err := serviceLookPathFn(ctx)(env, "herdr")
 	if err != nil {
 		return vars
 	}

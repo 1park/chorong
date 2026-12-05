@@ -56,6 +56,12 @@ func Ensure(ctx context.Context, dirs paths.Dirs, daemonBin string, env []string
 	if err := ping(ctx, dirs.SocketPath); err == nil {
 		return nil
 	}
+	if err := waitHeldLock(ctx, dirs); err != nil {
+		return err
+	}
+	if err := ping(ctx, dirs.SocketPath); err == nil {
+		return nil
+	}
 	if daemonBin == "" {
 		return errors.New("agentbusd is not running and no daemon binary was given to start it")
 	}
@@ -98,6 +104,43 @@ func ping(ctx context.Context, socketPath string) error {
 		return fmt.Errorf("ping rejected: %s", resp.Error)
 	}
 	return nil
+}
+
+// waitHeldLock checks if daemon.lock is already held before starting another
+// daemon. If a holder is starting up, it waits briefly for ping to succeed; if
+// the lock stays held with no socket answer, it fails without spawning.
+func waitHeldLock(ctx context.Context, dirs paths.Dirs) error {
+	_, held, err := daemon.LockHolder(dirs.StateDir)
+	if err != nil || !held {
+		return nil
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		if ping(ctx, dirs.SocketPath) == nil {
+			return nil
+		}
+		pid, held, err := daemon.LockHolder(dirs.StateDir)
+		if err != nil || !held {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("daemon lock is held while waiting for agentbusd: %w", ctx.Err())
+		}
+		if time.Now().After(deadline) {
+			lockPath := filepath.Join(dirs.StateDir, "daemon.lock")
+			if pid > 0 {
+				return fmt.Errorf("daemon lock %s is held (pid %d), but no daemon answers on %s", lockPath, pid, dirs.SocketPath)
+			}
+			return fmt.Errorf("daemon lock %s is held, but no daemon answers on %s", lockPath, dirs.SocketPath)
+		}
+		timer := time.NewTimer(20 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("daemon lock is held while waiting for agentbusd: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 // Call sends one request to a daemon that is already listening.

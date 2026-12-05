@@ -66,56 +66,80 @@ func (s tunnelSpec) sshArgs() []string {
 // carries hub-mode commands to the hub daemon. The daemon itself runs
 // on the hub.
 func cmdInstallTunnel(ctx context.Context, cfg config.Config, args, env []string, stdout, stderr io.Writer) int {
-	flagBackend, code := parseInstallFlags(args, stderr)
+	flags, code := parseInstallFlags("install", args, false, stderr)
 	if code != 0 {
 		return code
 	}
-	cfg, err := applyStableAgent(cfg, env, stderr)
+	return installTunnelSpecs(ctx, "agentbus install", cfg, flags, env, stdout, stderr)
+}
+
+func installTunnelSpecs(ctx context.Context, prefix string, cfg config.Config, flags installFlags, env []string, stdout, stderr io.Writer) int {
+	var err error
+	if flags.dryRun {
+		cfg, err = applyStableAgentMode(prefix, cfg, env, true, stderr)
+	} else {
+		cfg, err = applyStableAgentMode(prefix, cfg, env, false, stderr)
+	}
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
 	if cfg.HubSocket == "" {
-		socket, err := discoverHubSocket(ctx, cfg, env, stdout)
+		var socket string
+		if flags.dryRun {
+			socket, err = queryHubSocket(ctx, cfg, env)
+			if err != nil {
+				err = hubSocketMissing(cfg, env)
+			}
+		} else {
+			socket, err = discoverHubSocket(ctx, cfg, env, stdout)
+		}
 		if err != nil {
-			fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+			fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 			return 1
 		}
 		cfg.HubSocket = socket
 	}
-	noLoad := envFlag(env, "AGENTBUS_INSTALL_NO_LOAD")
-	backend, err := resolveServiceBackend(ctx, runtime.GOOS, selectedBackend(flagBackend, cfg), noLoad, env)
+	noLoad := flags.noLoad || envFlag(env, "AGENTBUS_INSTALL_NO_LOAD")
+	backend, err := resolveServiceBackend(ctx, runtime.GOOS, selectedBackend(flags.backend, cfg), noLoad || flags.dryRun, env)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
-	tSpec, err := buildTunnelSpec(cfg, env)
+	tSpec, err := buildTunnelSpec(ctx, cfg, env, flags.dryRun)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
-	oSpec, err := buildOutboxSpec(env)
+	oSpec, err := buildOutboxSpec(ctx, env)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
 	specs := []pkgservice.Spec{tSpec, oSpec}
 	if cfg.Policy().Mode != hibernate.PolicyOff {
-		pSpec, err := buildPolicySpec(backend.Name(), env)
+		pSpec, err := buildPolicySpec(ctx, backend.Name(), env, flags.dryRun)
 		if err != nil {
-			fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+			fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 			return 1
 		}
 		specs = append(specs, pSpec)
+	}
+	if flags.dryRun {
+		if err := renderAndPrintSpecs(backend, specs, stdout); err != nil {
+			fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
+			return 1
+		}
+		return 0
 	}
 	var results []pkgservice.InstallResult
 	for _, spec := range specs {
 		res, wrotePath, err := installSpec(ctx, backend, spec, noLoad)
 		if err != nil {
 			if wrotePath != "" {
-				fmt.Fprintf(stderr, "agentbus install: wrote %s\n%s\n", wrotePath, err)
+				fmt.Fprintf(stderr, "%s: wrote %s\n%s\n", prefix, wrotePath, err)
 			} else {
-				fmt.Fprintf(stderr, "agentbus install: %s\n", err)
+				fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 			}
 			return 1
 		}
@@ -135,11 +159,11 @@ const (
 	policyLogName = "hibernate-policy.log"
 )
 
-func buildPolicySpec(backendName string, env []string) (pkgservice.Spec, error) {
+func buildPolicySpec(ctx context.Context, backendName string, env []string, dryRun bool) (pkgservice.Spec, error) {
 	if _, err := homeFrom(env); err != nil {
 		return pkgservice.Spec{}, err
 	}
-	exe, err := executable()
+	exe, err := serviceExecutableFn(ctx)()
 	if err != nil {
 		return pkgservice.Spec{}, fmt.Errorf("cannot find this executable: %w", err)
 	}
@@ -147,8 +171,10 @@ func buildPolicySpec(backendName string, env []string) (pkgservice.Spec, error) 
 	if err != nil {
 		return pkgservice.Spec{}, fmt.Errorf("locate the policy log: %w", err)
 	}
-	if err := os.MkdirAll(state, 0o700); err != nil {
-		return pkgservice.Spec{}, fmt.Errorf("create the state dir: %w", err)
+	if !dryRun {
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			return pkgservice.Spec{}, fmt.Errorf("create the state dir: %w", err)
+		}
 	}
 	vars := supervisorEnv(env)
 	if p := envGet(env, "PATH"); p != "" {
@@ -307,7 +333,7 @@ func hubSocketMissing(cfg config.Config, env []string) error {
 	return fmt.Errorf("the daemon runs on the hub %s; to forward to it, set hub_socket = \"<path>\" in %s to the hub's $XDG_RUNTIME_DIR/agentbus/hub.sock\nOn the hub, run `agentbus paths --json`, or `echo $XDG_RUNTIME_DIR/agentbus/hub.sock`", cfg.Hub, cfgPath)
 }
 
-func buildTunnelSpec(cfg config.Config, env []string) (pkgservice.Spec, error) {
+func buildTunnelSpec(ctx context.Context, cfg config.Config, env []string, dryRun bool) (pkgservice.Spec, error) {
 	if cfg.HubSocket == "" {
 		return pkgservice.Spec{}, hubSocketMissing(cfg, env)
 	}
@@ -321,7 +347,12 @@ func buildTunnelSpec(cfg config.Config, env []string) (pkgservice.Spec, error) {
 	if _, err := homeFrom(env); err != nil {
 		return pkgservice.Spec{}, err
 	}
-	ssh, err := exec.LookPath("ssh")
+	var ssh string
+	if fn := hooksFrom(ctx).serviceLookPath; fn != nil {
+		ssh, err = fn(env, "ssh")
+	} else {
+		ssh, err = exec.LookPath("ssh")
+	}
 	if err != nil {
 		return pkgservice.Spec{}, fmt.Errorf("find ssh: %w", err)
 	}
@@ -337,8 +368,10 @@ func buildTunnelSpec(cfg config.Config, env []string) (pkgservice.Spec, error) {
 		vars = append(vars, [2]string{"SSH_AUTH_SOCK", spec.identityAgent})
 	}
 	// ssh -L does not create the socket's directory.
-	if err := os.MkdirAll(filepath.Dir(spec.local), 0o700); err != nil {
-		return pkgservice.Spec{}, fmt.Errorf("create tunnel socket dir: %w", err)
+	if !dryRun {
+		if err := os.MkdirAll(filepath.Dir(spec.local), 0o700); err != nil {
+			return pkgservice.Spec{}, fmt.Errorf("create tunnel socket dir: %w", err)
+		}
 	}
 	return tunnelUnitSpec(spec, vars), nil
 }
@@ -356,7 +389,7 @@ func outboxPath(goos, home string, env []string) (string, error) {
 // applyStableAgent points a hub client with no ssh_identity_agent at
 // ~/.ssh/agent.sock when that path is a socket or a symlink. Otherwise
 // it prints one hint and leaves the config alone.
-func applyStableAgent(cfg config.Config, env []string, stderr io.Writer) (config.Config, error) {
+func applyStableAgentMode(prefix string, cfg config.Config, env []string, dryRun bool, stderr io.Writer) (config.Config, error) {
 	if cfg.Hub == "" || cfg.SSHIdentityAgent != "" {
 		return cfg, nil
 	}
@@ -366,11 +399,13 @@ func applyStableAgent(cfg config.Config, env []string, stderr io.Writer) (config
 	}
 	sock := filepath.Join(home, ".ssh", "agent.sock")
 	if !agentPathUsable(sock) {
-		fmt.Fprintf(stderr, "agentbus install: no ssh agent socket at %s; run setup-hub-client, or ln -sf \"$SSH_AUTH_SOCK\" ~/.ssh/agent.sock and set ssh_identity_agent = \"~/.ssh/agent.sock\"\n", sock)
+		fmt.Fprintf(stderr, "%s: no ssh agent socket at %s; run setup-hub-client, or ln -sf \"$SSH_AUTH_SOCK\" ~/.ssh/agent.sock and set ssh_identity_agent = \"~/.ssh/agent.sock\"\n", prefix, sock)
 		return cfg, nil
 	}
-	if err := writeIdentityAgent(env); err != nil {
-		return cfg, err
+	if !dryRun {
+		if err := writeIdentityAgent(env); err != nil {
+			return cfg, err
+		}
 	}
 	cfg.SSHIdentityAgent = sock
 	return cfg, nil
@@ -414,11 +449,11 @@ func writeIdentityAgent(env []string) error {
 	return nil
 }
 
-func buildOutboxSpec(env []string) (pkgservice.Spec, error) {
+func buildOutboxSpec(ctx context.Context, env []string) (pkgservice.Spec, error) {
 	if _, err := homeFrom(env); err != nil {
 		return pkgservice.Spec{}, err
 	}
-	exe, err := executable()
+	exe, err := serviceExecutableFn(ctx)()
 	if err != nil {
 		return pkgservice.Spec{}, fmt.Errorf("cannot find this executable: %w", err)
 	}

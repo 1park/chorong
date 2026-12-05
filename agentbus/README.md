@@ -44,11 +44,15 @@ From a checkout of this repo, install `./devtools/agentbus/cmd/agentbus`
 and `./devtools/agentbus/cmd/agentbusd`. ~bazel build
 //devtools/agentbus/...~ builds both.
 
-`agentbus install` writes the supervisor and loads it. On macOS that is
+`agentbus service install` (or `agentbus install`) writes the supervisor
+and loads it. On macOS that is
 `~$HOME/Library/LaunchAgents/com.agentbus.agentbusd.plist`. On Linux it
 is the systemd user unit `agentbus.service` under
 `~$XDG_CONFIG_HOME/systemd/user/`, or under
-`~$HOME/.config/systemd/user/` when `XDG_CONFIG_HOME` is unset.
+`~$HOME/.config/systemd/user/` when `XDG_CONFIG_HOME` is unset. Manage
+its lifecycle with `agentbus service <install|uninstall|start|stop|restart|status>`,
+or run and inspect the local daemon directly with
+`agentbus daemon [run|status|stop]`.
 
 In two herdr panes:
 
@@ -263,7 +267,9 @@ handle: herdr:local/default/w1:p1
 | `forget <name or handle>`         | Drop a dead hibernation record by hand. Refuses a live holder. The name stays registered; `release` it. |
 | `release-held <name>`             | Clear a login-expired hold on a recipient and flush held messages.                             |
 | `replay [flags]`                  | Resend `delivered-unprocessed` messages in order (`--to`, `--since`, `--reason`, `--dry-run`, `--force`). |
-| `install`                         | Install the supervisor and load it. In hub mode, install the tunnel.                           |
+| `install`                         | Install the supervisor and load it (alias for `service install`). In hub mode, install the tunnel. |
+| `daemon [run\|status\|stop]`       | Run the local daemon with single-instance locking, inspect its lock/socket status, or stop it. |
+| `service <install\|uninstall\|start\|stop\|restart\|status>` | Manage `launchd` or `systemd` user services (`--backend`, `--dry-run`, `--no-load`, `--jobs-runner`, `status --json`). |
 | `paths --json`                    | Print `socket`, `hub_socket`, `tunnel_socket`, and `state_dir`.                                |
 | `doctor [--sandbox]`              | Other `agentbusd` processes; in hub mode, the tunnel, ssh, and outbox.                         |
 | `health [--json]`                 | Whether the bus can deliver now. Exit 0 ok, 1 daemon unreachable, 4 a transport down.          |

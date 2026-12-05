@@ -2,14 +2,15 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,17 +18,42 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"golang.org/x/sys/unix"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv("AGENTBUS_TEST_HOOK") == "1" {
-		os.Exit(run(context.Background(), os.Args[1:], os.Environ(), os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(runProcess())
+	}
+	if os.Getenv("AGENTBUS_TEST_LOCK") == "1" {
+		os.Exit(holdDaemonLockForTest())
 	}
 	code := m.Run()
 	if leaseTmpl.dir != "" {
 		_ = os.RemoveAll(leaseTmpl.dir)
 	}
 	os.Exit(code)
+}
+
+func holdDaemonLockForTest() int {
+	f, err := os.OpenFile(os.Getenv("AGENTBUS_TEST_LOCK_PATH"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil { //nolint:gosec // G115: a file descriptor fits in int
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if _, err := f.WriteString(strconv.Itoa(os.Getpid()) + "\n"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println("locked")
+	_ = os.Stdout.Sync()
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 func TestInstallHooksLeavesProjectSettings(t *testing.T) {

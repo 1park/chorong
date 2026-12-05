@@ -22,6 +22,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 	"github.com/chorong-sh/chorong/pkg/remotecall"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"golang.org/x/sys/unix"
 )
 
@@ -48,27 +49,30 @@ type hooksKey struct{}
 // cmdHooks carries per-call test overrides on context.Context so tests can
 // inject fakes without mutating package globals and run concurrently.
 type cmdHooks struct {
-	dialDaemon       func(context.Context, string, daemon.Request) (daemon.Response, error)
-	ensureDaemon     func([]string, io.Writer) int
-	ensureDaemonUp   func(context.Context, paths.Dirs, []string) error
-	mintClientID     func(string) (string, error)
-	outboxNow        func() time.Time
-	listProcs        func() ([]checkout.Proc, error)
-	memProcs         func() procinfo.Table
-	memMemory        func() procinfo.Memory
-	hibernateProcs   func(context.Context) ([]procinfo.Process, error)
-	hibernateCwd     procinfo.CwdFunc
-	hibernateClock   hibernate.Clock
-	policyMemory     func() procinfo.Memory
-	policyTicks      func(time.Duration) (<-chan time.Time, func())
-	policyTicked     func()
-	leaseHookTimeout time.Duration
-	tunnelExitStatus func(context.Context, []string) (int, bool)
-	doctorProbe      func(string, []string) remotecall.Probe
-	listDoctorProcs  func(context.Context) ([]doctorProc, error)
-	daemonLockHolder func(string) (int, bool, error)
-	daemonShow       func(context.Context) (string, error)
-	wakeExec         func(cwd string, argv, env []string) error
+	dialDaemon        func(context.Context, string, daemon.Request) (daemon.Response, error)
+	ensureDaemon      func([]string, io.Writer) int
+	ensureDaemonUp    func(context.Context, paths.Dirs, []string) error
+	mintClientID      func(string) (string, error)
+	outboxNow         func() time.Time
+	listProcs         func() ([]checkout.Proc, error)
+	memProcs          func() procinfo.Table
+	memMemory         func() procinfo.Memory
+	hibernateProcs    func(context.Context) ([]procinfo.Process, error)
+	hibernateCwd      procinfo.CwdFunc
+	hibernateClock    hibernate.Clock
+	policyMemory      func() procinfo.Memory
+	policyTicks       func(time.Duration) (<-chan time.Time, func())
+	policyTicked      func()
+	leaseHookTimeout  time.Duration
+	tunnelExitStatus  func(context.Context, []string) (int, bool)
+	doctorProbe       func(string, []string) remotecall.Probe
+	listDoctorProcs   func(context.Context) ([]doctorProc, error)
+	daemonLockHolder  func(string) (int, bool, error)
+	daemonShow        func(context.Context) (string, error)
+	wakeExec          func(cwd string, argv, env []string) error
+	serviceSystem     *pkgservice.System
+	serviceExecutable func() (string, error)
+	serviceLookPath   func([]string, string) (string, error)
 }
 
 func hooksFrom(ctx context.Context) cmdHooks {
@@ -144,6 +148,15 @@ func mergeHibAndDoctorHooks(h, cur cmdHooks) cmdHooks {
 	if h.wakeExec == nil {
 		h.wakeExec = cur.wakeExec
 	}
+	if h.serviceSystem == nil {
+		h.serviceSystem = cur.serviceSystem
+	}
+	if h.serviceExecutable == nil {
+		h.serviceExecutable = cur.serviceExecutable
+	}
+	if h.serviceLookPath == nil {
+		h.serviceLookPath = cur.serviceLookPath
+	}
 	return h
 }
 
@@ -208,6 +221,20 @@ func wakeExecFn(ctx context.Context) func(cwd string, argv, env []string) error 
 		return fn
 	}
 	return execInPlace
+}
+
+func serviceExecutableFn(ctx context.Context) func() (string, error) {
+	if fn := hooksFrom(ctx).serviceExecutable; fn != nil {
+		return fn
+	}
+	return executable
+}
+
+func serviceLookPathFn(ctx context.Context) func([]string, string) (string, error) {
+	if fn := hooksFrom(ctx).serviceLookPath; fn != nil {
+		return fn
+	}
+	return lookPathIn
 }
 
 func dialDaemonFn(ctx context.Context) func(context.Context, string, daemon.Request) (daemon.Response, error) {

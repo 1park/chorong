@@ -277,10 +277,33 @@ func commands() []command {
 		{
 			name:    "install",
 			summary: "Install the supervisor and load it; in hub mode, the tunnel to the hub.",
-			usage:   "agentbus install [--backend <auto|launchd|systemd>]",
-			flags:   "--backend <name>  service backend: auto, launchd, or systemd (default: auto, or service_backend in config)",
+			usage:   "agentbus install [--backend <auto|launchd|systemd>] [--dry-run] [--no-load]",
+			flags: "--backend <name>  service backend: auto, launchd, or systemd (default: auto, or service_backend in config)\n" +
+				"--dry-run         print rendered service artifacts without writing files or loading (default: false)\n" +
+				"--no-load         write service unit files without loading or starting them (default: false)",
 			example: "agentbus install",
 			run:     noStdin(cmdInstall),
+		},
+		{
+			name:    "daemon",
+			summary: "Run or inspect the local agentbus daemon with single-instance locking.",
+			usage:   "agentbus daemon [run|status|stop] [flags]",
+			flags: "--ssh-agent-socket <path>  SSH agent socket for remote ssh/herdr calls (run only; default: config/env)\n" +
+				"--json                     print daemon status as JSON (status only; default: false)",
+			example: "agentbus daemon status --json",
+			run:     noStdin(cmdDaemon),
+		},
+		{
+			name:    "service",
+			summary: "Manage the agentbus background service (install, uninstall, start, stop, restart, status).",
+			usage:   "agentbus service <install|uninstall|start|stop|restart|status> [flags]",
+			flags: "--backend <name>  service backend: auto, launchd, or systemd (default: auto, or service_backend in config)\n" +
+				"--dry-run         print rendered service artifacts without writing files or loading (install only; default: false)\n" +
+				"--no-load         write service unit files without loading or starting them (install only; default: false)\n" +
+				"--jobs-runner     manage the agentbus jobs runner unit instead of the daemon/hub units (default: false)\n" +
+				"--json            print service status as JSON (status only; default: false)",
+			example: "agentbus service status --json",
+			run:     noStdin(cmdService),
 		},
 		{
 			name:    "paths",

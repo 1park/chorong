@@ -377,7 +377,9 @@ func TestHubRefusesLocalDaemonStartPaths(t *testing.T) {
 func TestHubLocalCommandsNeverStartLocalDaemon(t *testing.T) {
 	t.Parallel()
 	cases := map[string][]string{
+		"daemon":         {"daemon"},
 		"install-hooks":  {"install-hooks"},
+		"service":        {"service", "status", "--backend", "systemd"},
 		"lease":          {"lease", "status", "--guarded"},
 		"mem":            {"mem"},
 		"hibernate":      {"hibernate", "--help"},
