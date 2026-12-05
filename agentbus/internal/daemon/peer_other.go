@@ -4,6 +4,6 @@ package daemon
 
 import "errors"
 
-func peerPIDFromFD(int) (int, error) {
-	return 0, errors.New("peer pid is not supported")
+func peerCredFromFD(int) (peerCred, error) {
+	return peerCred{}, errors.New("peer cred is not supported")
 }

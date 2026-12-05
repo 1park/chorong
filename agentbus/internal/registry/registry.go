@@ -65,6 +65,10 @@ type Registry struct {
 	// OnHolderChange, when non-nil, is called after a name changes holder
 	// on a replacing claim or release --to. Called without holding r.mu.
 	OnHolderChange func(name, oldHandle, newHandle string) error
+	services       map[string]Service
+	serviceByUnit  map[string]string
+	serviceMachine string
+	probeUnit      func(ctx context.Context, unit string) string
 	mu             sync.Mutex
 }
 
@@ -115,6 +119,10 @@ func (r *Registry) Register(ctx context.Context, env []string, name, when string
 		return "", errors.New("--when is required")
 	}
 	r.mu.Lock()
+	if _, ok := r.services[name]; ok {
+		r.mu.Unlock()
+		return "", fmt.Errorf("%s is a configured service name and cannot be registered", name)
+	}
 	handle, err := r.identify(ctx, env)
 	if err != nil {
 		r.mu.Unlock()
@@ -191,6 +199,9 @@ func (r *Registry) HasName(target string) bool {
 func (r *Registry) Resolve(target string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if svc, ok := r.serviceTargetLocked(target); ok {
+		return "", &SendOnlyError{Name: svc}
+	}
 	handle, err := r.resolveClaimer(target)
 	if err != nil {
 		return "", fmt.Errorf("%s is not registered; try agentbus search", target)
@@ -254,6 +265,10 @@ func (r *Registry) Release(ctx context.Context, env []string, name, to string) (
 		return "", err
 	}
 	r.mu.Lock()
+	if _, ok := r.services[name]; ok {
+		r.mu.Unlock()
+		return "", fmt.Errorf("%s is a configured service name and cannot be released", name)
+	}
 	handle, err := r.identify(ctx, env)
 	if err != nil {
 		r.mu.Unlock()
@@ -290,6 +305,10 @@ func (r *Registry) Release(ctx context.Context, env []string, name, to string) (
 		}
 		r.mu.Unlock()
 		return "", nil
+	}
+	if svc, ok := r.serviceTargetLocked(to); ok {
+		r.mu.Unlock()
+		return "", &SendOnlyError{Name: svc}
 	}
 	claimer, err := r.resolveClaimer(to)
 	if err != nil {

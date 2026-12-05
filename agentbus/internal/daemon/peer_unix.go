@@ -6,10 +6,10 @@ import (
 	"fmt"
 )
 
-func peerPIDFromFD(fd int) (int, error) {
-	pid, err := peerPIDSyscall(fd)
+func peerCredFromFD(fd int) (peerCred, error) {
+	cred, err := peerCredSyscall(fd)
 	if err != nil {
-		return 0, fmt.Errorf("peer pid: %w", err)
+		return peerCred{}, fmt.Errorf("peer cred: %w", err)
 	}
-	return pid, nil
+	return cred, nil
 }

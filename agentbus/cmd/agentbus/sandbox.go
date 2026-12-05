@@ -288,6 +288,9 @@ func agentbusDoctorChecks(env []string) []toolcli.DoctorCheck {
 		func(ctx context.Context, _ bool) toolcli.CheckResult {
 			return checkSSHAgentSocket(ctx, env)
 		},
+		func(_ context.Context, _ bool) toolcli.CheckResult {
+			return checkServiceCallers(env)
+		},
 	}
 }
 
@@ -585,6 +588,31 @@ func checkSSHAgentSocket(ctx context.Context, env []string) toolcli.CheckResult 
 		}
 	}
 	return toolcli.CheckResult{Name: "ssh-agent", Status: toolcli.StatusOK, Detail: "no live socket (no remote machines configured)"}
+}
+
+func checkServiceCallers(env []string) toolcli.CheckResult {
+	return checkServiceCallersForOS(env, runtime.GOOS)
+}
+
+func checkServiceCallersForOS(env []string, goos string) toolcli.CheckResult {
+	cfg, err := hubSettings(env)
+	if err != nil {
+		return toolcli.CheckResult{Name: "service-callers", Status: toolcli.StatusFail, Detail: err.Error()}
+	}
+	if goos != "linux" {
+		status := toolcli.StatusOK
+		if len(cfg.Services) > 0 {
+			status = toolcli.StatusWarn
+		}
+		return toolcli.CheckResult{Name: "service-callers", Status: status, Detail: "service callers: Linux only"}
+	}
+	if cfg.Hub != "" && len(cfg.Services) > 0 {
+		return toolcli.CheckResult{Name: "service-callers", Status: toolcli.StatusWarn, Detail: "service callers: local daemon only (ignored in hub mode)"}
+	}
+	if len(cfg.Services) == 0 {
+		return toolcli.CheckResult{Name: "service-callers", Status: toolcli.StatusOK, Detail: "none configured"}
+	}
+	return toolcli.CheckResult{Name: "service-callers", Status: toolcli.StatusOK, Detail: fmt.Sprintf("%d configured", len(cfg.Services))}
 }
 
 // tunnelExitStatus reports the tunnel unit's last exit code. ok is

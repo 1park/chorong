@@ -863,3 +863,101 @@ bin = "~/bin/decide"
 		}
 	}
 }
+
+func TestParseServices(t *testing.T) {
+	t.Run("inline single unit and multi units", func(t *testing.T) {
+		got, err := Parse(`services = { "ops/bot" = { unit = "bot.service", when = "runs periodic checks" }, "ops/sync" = { units = ["a.service", "b.service"], when = "syncs repos" } }`)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		want := []ServiceConfig{
+			{Name: "ops/bot", Units: []string{"bot.service"}, When: "runs periodic checks"},
+			{Name: "ops/sync", Units: []string{"a.service", "b.service"}, When: "syncs repos"},
+		}
+		if !reflect.DeepEqual(got.Services, want) {
+			t.Fatalf("Services = %#v, want %#v", got.Services, want)
+		}
+	})
+
+	t.Run("table sections", func(t *testing.T) {
+		got, err := Parse(`[services."ops/bot"]
+unit = "bot.service"
+when = "runs bot"
+
+[services."ops/sync"]
+units = ["a.service", "b.service"]
+when = "syncs"
+`)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		want := []ServiceConfig{
+			{Name: "ops/bot", Units: []string{"bot.service"}, When: "runs bot"},
+			{Name: "ops/sync", Units: []string{"a.service", "b.service"}, When: "syncs"},
+		}
+		if !reflect.DeepEqual(got.Services, want) {
+			t.Fatalf("Services = %#v, want %#v", got.Services, want)
+		}
+	})
+
+	t.Run("services table with inline entries", func(t *testing.T) {
+		got, err := Parse(`[services]
+"ops/bot" = { unit = "bot.service", when = "runs bot" }
+`)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		want := []ServiceConfig{
+			{Name: "ops/bot", Units: []string{"bot.service"}, When: "runs bot"},
+		}
+		if !reflect.DeepEqual(got.Services, want) {
+			t.Fatalf("Services = %#v, want %#v", got.Services, want)
+		}
+	})
+
+	t.Run("empty services table", func(t *testing.T) {
+		got, err := Parse(`services = {}`)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		if len(got.Services) != 0 {
+			t.Fatalf("Services = %#v, want empty", got.Services)
+		}
+	})
+
+	t.Run("template unit", func(t *testing.T) {
+		got, err := Parse(`services = { "ops/worker" = { unit = "worker@main.service", when = "worker" } }`)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		if len(got.Services) != 1 || !reflect.DeepEqual(got.Services[0].Units, []string{"worker@main.service"}) {
+			t.Fatalf("Services = %#v", got.Services)
+		}
+	})
+
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{"missing unit and units", `services = { "ops/bot" = { when = "bot" } }`},
+		{"both unit and units", `services = { "ops/bot" = { unit = "a.service", units = ["b.service"], when = "bot" } }`},
+		{"empty units list", `services = { "ops/bot" = { units = [], when = "bot" } }`},
+		{"non-service unit", `services = { "ops/bot" = { unit = "bot.timer", when = "bot" } }`},
+		{"unit with slash", `services = { "ops/bot" = { unit = "app.slice/bot.service", when = "bot" } }`},
+		{"bare .service", `services = { "ops/bot" = { unit = ".service", when = "bot" } }`},
+		{"invalid bus name colon", `services = { "service:local/bot.service" = { unit = "bot.service" } }`},
+		{"reserved human name", `services = { "human/bot" = { unit = "bot.service" } }`},
+		{"leading slash name", `services = { "/bot" = { unit = "bot.service" } }`},
+		{"duplicate unit in entry", `services = { "ops/bot" = { units = ["a.service", "a.service"] } }`},
+		{"duplicate unit across entries", `services = { "ops/a" = { unit = "shared.service" }, "ops/b" = { unit = "shared.service" } }`},
+		{"unknown field", `services = { "ops/bot" = { unit = "bot.service", extra = "x" } }`},
+		{"duplicate services key", "services = { \"ops/a\" = { unit = \"a.service\" } }\nservices = { \"ops/b\" = { unit = \"b.service\" } }\n"},
+		{"inline and section combined", "services = { \"ops/a\" = { unit = \"a.service\" } }\n[services.\"ops/b\"]\nunit = \"b.service\"\n"},
+	} {
+		t.Run("bad/"+bad.name, func(t *testing.T) {
+			if _, err := Parse(bad.raw); err == nil {
+				t.Errorf("Parse(%q) succeeded, want error", bad.raw)
+			}
+		})
+	}
+}

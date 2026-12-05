@@ -157,6 +157,17 @@ type Config struct {
 	// ExpectReplySenders are sender names, handles, or globs whose
 	// delivered messages expect a reply unless already replied to.
 	ExpectReplySenders []string
+	// Services configures send-only systemd user units that may send under a
+	// registered bus name on the daemon's own machine.
+	Services []config.ServiceConfig
+	// Machine is this daemon's machine name for service:<machine>/<unit>
+	// handles. Empty uses "local".
+	Machine string
+	// ServiceCgroup, ServicePeerUID, and ServiceUnitLiveness override
+	// Linux /proc/<pid>/cgroup, SO_PEERCRED UID, and systemctl probing in tests.
+	ServiceCgroup       func(pid int) (string, error)
+	ServicePeerUID      func(pid int) (uid int, ok bool)
+	ServiceUnitLiveness func(ctx context.Context, unit string) string
 	// Revision overrides the VCS revision reported on ping replies.
 	// Empty uses version.ReadInfo().Revision().
 	Revision string
@@ -606,6 +617,7 @@ func openState(dir string, cfg Config, lg *eventlog.Log) (*registry.Registry, *m
 	if cfg.Now != nil {
 		box.SetNow(cfg.Now)
 	}
+	configureServices(reg, box, cfg)
 	return reg, box, nil
 }
 
@@ -675,7 +687,16 @@ func (s *server) handle(conn net.Conn, hub bool) {
 		scoped.streamLog(conn, req, reply)
 		return
 	}
-	resp := scoped.dispatch(req, peerPID(conn))
+	var peer peerCred
+	if !hub {
+		peer = peerCredFromConn(conn)
+		if peer.HasUID || peer.PID > 0 {
+			copySrv := *scoped
+			copySrv.ctx = mailbox.WithPeer(scoped.ctx, mailbox.Peer{PID: peer.PID, UID: peer.UID, HasUID: peer.HasUID})
+			scoped = &copySrv
+		}
+	}
+	resp := scoped.dispatch(req, peer.PID)
 	resp, watched := scoped.finishAccept(req, resp)
 	_ = reply(resp)
 	// The paste follows the bytes, so a slow delivery does not hold the reply.
@@ -1571,9 +1592,13 @@ func (s *server) send(req Request, pid int) Response {
 	return Response{OK: true, Name: result.ID, State: result.State, Duplicate: result.Duplicate, Unreachable: result.Unreachable, AnonHerdr: result.AnonHerdr}
 }
 
-// sendError is a refused send or reply. An unknown target's State is
-// UnknownTarget, so the CLI can exit 2 without matching the text.
+// sendError is a refused send or reply. A send-only service's State is
+// SendOnlyService and an unknown target's State is UnknownTarget, so the CLI
+// can exit 2 without matching the text.
 func sendError(err error) Response {
+	if errors.Is(err, mailbox.ErrSendOnlyService) {
+		return Response{Error: err.Error(), State: SendOnlyService}
+	}
 	if errors.Is(err, mailbox.ErrUnknownTarget) {
 		return Response{Error: err.Error(), State: UnknownTarget}
 	}

@@ -8,10 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func peerPIDSyscall(fd int) (int, error) {
+func peerCredSyscall(fd int) (peerCred, error) {
 	pid, err := unix.GetsockoptInt(fd, unix.SOL_LOCAL, unix.LOCAL_PEERPID)
 	if err != nil {
-		return 0, fmt.Errorf("local peer pid: %w", err)
+		return peerCred{}, fmt.Errorf("local peer pid: %w", err)
 	}
-	return pid, nil
+	return peerCred{PID: pid}, nil
 }

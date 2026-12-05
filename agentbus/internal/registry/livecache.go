@@ -38,6 +38,12 @@ func (r *Registry) ListCached(ctx context.Context) []Row {
 			return obs.word, obs.at
 		}
 		return "unreachable", time.Time{}
+	}, func(svc Service) (string, time.Time) {
+		handle := r.servicePrimaryHandleLocked(svc)
+		if obs, ok := r.live[handle]; ok {
+			return obs.word, obs.at
+		}
+		return "unreachable", time.Time{}
 	})
 }
 
@@ -77,15 +83,19 @@ func (r *Registry) refreshLive(ctx context.Context) {
 		}
 	}
 	snaps := maps.Clone(r.snaps)
+	svcTargets, probeUnit := r.serviceProbeTargetsLocked()
 	r.mu.Unlock()
 
-	got := make(map[string]string, len(handles))
+	got := make(map[string]string, len(handles)+len(svcTargets))
 	for _, handle := range handles {
 		if err != nil {
 			got[handle] = "unreachable"
 			continue
 		}
 		got[handle] = probeLiveness(ctx, ads, handle, snaps)
+	}
+	for _, tgt := range svcTargets {
+		got[tgt.handle] = probeServiceUnits(ctx, probeUnit, tgt.units)
 	}
 
 	r.mu.Lock()

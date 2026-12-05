@@ -204,6 +204,48 @@ type Mailbox struct {
 	// expectReplySenders are sender name/handle globs whose delivered
 	// messages expect a reply unless already replied to.
 	expectReplySenders []string
+	// serviceResolver resolves a local socket peer to a configured
+	// send-only systemd service identity.
+	serviceResolver func(ctx context.Context, peer Peer) (ServiceIdentity, bool)
+}
+
+// Peer describes the local unix socket peer credentials of a request.
+type Peer struct {
+	PID    int
+	UID    int
+	HasUID bool
+}
+
+// ServiceIdentity is the stamped name and service:<machine>/<unit> handle of a
+// configured systemd service caller.
+type ServiceIdentity struct {
+	Name   string
+	Handle string
+}
+
+type peerKey struct{}
+
+// WithPeer attaches the local unix socket peer credentials to ctx.
+func WithPeer(ctx context.Context, p Peer) context.Context {
+	return context.WithValue(ctx, peerKey{}, p)
+}
+
+func peerFrom(ctx context.Context, fallbackPID int) Peer {
+	if p, ok := ctx.Value(peerKey{}).(Peer); ok {
+		if p.PID == 0 {
+			p.PID = fallbackPID
+		}
+		return p
+	}
+	return Peer{PID: fallbackPID}
+}
+
+// SetServiceResolver configures how non-multiplexer local peers are matched to
+// daemon-configured send-only service callers. Call before the mailbox is used.
+func (m *Mailbox) SetServiceResolver(fn func(ctx context.Context, peer Peer) (ServiceIdentity, bool)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.serviceResolver = fn
 }
 
 // Open loads messages. A missing file is an empty mailbox.
@@ -280,6 +322,18 @@ func (m *Mailbox) send(ctx context.Context, from, sender string, names []string,
 	}
 	handle, err := m.reg.Resolve(target)
 	if err != nil {
+		if errors.Is(err, registry.ErrSendOnlyService) {
+			if logErr := m.logEvent(eventlog.Event{
+				Event:  eventlog.EventRejected,
+				Actor:  from,
+				Name:   target,
+				Detail: "send-only service",
+				Reason: err.Error(),
+			}); logErr != nil {
+				return Result{}, logErr
+			}
+			return Result{}, err //nolint:wrapcheck // SendOnlyError already carries the exact message
+		}
 		if logErr := m.logEvent(eventlog.Event{
 			Event:  eventlog.EventRejected,
 			Actor:  from,
@@ -318,9 +372,15 @@ func (m *Mailbox) Reply(ctx context.Context, env []string, peerPID int, id, body
 	}
 	orig, err := m.get(id)
 	if err != nil {
+		if svc, ok := m.reg.ServiceTarget(id); ok {
+			return Result{}, &registry.SendOnlyError{Name: svc}
+		}
 		return Result{}, err
 	}
 	if !orig.Replyable {
+		if svcErr := m.serviceReplyError(orig); svcErr != nil {
+			return Result{}, svcErr
+		}
 		return Result{}, errors.New("no reply address")
 	}
 	from, sender, names, replyable, anonHerdr := m.stamp(ctx, env, peerPID)
@@ -329,6 +389,9 @@ func (m *Mailbox) Reply(ctx context.Context, env []string, peerPID int, id, body
 	}
 	to, handle, err := m.replyTarget(ctx, orig)
 	if err != nil {
+		if errors.Is(err, registry.ErrSendOnlyService) {
+			return Result{}, err
+		}
 		return Result{}, fmt.Errorf("resolve reply target: %w", unknownTarget{err})
 	}
 	msg, err := m.newMessage(from, to, id, body, replyable, handle)
@@ -357,11 +420,18 @@ func (m *Mailbox) replyTarget(ctx context.Context, orig message) (string, string
 		names = strings.Split(orig.From, ", ")
 	}
 	for _, name := range names {
-		if handle, err := m.reg.Resolve(name); err == nil {
+		handle, err := m.reg.Resolve(name)
+		if err == nil {
 			return name, handle, nil
+		}
+		if errors.Is(err, registry.ErrSendOnlyService) {
+			return "", "", err //nolint:wrapcheck // SendOnlyError already carries the exact message
 		}
 	}
 	if h := orig.SenderHandle; h != "" {
+		if strings.HasPrefix(h, "service:") {
+			return "", "", &registry.SendOnlyError{Name: serviceReplyName(m.reg, names, h)}
+		}
 		state, _, _, err := m.observe(ctx, m.adapters, h)
 		if err != nil || state != adapter.StateGone {
 			return h, h, nil
@@ -369,6 +439,38 @@ func (m *Mailbox) replyTarget(ctx context.Context, orig message) (string, string
 	}
 	return "", "", fmt.Errorf("tried %s: none is registered and the sender handle is gone",
 		strings.Join(names, ", "))
+}
+
+// serviceReplyError returns a SendOnlyError when orig was sent by a send-only
+// service, even though orig.Replyable is false.
+func (m *Mailbox) serviceReplyError(orig message) error {
+	names := orig.FromNames
+	if len(names) == 0 && orig.From != "" {
+		names = strings.Split(orig.From, ", ")
+	}
+	for _, name := range names {
+		if svc, ok := m.reg.ServiceTarget(name); ok {
+			return &registry.SendOnlyError{Name: svc}
+		}
+	}
+	if strings.HasPrefix(orig.SenderHandle, "service:") {
+		return &registry.SendOnlyError{Name: serviceReplyName(m.reg, names, orig.SenderHandle)}
+	}
+	return nil
+}
+
+func serviceReplyName(reg *registry.Registry, names []string, handle string) string {
+	for _, name := range names {
+		if name != "" {
+			return name
+		}
+	}
+	if reg != nil {
+		if svc, ok := reg.ServiceTarget(handle); ok {
+			return svc
+		}
+	}
+	return handle
 }
 
 // unknownTarget is a resolve failure. It keeps the resolver's text and
@@ -428,8 +530,22 @@ func (m *Mailbox) stamp(ctx context.Context, env []string, peerPID int) (string,
 		}
 		return strings.Join(names, ", "), handle, names, true, false
 	}
+	if !isPaneOrForwarded(ctx, env) && m.serviceResolver != nil {
+		if svc, ok := m.serviceResolver(ctx, peerFrom(ctx, peerPID)); ok && svc.Name != "" && svc.Handle != "" {
+			return svc.Name, svc.Handle, []string{svc.Name}, false, false
+		}
+	}
 	who := anon(peerPID)
 	return who, who, nil, false, m.anonBecauseHerdr(ctx, env)
+}
+
+func isPaneOrForwarded(ctx context.Context, env []string) bool {
+	if _, forwarded := adapter.ForwardedCaller(ctx); forwarded {
+		return true
+	}
+	return envValue(env, "HERDR_PANE_ID") != "" ||
+		envValue(env, "TMUX_PANE") != "" ||
+		envValue(env, "AGENTBUS_AS_HANDLE") != ""
 }
 
 // anonBecauseHerdr reports a herdr pane whose Identify failed because

@@ -195,9 +195,9 @@ func finishSend(ctx context.Context, env []string, req daemon.Request, asJSON bo
 }
 
 // refusedCode is the exit code of a send or reply the daemon refused:
-// 2 for a target that names no agent, else 1.
+// 2 for a target that names no agent or a send-only service, else 1.
 func refusedCode(resp daemon.Response) int {
-	if resp.State == daemon.UnknownTarget {
+	if resp.State == daemon.UnknownTarget || resp.State == daemon.SendOnlyService {
 		return 2
 	}
 	return 1

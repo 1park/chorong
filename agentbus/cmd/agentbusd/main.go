@@ -119,6 +119,9 @@ Config file ($XDG_CONFIG_HOME/agentbus/config.toml, optional):
                           how often the available memory is read (default: 1m)
   hibernate_exempt = ["ops/*"]
                           names, handles, or globs never hibernated
+  services = {"ops/bot" = {unit = "bot.service", when = "runs bot"}}
+                          send-only systemd user units (Linux only); use
+                          units = ["a.service", "b.service"] for multiple units
 
 At start agentbusd prints the effective lease_takeover=<mode> to stderr
 and records it in the event log's start event. It also prints the
@@ -266,6 +269,8 @@ func run(args, env []string, stdout, stderr io.Writer) int {
 		JobStatus:            decideStatusSink(exec.LookPath, runOutput),
 		DialogRules:          cfg.DialogRules,
 		ExpectReplySenders:   cfg.ExpectReplySenders,
+		Services:             cfg.Services,
+		Machine:              cfg.Machine,
 	}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(stderr, "agentbusd: %s\n", err)
 		if errors.Is(err, daemon.ErrAlreadyRunning) {

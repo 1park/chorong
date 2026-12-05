@@ -456,6 +456,10 @@ hibernate_interval = "1m"         # how often the policy reads available memory
 # Health-check rules.
 # dialog_rules = {"trust" = 'Do you trust.*\? \[y/N\]'}  # extra regexes for dialogs/hibernate
 # expect_reply_senders = ["ops/reviewer", "ask/*"]     # senders whose delivered messages expect a reply
+
+# Send-only systemd user service callers (daemon side, Linux only).
+# services = { "ops/bot" = { unit = "bot.service", when = "runs bot" } }
+# services = { "ops/sync" = { units = ["a.service", "b.service"], when = "syncs repos" } }
 ```
 
 For `wake_model` and `wake_model_by_name`, the daemon that performs

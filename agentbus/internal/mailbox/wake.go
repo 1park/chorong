@@ -11,6 +11,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
 	"github.com/chorong-sh/chorong/agentbus/internal/hibernate"
+	"github.com/chorong-sh/chorong/agentbus/internal/registry"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 )
 
@@ -65,11 +66,12 @@ type WakeResult struct {
 }
 
 // Errors of a Wake that starts no relaunch: the target names no agent,
-// or its agent is not hibernated. Send and Reply also return
-// ErrUnknownTarget when the target names no agent.
+// names a send-only service, or its agent is not hibernated. Send and Reply
+// also return ErrUnknownTarget or ErrSendOnlyService.
 var (
-	ErrUnknownTarget = errors.New("unknown target")
-	ErrNotHibernated = errors.New("not hibernated")
+	ErrUnknownTarget   = errors.New("unknown target")
+	ErrNotHibernated   = errors.New("not hibernated")
+	ErrSendOnlyService = registry.ErrSendOnlyService
 )
 
 // wakeCall is one wake in flight. err is set before done closes.
@@ -132,6 +134,9 @@ func (m *Mailbox) WakeForCaller(ctx context.Context, target, model, callerMachin
 func (m *Mailbox) wakeTarget(target string) (string, hibernate.Record, error) {
 	handle, err := m.reg.Resolve(target)
 	if err != nil {
+		if errors.Is(err, registry.ErrSendOnlyService) {
+			return "", hibernate.Record{}, err //nolint:wrapcheck // SendOnlyError already carries the exact message
+		}
 		return "", hibernate.Record{}, fmt.Errorf("resolve %s: %w: %w", target, ErrUnknownTarget, err)
 	}
 	rec, ok := m.reg.Hibernation(handle)

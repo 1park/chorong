@@ -115,6 +115,7 @@ go_test(
         "resend_test.go",
         "restart_test.go",
         "sandbox_test.go",
+        "service_test.go",
         "status_test.go",
         "toolcli_test.go",
         "tunnel_test.go",

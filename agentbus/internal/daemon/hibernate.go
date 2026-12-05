@@ -170,6 +170,8 @@ func (s *server) wakeAgent(req Request) Response {
 	}
 	res, err := s.box.WakeForCaller(s.ctx, target, req.Model, callerMachine, req.CallerPane)
 	switch {
+	case errors.Is(err, mailbox.ErrSendOnlyService):
+		return Response{Error: err.Error(), State: SendOnlyService}
 	case errors.Is(err, mailbox.ErrUnknownTarget):
 		return Response{Error: err.Error(), State: WakeUnknown}
 	case errors.Is(err, mailbox.ErrNotHibernated):

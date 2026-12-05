@@ -27,7 +27,7 @@ func noStdin(f func(ctx context.Context, args, env []string, stdout, stderr io.W
 
 // sendExitCodes are the exit codes of send and reply.
 const sendExitCodes = "Exit 0: stored (queued, delivered, or held); 1: bus, daemon or transport error; " +
-	"2: unknown target or bad usage; 3: stored, but the daemon can't reach the transport (not with --wait)."
+	"2: unknown target or bad usage (including a send-only service); 3: stored, but the daemon can't reach the transport (not with --wait)."
 
 func commands() []command {
 	return []command{
@@ -525,6 +525,9 @@ Config ($XDG_CONFIG_HOME/agentbus/config.toml):
                           extra regex rules for 'agentbus dialogs' and hibernate
   expect_reply_senders = ["ops/reviewer"]
                           sender names/globs whose delivered messages expect a reply
+  services = {"ops/bot" = {unit = "bot.service", when = "runs bot"}}
+                          daemon-side send-only systemd user units (Linux only);
+                          use units = ["a.service", "b.service"] for multiple units
 
 In hub mode a hub that cannot be reached fails the command with
 "agentbus: hub <target> unreachable: <cause>", except send and reply,

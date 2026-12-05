@@ -56,7 +56,7 @@ func cmdWake(ctx context.Context, args, env []string, stdout, stderr io.Writer) 
 			return 0
 		}
 		fmt.Fprintf(stderr, "agentbus wake: %s\n", resp.Error)
-		if resp.State == daemon.WakeUnknown {
+		if resp.State == daemon.WakeUnknown || resp.State == daemon.SendOnlyService {
 			return 2
 		}
 		return 1

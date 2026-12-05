@@ -64,6 +64,7 @@ func (r *Registry) pollOnce(ctx context.Context) {
 	}
 	r.mu.Lock()
 	ads, err := r.usable(ctx)
+	svcTargets, probeUnit := r.serviceProbeTargetsLocked()
 	r.mu.Unlock()
 	if err != nil {
 		return
@@ -73,6 +74,10 @@ func (r *Registry) pollOnce(ctx context.Context) {
 	for i, ad := range ads {
 		agents[i], errs[i] = ad.Inventory(ctx)
 	}
+	svcLive := make(map[string]string, len(svcTargets))
+	for _, tgt := range svcTargets {
+		svcLive[tgt.handle] = probeServiceUnits(ctx, probeUnit, tgt.units)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.initInventory()
@@ -80,6 +85,10 @@ func (r *Registry) pollOnce(ctx context.Context) {
 		if err := r.storeInventory(ad.Name(), agents[i], errs[i]); err != nil {
 			return
 		}
+	}
+	now := r.now()
+	for handle, word := range svcLive {
+		r.noteLive(handle, word, now)
 	}
 	r.haveInventory = true
 }
@@ -132,6 +141,8 @@ func (r *Registry) List(ctx context.Context) ([]Row, error) {
 func (r *Registry) probedRows(ctx context.Context) []Row {
 	return r.registeredRows(func(handle string) (string, time.Time) {
 		return r.displayLiveness(ctx, handle), time.Time{}
+	}, func(svc Service) (string, time.Time) {
+		return probeServiceUnits(ctx, r.probeUnit, svc.Units), time.Time{}
 	})
 }
 
@@ -228,16 +239,34 @@ func (r *Registry) noteInventoryError(name string, invErr error) error {
 	})
 }
 
-// registeredRows are the rows of the registered names, with liveness
-// from live. The caller holds r.mu.
-func (r *Registry) registeredRows(live func(handle string) (string, time.Time)) []Row {
-	names := make([]string, 0, len(r.names))
-	for name := range r.names {
+// registeredRows are the rows of the registered names and configured services,
+// with liveness from live and svcLive. The caller holds r.mu.
+func (r *Registry) registeredRows(live func(handle string) (string, time.Time), svcLive func(svc Service) (string, time.Time)) []Row {
+	names := make([]string, 0, len(r.names)+len(r.services))
+	for name := range r.services {
 		names = append(names, name)
+	}
+	for name := range r.names {
+		if _, isSvc := r.services[name]; !isSvc {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 	rows := make([]Row, 0, len(names))
 	for _, name := range names {
+		if svc, ok := r.services[name]; ok {
+			handle := r.servicePrimaryHandleLocked(svc)
+			word, observed := svcLive(svc)
+			rows = append(rows, Row{
+				Name:      name,
+				When:      svc.When,
+				Liveness:  word,
+				Transport: "service",
+				Handle:    handle,
+				Observed:  observed,
+			})
+			continue
+		}
 		rec := r.names[name]
 		word, observed := live(rec.Handle)
 		row := Row{
@@ -259,6 +288,9 @@ func (r *Registry) registeredRows(live func(handle string) (string, time.Time)) 
 
 func (r *Registry) missingHandle(rows []Row) bool {
 	for _, row := range rows {
+		if row.Transport == "service" {
+			continue
+		}
 		if _, ok := r.agentByHandle(row.Handle); !ok {
 			return true
 		}

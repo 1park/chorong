@@ -8,6 +8,7 @@ go_library(
         "hibernate.go",
         "livecache.go",
         "registry.go",
+        "service.go",
     ],
     importpath = "github.com/chorong-sh/chorong/agentbus/internal/registry",
     visibility = ["//agentbus:__subpackages__"],
@@ -26,6 +27,7 @@ go_test(
         "hibernate_test.go",
         "livecache_test.go",
         "registry_test.go",
+        "service_test.go",
     ],
     embed = [":go_default_library"],
     deps = [

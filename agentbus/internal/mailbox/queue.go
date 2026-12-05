@@ -1331,7 +1331,8 @@ func (m *Mailbox) claimHoldNotices(handle string) ([]holdNotice, error) {
 	return due, nil
 }
 
-// sendHoldNotice tells the sender once. An anonymous sender is only logged.
+// sendHoldNotice tells the sender once. An anonymous or send-only service
+// sender is only logged.
 func (m *Mailbox) sendHoldNotice(ctx context.Context, n holdNotice) {
 	if strings.HasPrefix(n.from, "anon:") {
 		_ = m.logEvent(eventlog.Event{
@@ -1340,6 +1341,17 @@ func (m *Mailbox) sendHoldNotice(ctx context.Context, n holdNotice) {
 			MsgID:  n.id,
 			Name:   n.to,
 			Detail: "anonymous sender",
+			Reason: n.reason,
+		})
+		return
+	}
+	if m.reg.IsService(n.from) {
+		_ = m.logEvent(eventlog.Event{
+			Event:  eventlog.EventHoldNoticeSkipped,
+			Actor:  "agentbus",
+			MsgID:  n.id,
+			Name:   n.to,
+			Detail: "send-only service",
 			Reason: n.reason,
 		})
 		return

@@ -35,6 +35,7 @@
 //	hibernate_interval = "1m"     # how often it reads the available memory
 //	dialog_rules = {"oauth" = 'Paste code'}  # extra dialog regex rules
 //	expect_reply_senders = ["ops/reviewer"]  # senders whose messages expect a reply
+//	services = {"ops/bot" = {unit = "bot.service", when = "runs bot"}}
 package config
 
 import (
@@ -185,9 +186,19 @@ type Config struct {
 	// Nil means unconfigured (use the decide fallback when on PATH); a non-nil
 	// slice overrides it.
 	Notify []notify.SinkConfig
+	// Services configures send-only systemd user units that may send under a
+	// registered bus name on the daemon's own machine.
+	Services []ServiceConfig
 	// Warnings are problems that did not fail the load, such as an
 	// invalid lease_takeover.
 	Warnings []string
+}
+
+// ServiceConfig configures one send-only systemd service caller name.
+type ServiceConfig struct {
+	Name  string
+	Units []string
+	When  string
 }
 
 // DialogRule is a named regular expression rule for dialog detection.
@@ -378,9 +389,10 @@ func (c *Config) expandIdentity(env []string) error {
 // Parse reads the config text.
 func Parse(text string) (Config, error) {
 	var (
-		cfg       Config
-		state     parseState
-		notifyBuf strings.Builder
+		cfg         Config
+		state       parseState
+		notifyBuf   strings.Builder
+		servicesBuf strings.Builder
 	)
 	for i, rawLine := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -391,12 +403,17 @@ func Parse(text string) (Config, error) {
 			}
 			continue
 		}
-		if err := parseConfigLine(&cfg, rawLine, line, &state, &notifyBuf); err != nil {
+		if err := parseConfigLine(&cfg, rawLine, line, &state, &notifyBuf, &servicesBuf); err != nil {
 			return Config{}, fmt.Errorf("line %d: %w", i+1, err)
 		}
 	}
 	if state.section == "notify" {
 		if err := flushNotifyBlock(&cfg, &notifyBuf); err != nil {
+			return Config{}, err
+		}
+	}
+	if servicesBuf.Len() > 0 {
+		if err := decodeServicesTOML(&cfg, servicesBuf.String()); err != nil {
 			return Config{}, err
 		}
 	}
@@ -410,9 +427,11 @@ type parseState struct {
 	seenDialogRules     bool
 	seenService         bool
 	seenNotify          bool
+	seenServicesInline  bool
+	seenServicesSection bool
 }
 
-func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notifyBuf *strings.Builder) error {
+func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notifyBuf, servicesBuf *strings.Builder) error {
 	if strings.HasPrefix(line, "[[") {
 		if state.section == "notify" {
 			if err := flushNotifyBlock(cfg, notifyBuf); err != nil {
@@ -440,27 +459,36 @@ func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notif
 		if err != nil {
 			return err
 		}
-		switch sec {
-		case "wake_model_by_name":
+		switch {
+		case sec == "wake_model_by_name":
 			if state.seenWakeModelByName {
 				return errors.New("duplicate wake_model_by_name")
 			}
 			state.seenWakeModelByName = true
-		case "restart_launch":
+		case sec == "restart_launch":
 			if state.seenRestartLaunch {
 				return errors.New("duplicate restart_launch")
 			}
 			state.seenRestartLaunch = true
-		case "dialog_rules":
+		case sec == "dialog_rules":
 			if state.seenDialogRules {
 				return errors.New("duplicate dialog_rules")
 			}
 			state.seenDialogRules = true
-		case "service":
+		case sec == "service":
 			if state.seenService {
 				return errors.New("duplicate service")
 			}
 			state.seenService = true
+		case sec == "services" || strings.HasPrefix(sec, "services."):
+			if state.seenServicesInline {
+				return errors.New("duplicate services")
+			}
+			state.seenServicesSection = true
+			state.section = "services"
+			servicesBuf.WriteString(rawLine)
+			servicesBuf.WriteByte('\n')
+			return nil
 		default:
 			return fmt.Errorf("unknown section [%s]", sec)
 		}
@@ -491,6 +519,10 @@ func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notif
 		return nil
 	case "service":
 		return parseServiceEntry(cfg, line)
+	case "services":
+		servicesBuf.WriteString(rawLine)
+		servicesBuf.WriteByte('\n')
+		return nil
 	case "notify":
 		notifyBuf.WriteString(rawLine)
 		notifyBuf.WriteByte('\n')
@@ -545,6 +577,12 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 		return parseHubKey(cfg, key, value)
 	case "service_backend":
 		return parseUniqueKey(&state.seenService, "service_backend", func() error { return parseServiceBackend(cfg, value) })
+	case "services":
+		if state.seenServicesInline || state.seenServicesSection {
+			return errors.New("duplicate services")
+		}
+		state.seenServicesInline = true
+		return decodeServicesTOML(cfg, rawLine)
 	case "notify":
 		return parseUniqueKey(&state.seenNotify, "notify", func() error { return parseInlineNotify(cfg, rawLine) })
 	default:
@@ -638,6 +676,94 @@ func parseInlineNotify(cfg *Config, rawLine string) error {
 		doc.Notify = []notify.SinkConfig{}
 	}
 	cfg.Notify = doc.Notify
+	return nil
+}
+
+type rawServiceEntry struct {
+	Unit  *string   `toml:"unit"`
+	Units *[]string `toml:"units"`
+	When  string    `toml:"when"`
+}
+
+func decodeServicesTOML(cfg *Config, raw string) error {
+	var doc struct {
+		Services map[string]rawServiceEntry `toml:"services"`
+	}
+	dec := toml.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return fmt.Errorf("services: %w", err)
+	}
+	names := make([]string, 0, len(doc.Services))
+	for name := range doc.Services {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	seenUnits := make(map[string]string)
+	out := make([]ServiceConfig, 0, len(names))
+	for _, name := range names {
+		svc, err := validateServiceEntry(name, doc.Services[name], seenUnits)
+		if err != nil {
+			return err
+		}
+		out = append(out, svc)
+	}
+	cfg.Services = out
+	return nil
+}
+
+func validateServiceEntry(name string, entry rawServiceEntry, seenUnits map[string]string) (ServiceConfig, error) {
+	if err := validateServiceBusName(name); err != nil {
+		return ServiceConfig{}, fmt.Errorf("services[%q]: %w", name, err)
+	}
+	if entry.Unit != nil && entry.Units != nil {
+		return ServiceConfig{}, fmt.Errorf("services[%q]: set unit or units, not both", name)
+	}
+	var units []string
+	switch {
+	case entry.Unit != nil:
+		units = []string{*entry.Unit}
+	case entry.Units != nil:
+		units = slices.Clone(*entry.Units)
+	}
+	if len(units) == 0 {
+		return ServiceConfig{}, fmt.Errorf("services[%q]: unit or units is required", name)
+	}
+	for _, u := range units {
+		if err := validateSystemdUnit(u); err != nil {
+			return ServiceConfig{}, fmt.Errorf("services[%q]: %w", name, err)
+		}
+		if owner, dup := seenUnits[u]; dup {
+			if owner == name {
+				return ServiceConfig{}, fmt.Errorf("services[%q]: duplicate unit %q", name, u)
+			}
+			return ServiceConfig{}, fmt.Errorf("services[%q]: unit %q is already assigned to %q", name, u, owner)
+		}
+		seenUnits[u] = name
+	}
+	return ServiceConfig{Name: name, Units: units, When: entry.When}, nil
+}
+
+func validateServiceBusName(name string) error {
+	if name == "human" || strings.HasPrefix(name, "human:") || strings.HasPrefix(name, "human/") {
+		return errors.New("human:* is reserved")
+	}
+	if name == "" || strings.TrimSpace(name) != name || strings.Contains(name, ":") {
+		return errors.New("name must be a logical name such as ops/inbox")
+	}
+	if strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.Contains(name, "//") {
+		return errors.New("name must be a logical name such as ops/inbox")
+	}
+	return nil
+}
+
+func validateSystemdUnit(unit string) error {
+	if unit == "" || strings.TrimSpace(unit) != unit || strings.ContainsAny(unit, "/ \t\r\n") {
+		return fmt.Errorf("invalid unit %q: want a systemd service unit such as foo.service", unit)
+	}
+	if !strings.HasSuffix(unit, ".service") || len(unit) <= len(".service") {
+		return fmt.Errorf("invalid unit %q: must end with .service", unit)
+	}
 	return nil
 }
 
