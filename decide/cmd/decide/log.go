@@ -401,8 +401,9 @@ func writeLogEntry(w io.Writer, it *decide.Item) {
 	if a := decide.AnswerText(it); a != "" {
 		fmt.Fprintf(w, "\tanswer: %s\n", a)
 	}
-	if it.Decision != "" {
-		fmt.Fprintf(w, "\tdecision: %s\n", it.Decision)
+	decision := decide.RecordDecision(it)
+	if decision != "" {
+		fmt.Fprintf(w, "\tdecision: %s\n", decision)
 	}
 	if it.Asker != "" {
 		fmt.Fprintf(w, "\tasker: %s\n", it.Asker)
@@ -410,10 +411,10 @@ func writeLogEntry(w io.Writer, it *decide.Item) {
 	if it.EffectiveClass() == decide.ClassRecord && it.Manager != "" {
 		fmt.Fprintf(w, "\tmanager: %s\n", it.Manager)
 	}
-	for _, c := range it.Cites {
+	for _, c := range decide.RecordCites(it) {
 		fmt.Fprintf(w, "\tcite: %s\n", c)
 	}
-	if it.Outcome != "" && it.Outcome != it.Decision {
+	if it.Outcome != "" && it.Outcome != decision {
 		fmt.Fprintf(w, "\toutcome: %s\n", it.Outcome)
 	}
 	if it.Supersedes != "" {

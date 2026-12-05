@@ -596,3 +596,348 @@ func TestDigestConfigValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordDigestAndSearchLegacyMessageFallback(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	led, err := Open(filepath.Join(t.TempDir(), "decide"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := time.UTC
+	t0 := time.Date(2026, 11, 26, 10, 0, 0, 0, loc)
+	led.SetClock(func() time.Time { t0 = t0.Add(time.Minute); return t0 })
+
+	ans, cite1 := seedHumanUIItem(t, led, "Use postgres or sqlite?", "pg", "Postgres", "pg")
+	composed, err := led.Compose(ans.ID, "Use WAL mode", ViaUI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cite2 := FormatCite(composed.ID, composed.Messages[len(composed.Messages)-1].Time)
+
+	recTime := time.Date(2026, 11, 27, 14, 0, 0, 0, loc)
+	// Seed legacy records directly in the ledger store with empty Decision/Cites,
+	// mimicking records saved before those fields existed.
+	var id1, id2, id3 string
+	err = led.locked(true, func(st *store) error {
+		id1 = st.allocID(ClassRecord)
+		id2 = st.allocID(ClassRecord)
+		id3 = st.allocID(ClassRecord)
+		st.Items = append(st.Items,
+			Item{
+				ID:        id1,
+				Class:     ClassRecord,
+				Kind:      KindRelay,
+				State:     StateDone,
+				Owner:     "mgr-a",
+				Manager:   "mgr-a",
+				Asker:     "worker-1",
+				Question:  "Which DB for billing?",
+				CreatedAt: recTime,
+				DoneAt:    recTime,
+				Messages: []Message{{
+					Author: "mgr-a",
+					Time:   recTime,
+					Text:   "decided for worker-1: Use Postgres: WAL enabled [cite: " + cite1 + ", " + cite2 + "]",
+				}},
+			},
+			Item{
+				ID:        id2,
+				Class:     ClassRecord,
+				Kind:      KindRelay,
+				State:     StateDone,
+				Owner:     "mgr-a",
+				Manager:   "mgr-a",
+				Asker:     "worker-2",
+				Question:  "Partial decision only?",
+				Decision:  "Explicit decision",
+				CreatedAt: recTime.Add(time.Minute),
+				DoneAt:    recTime.Add(time.Minute),
+				Messages: []Message{{
+					Author: "mgr-a",
+					Time:   recTime.Add(time.Minute),
+					Text:   "decided for worker-2: Ignored fallback decision [cite: " + cite1 + "]",
+				}},
+			},
+			Item{
+				ID:        id3,
+				Class:     ClassRecord,
+				Kind:      KindRelay,
+				State:     StateDone,
+				Owner:     "mgr-a",
+				Manager:   "mgr-a",
+				Asker:     "worker-3",
+				Question:  "Unstructured legacy record?",
+				CreatedAt: recTime.Add(2 * time.Minute),
+				DoneAt:    recTime.Add(2 * time.Minute),
+				Messages: []Message{{
+					Author: "mgr-a",
+					Time:   recTime.Add(2 * time.Minute),
+					Text:   "freeform note without the old format",
+				}},
+			},
+		)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Digest renders decision and cites parsed from message text for legacy records,
+	// preserves explicit fields, and leaves non-matching records as-is.
+	targetDate := time.Date(2026, 11, 27, 0, 0, 0, 0, loc)
+	digest, created, err := led.CreateDailyDigestForDate(targetDate, time.Date(2026, 11, 28, 9, 0, 0, 0, loc))
+	if err != nil || !created {
+		t.Fatalf("CreateDailyDigestForDate = (%+v, %v, %v), want created=true", digest, created, err)
+	}
+	if len(digest.Messages) != 3 {
+		t.Fatalf("digest messages = %d, want 3", len(digest.Messages))
+	}
+	wantLine0 := id1 + " (for worker-1): Which DB for billing? → Use Postgres: WAL enabled [cite: " + cite1 + ", " + cite2 + "]"
+	if digest.Messages[0].Text != wantLine0 {
+		t.Errorf("digest msg[0] =\n  %q\nwant:\n  %q", digest.Messages[0].Text, wantLine0)
+	}
+	wantLine1 := id2 + " (for worker-2): Partial decision only? → Explicit decision [cite: " + cite1 + "]"
+	if digest.Messages[1].Text != wantLine1 {
+		t.Errorf("digest msg[1] =\n  %q\nwant:\n  %q", digest.Messages[1].Text, wantLine1)
+	}
+	wantLine2 := id3 + " (for worker-3): Unstructured legacy record? →  [cite: ]"
+	if digest.Messages[2].Text != wantLine2 {
+		t.Errorf("digest msg[2] =\n  %q\nwant:\n  %q", digest.Messages[2].Text, wantLine2)
+	}
+
+	// Search by cite and by decision text finds the legacy records, and does not
+	// invent matches on the unstructured record.
+	items, err := led.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byCite2, err := SearchLog(items, SearchOptions{Classes: []string{ClassRecord}, Words: []string{cite2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byCite2) != 1 || byCite2[0].ID != id1 {
+		t.Fatalf("SearchLog by cite2 = %+v, want [%s]", byCite2, id1)
+	}
+	byCite1, err := SearchLog(items, SearchOptions{Classes: []string{ClassRecord}, Words: []string{cite1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byCite1) != 2 {
+		t.Fatalf("SearchLog by cite1 returned %d items (%+v), want 2 (%s and %s)", len(byCite1), byCite1, id1, id2)
+	}
+	byDecision, err := SearchLog(items, SearchOptions{Classes: []string{ClassRecord}, Words: []string{"WAL enabled"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byDecision) != 1 || byDecision[0].ID != id1 {
+		t.Fatalf("SearchLog by decision = %+v, want [%s]", byDecision, id1)
+	}
+	byUnstructured, err := SearchLog(items, SearchOptions{Classes: []string{ClassRecord}, Words: []string{"freeform"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byUnstructured) != 0 {
+		t.Fatalf("SearchLog matched unstructured message text as decision/cite: %+v", byUnstructured)
+	}
+}
+
+func TestDailyDigestSkipsSupersededRecords(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	led, err := Open(filepath.Join(t.TempDir(), "decide"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := time.UTC
+	now := time.Date(2026, 11, 27, 10, 0, 0, 0, loc)
+	led.SetClock(func() time.Time { now = now.Add(time.Minute); return now })
+
+	_, cite := seedHumanUIItem(t, led, "Allow Friday deploys?", "no", "No Friday deploys", "no")
+	oldRec, err := led.CreateRecord(RecordInput{
+		Asker:    "w1",
+		Manager:  "mgr-a",
+		Question: "Deploy service Friday?",
+		Decision: "Allow Friday deploys",
+		Cites:    []string{cite},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRec, err := led.CreateRecord(RecordInput{
+		Asker:    "w1",
+		Manager:  "mgr-a",
+		Question: "Deploy service Friday?",
+		Decision: "Block until Monday",
+		Cites:    []string{cite},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := led.Supersede(oldRec.ID, newRec.ID, "mgr-a"); err != nil {
+		t.Fatalf("Supersede: %v", err)
+	}
+
+	digest, created, err := led.CreateDailyDigestForDate(
+		time.Date(2026, 11, 27, 0, 0, 0, 0, loc),
+		time.Date(2026, 11, 28, 9, 0, 0, 0, loc),
+	)
+	if err != nil || !created {
+		t.Fatalf("CreateDailyDigestForDate = (%+v, %v, %v), want created=true", digest, created, err)
+	}
+	if digest.Question != "Decided for you yesterday: 1" {
+		t.Errorf("digest question = %q, want %q", digest.Question, "Decided for you yesterday: 1")
+	}
+	if len(digest.Messages) != 1 || digest.Messages[0].RecordID != newRec.ID {
+		t.Fatalf("digest messages = %+v, want only replacement record %s", digest.Messages, newRec.ID)
+	}
+
+	// A day whose only record was superseded creates no digest note.
+	day2 := time.Date(2026, 11, 29, 10, 0, 0, 0, loc)
+	led.SetClock(func() time.Time { day2 = day2.Add(time.Minute); return day2 })
+	onlyOld, err := led.CreateRecord(RecordInput{
+		Asker:    "w2",
+		Manager:  "mgr-b",
+		Question: "Old call on day 2?",
+		Decision: "Initial call",
+		Cites:    []string{cite},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	day3 := time.Date(2026, 11, 30, 10, 0, 0, 0, loc)
+	led.SetClock(func() time.Time { day3 = day3.Add(time.Minute); return day3 })
+	day3New, err := led.CreateRecord(RecordInput{
+		Asker:    "w2",
+		Manager:  "mgr-b",
+		Question: "New call on day 3?",
+		Decision: "Updated call",
+		Cites:    []string{cite},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := led.Supersede(onlyOld.ID, day3New.ID, "mgr-b"); err != nil {
+		t.Fatalf("Supersede day2->day3: %v", err)
+	}
+	if note, created2, err := led.CreateDailyDigestForDate(
+		time.Date(2026, 11, 29, 0, 0, 0, 0, loc),
+		time.Date(2026, 11, 30, 9, 0, 0, 0, loc),
+	); err != nil || created2 {
+		t.Fatalf("all-superseded day digest = (%+v, %v, %v), want created=false", note, created2, err)
+	}
+}
+
+func TestParseRecordMessage(t *testing.T) {
+	tests := []struct {
+		name         string
+		text         string
+		wantDecision string
+		wantCites    []string
+		wantOK       bool
+	}{
+		{
+			name:         "single cite",
+			text:         "decided for worker-1: Use Postgres [cite: D-001@2026-11-27T10:00:00Z]",
+			wantDecision: "Use Postgres",
+			wantCites:    []string{"D-001@2026-11-27T10:00:00Z"},
+			wantOK:       true,
+		},
+		{
+			name:         "multiple cites",
+			text:         "decided for worker-1: Use Postgres [cite: D-001@2026-11-27T10:00:00Z, D-002@2026-11-27T11:00:00Z]",
+			wantDecision: "Use Postgres",
+			wantCites:    []string{"D-001@2026-11-27T10:00:00Z", "D-002@2026-11-27T11:00:00Z"},
+			wantOK:       true,
+		},
+		{
+			name:         "asker with colon and decision with colon and brackets",
+			text:         "decided for w1:p5: Use foo: bar [baz] [cite: D-001@2026-11-27T10:00:00Z]",
+			wantDecision: "Use foo: bar [baz]",
+			wantCites:    []string{"D-001@2026-11-27T10:00:00Z"},
+			wantOK:       true,
+		},
+		{
+			name:         "multiline decision",
+			text:         "decided for w1: Line one\nLine two [cite: D-001@2026-11-27T10:00:00Z]",
+			wantDecision: "Line one\nLine two",
+			wantCites:    []string{"D-001@2026-11-27T10:00:00Z"},
+			wantOK:       true,
+		},
+		{
+			name:         "cite only without decision",
+			text:         "decided for w1: [cite: D-001@2026-11-27T10:00:00Z]",
+			wantDecision: "",
+			wantCites:    []string{"D-001@2026-11-27T10:00:00Z"},
+			wantOK:       true,
+		},
+		{
+			name:   "unrelated prose",
+			text:   "just a regular message",
+			wantOK: false,
+		},
+		{
+			name:   "missing cite bracket",
+			text:   "decided for w1: Use Postgres",
+			wantOK: false,
+		},
+		{
+			name:   "trailing text after cite",
+			text:   "decided for w1: Use Postgres [cite: D-001@2026-11-27T10:00:00Z] trailing",
+			wantOK: false,
+		},
+		{
+			name:   "empty asker",
+			text:   "decided for : Use Postgres [cite: D-001@2026-11-27T10:00:00Z]",
+			wantOK: false,
+		},
+		{
+			name:   "empty decision and empty cites",
+			text:   "decided for w1:  [cite: ]",
+			wantOK: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotDecision, gotCites, gotOK := parseRecordMessage(tc.text)
+			if gotOK != tc.wantOK {
+				t.Fatalf("parseRecordMessage(%q) ok = %v, want %v", tc.text, gotOK, tc.wantOK)
+			}
+			if gotDecision != tc.wantDecision {
+				t.Errorf("parseRecordMessage(%q) decision = %q, want %q", tc.text, gotDecision, tc.wantDecision)
+			}
+			if !slices.Equal(gotCites, tc.wantCites) {
+				t.Errorf("parseRecordMessage(%q) cites = %v, want %v", tc.text, gotCites, tc.wantCites)
+			}
+		})
+	}
+
+	// Non-record items never parse record message text as Decision/Cites.
+	nonRec := &Item{
+		ID:    "D-001",
+		Class: ClassDecision,
+		Messages: []Message{{
+			Text: "decided for w1: Should not parse [cite: D-001@2026-11-27T10:00:00Z]",
+		}},
+	}
+	if d := RecordDecision(nonRec); d != "" {
+		t.Errorf("RecordDecision(non-record) = %q, want empty", d)
+	}
+	if c := RecordCites(nonRec); len(c) != 0 {
+		t.Errorf("RecordCites(non-record) = %v, want empty", c)
+	}
+
+	// Partial record with explicit Cites keeps Cites and fills Decision.
+	partial := &Item{
+		ID:    "M-010",
+		Class: ClassRecord,
+		Cites: []string{"D-009@2026-11-27T10:00:00Z"},
+		Messages: []Message{{
+			Text: "decided for w1: Parsed decision [cite: D-001@2026-11-27T10:00:00Z]",
+		}},
+	}
+	if d := RecordDecision(partial); d != "Parsed decision" {
+		t.Errorf("RecordDecision(partial) = %q, want %q", d, "Parsed decision")
+	}
+	if c := RecordCites(partial); !slices.Equal(c, []string{"D-009@2026-11-27T10:00:00Z"}) {
+		t.Errorf("RecordCites(partial) = %v, want [D-009@2026-11-27T10:00:00Z]", c)
+	}
+}

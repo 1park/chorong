@@ -3530,8 +3530,8 @@ func headerLines(it *decide.Item, now time.Time, loc *time.Location, owner strin
 	if it.Asker != "" {
 		rows = append(rows, struct{ label, value string }{"Asker", it.Asker})
 	}
-	if len(it.Cites) > 0 {
-		rows = append(rows, struct{ label, value string }{"Cites", strings.Join(it.Cites, ", ")})
+	if cites := decide.RecordCites(it); len(cites) > 0 {
+		rows = append(rows, struct{ label, value string }{"Cites", strings.Join(cites, ", ")})
 	}
 	rows = append(rows,
 		struct{ label, value string }{"Kind", it.Kind},

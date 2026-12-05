@@ -1896,8 +1896,8 @@ func writeShow(w io.Writer, it *decide.Item) {
 	fmt.Fprintf(w, "owner: %s\n", it.OwnerDisplay())
 	writeField(w, "asker", it.Asker)
 	writeField(w, "manager", it.Manager)
-	writeField(w, "decision", it.Decision)
-	writeList(w, "cite", it.Cites)
+	writeField(w, "decision", decide.RecordDecision(it))
+	writeList(w, "cite", decide.RecordCites(it))
 	writeField(w, "digestDate", it.DigestDate)
 	writeField(w, "working on it", it.Worker)
 	if it.ForwardedFrom != "" {

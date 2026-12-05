@@ -151,6 +151,80 @@ func formatRecordMessage(asker, decision string, cites []string) string {
 	return fmt.Sprintf("decided for %s: %s [cite: %s]", asker, decision, strings.Join(cites, ", "))
 }
 
+func parseRecordMessage(text string) (decision string, cites []string, ok bool) {
+	s := strings.TrimSpace(text)
+	rest, found := strings.CutPrefix(s, "decided for ")
+	if !found {
+		return "", nil, false
+	}
+	asker, rest, found := strings.Cut(rest, ": ")
+	if !found || strings.TrimSpace(asker) == "" {
+		return "", nil, false
+	}
+	if !strings.HasSuffix(rest, "]") {
+		return "", nil, false
+	}
+	var rawCiteBody string
+	if idx := strings.LastIndex(rest, " [cite: "); idx >= 0 {
+		decision = strings.TrimSpace(rest[:idx])
+		rawCiteBody = rest[idx+len(" [cite: ") : len(rest)-1]
+	} else if body, onlyCite := strings.CutPrefix(rest, "[cite: "); onlyCite {
+		rawCiteBody = body[:len(body)-1]
+	} else {
+		return "", nil, false
+	}
+	for _, part := range strings.Split(rawCiteBody, ",") {
+		if c := strings.TrimSpace(part); c != "" {
+			cites = append(cites, c)
+		}
+	}
+	if decision == "" && len(cites) == 0 {
+		return "", nil, false
+	}
+	return decision, cites, true
+}
+
+func recordDecisionAndCites(it *Item) (decision string, cites []string) {
+	if it == nil {
+		return "", nil
+	}
+	decision = strings.TrimSpace(it.Decision)
+	cites = it.Cites
+	if it.EffectiveClass() != ClassRecord || (decision != "" && len(cites) > 0) {
+		return decision, cites
+	}
+	for _, msg := range it.Messages {
+		parsedDecision, parsedCites, ok := parseRecordMessage(msg.Text)
+		if !ok {
+			continue
+		}
+		if decision == "" {
+			decision = parsedDecision
+		}
+		if len(cites) == 0 {
+			cites = parsedCites
+		}
+		break
+	}
+	return decision, cites
+}
+
+// RecordDecision returns it's decision text, falling back to parsing an older
+// record message ("decided for <asker>: <decision> [cite: <cites>]") when
+// Decision is empty.
+func RecordDecision(it *Item) string {
+	decision, _ := recordDecisionAndCites(it)
+	return decision
+}
+
+// RecordCites returns it's cites, falling back to parsing an older record
+// message ("decided for <asker>: <decision> [cite: <cites>]") when Cites is
+// empty.
+func RecordCites(it *Item) []string {
+	_, cites := recordDecisionAndCites(it)
+	return cites
+}
+
 func resolveRecordCites(st *store, rawCites []string, allowBareID bool) ([]string, error) {
 	if len(rawCites) == 0 {
 		return nil, fmt.Errorf("decide record requires at least one cite")
@@ -381,7 +455,7 @@ func (l *Ledger) CreateDailyDigestForDate(targetDate, now time.Time) (Item, bool
 		var recs []Item
 		for i := range st.Items {
 			it := &st.Items[i]
-			if it.EffectiveClass() != ClassRecord || it.State == StateWithdrawn {
+			if it.EffectiveClass() != ClassRecord || it.State == StateWithdrawn || it.SupersededBy != "" {
 				continue
 			}
 			t := it.CreatedAt.In(loc)
@@ -474,11 +548,12 @@ func collectDigestManagers(recs []Item) ([]DigestManager, []string) {
 }
 
 func formatDigestLine(r *Item) string {
-	citeText := strings.Join(r.Cites, ", ")
+	decision, cites := recordDecisionAndCites(r)
+	citeText := strings.Join(cites, ", ")
 	if r.Asker != "" {
-		return fmt.Sprintf("%s (for %s): %s → %s [cite: %s]", r.ID, r.Asker, r.Question, r.Decision, citeText)
+		return fmt.Sprintf("%s (for %s): %s → %s [cite: %s]", r.ID, r.Asker, r.Question, decision, citeText)
 	}
-	return fmt.Sprintf("%s: %s → %s [cite: %s]", r.ID, r.Question, r.Decision, citeText)
+	return fmt.Sprintf("%s: %s → %s [cite: %s]", r.ID, r.Question, decision, citeText)
 }
 
 func targetRecordID(it *Item, msgIdx *int) string {
@@ -500,7 +575,7 @@ func reopenRecordItem(rec *Item, now time.Time, note, via string) {
 	if rec == nil {
 		return
 	}
-	decision := strings.TrimSpace(rec.Decision)
+	decision := RecordDecision(rec)
 	if decision == "" {
 		decision = strings.TrimSpace(rec.Outcome)
 	}
@@ -583,7 +658,7 @@ func RecordReopenNote(rec *Item, note string) string {
 	if q := strings.TrimSpace(rec.Question); q != "" {
 		fmt.Fprintf(&b, "Question: %s\n", q)
 	}
-	if d := strings.TrimSpace(rec.Decision); d != "" {
+	if d := RecordDecision(rec); d != "" {
 		fmt.Fprintf(&b, "Your decision: %s\n", d)
 	}
 	if n := strings.TrimSpace(note); n != "" {

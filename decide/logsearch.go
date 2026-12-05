@@ -200,8 +200,9 @@ func SearchLog(items []Item, opts SearchOptions) ([]Item, error) {
 }
 
 func matchesAll(it *Item, words []string) bool {
-	parts := []string{it.Question, AnswerText(it), it.Outcome, it.Decision, it.Asker, it.Manager}
-	parts = append(parts, it.Cites...)
+	decision, cites := recordDecisionAndCites(it)
+	parts := []string{it.Question, AnswerText(it), it.Outcome, decision, it.Asker, it.Manager}
+	parts = append(parts, cites...)
 	return matchesAllText(strings.Join(parts, "\n"), words)
 }
 
