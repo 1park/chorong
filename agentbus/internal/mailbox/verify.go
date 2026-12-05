@@ -370,6 +370,231 @@ func (m *Mailbox) checkVerifications(ctx context.Context, handle string) error {
 	return saveErr
 }
 
+// checkPostErrorResend checks whether handle's pane currently displays a
+// post-error resend placeholder (indicating the last turn ended in an API
+// error) and requeues the delivered message whose turn failed, at most once.
+func (m *Mailbox) checkPostErrorResend(ctx context.Context, handle string) error {
+	if m.isAuthOutage(handle) {
+		return nil
+	}
+	m.mu.Lock()
+	seen := m.postErrorSeen[handle]
+	eligible, latestID := m.postErrorEligibleLocked(handle)
+	transcriptFn := m.transcript
+	window := m.verifyWithinDuration()
+	now := m.now().UTC()
+	m.mu.Unlock()
+	if !seen && len(eligible) == 0 {
+		return nil
+	}
+	ads, err := m.reg.Usable(ctx)
+	if err != nil {
+		return nil
+	}
+	state, ad, _, err := m.observe(ctx, ads, handle)
+	if err != nil || ad == nil {
+		return nil
+	}
+	if state == adapter.StateWorking {
+		if seen {
+			m.mu.Lock()
+			delete(m.postErrorSeen, handle)
+			m.mu.Unlock()
+		}
+		return nil
+	}
+	if state != adapter.StateIdle && state != adapter.StateDone {
+		return nil
+	}
+	checker, ok := adapter.AsPostErrorChecker(ad)
+	if !ok {
+		return nil
+	}
+	var targetID string
+	if !seen {
+		var turns []lastturn.Turn
+		var hasTranscript bool
+		if transcriptFn != nil {
+			if ag, found := m.agentForHandle(ctx, handle); found {
+				turns, hasTranscript = transcriptFn(ag)
+			}
+		}
+		cand, matched := selectPostErrorCandidate(eligible, latestID, turns, hasTranscript, now, window)
+		if !matched {
+			return nil
+		}
+		targetID = cand.ID
+	}
+	showing, err := checker.PostErrorResend(ctx, handle)
+	if err != nil {
+		return nil
+	}
+	if !showing {
+		if seen {
+			m.mu.Lock()
+			delete(m.postErrorSeen, handle)
+			m.mu.Unlock()
+		}
+		return nil
+	}
+	if seen {
+		return nil
+	}
+	m.mu.Lock()
+	m.postErrorSeen[handle] = true
+	requeued := m.requeuePostErrorLocked(handle, targetID)
+	var saveErr error
+	if requeued {
+		saveErr = m.save()
+	}
+	m.mu.Unlock()
+	return saveErr
+}
+
+func (m *Mailbox) postErrorEligibleLocked(handle string) ([]message, string) {
+	replied := m.repliedIDsLocked()
+	var out []message
+	var latest message
+	hasLatest := false
+	for _, msg := range m.msgs {
+		if msg.Handle != handle || msg.DeliveredAt == nil {
+			continue
+		}
+		if !isPostErrorResendableState(msg) {
+			continue
+		}
+		if !hasLatest || latestDeliveryBefore(latest, msg) {
+			latest = msg
+			hasLatest = true
+		}
+		if msg.PostErrorResent || msg.ReplayedAt != nil || msg.ResendOf != "" || replied[msg.ID] {
+			continue
+		}
+		out = append(out, msg)
+	}
+	if !hasLatest {
+		return nil, ""
+	}
+	return out, latest.ID
+}
+
+func selectPostErrorCandidate(eligible []message, latestID string, turns []lastturn.Turn, hasTranscript bool, now time.Time, window time.Duration) (message, bool) {
+	if len(eligible) == 0 {
+		return message{}, false
+	}
+	if hasTranscript && len(turns) > 0 {
+		if lastUserIdx := lastUserTurnIndex(turns); lastUserIdx >= 0 {
+			for _, msg := range eligible {
+				if strings.Contains(turns[lastUserIdx].Text, msg.ID) {
+					return msg, !hasNormalAssistantAfter(turns, lastUserIdx)
+				}
+			}
+			if hasAPIErrorAssistantAfter(turns, lastUserIdx) {
+				return message{}, false
+			}
+		}
+	}
+	for _, msg := range eligible {
+		if msg.ID != latestID {
+			continue
+		}
+		if hasTranscript && len(turns) > 0 && lastUserTurnWithID(turns, msg.ID) >= 0 {
+			return message{}, false
+		}
+		if now.Sub(*msg.DeliveredAt) <= window {
+			return msg, true
+		}
+		return message{}, false
+	}
+	return message{}, false
+}
+
+func latestDeliveryBefore(a, b message) bool {
+	if !a.DeliveredAt.Equal(*b.DeliveredAt) {
+		return a.DeliveredAt.Before(*b.DeliveredAt)
+	}
+	if !a.SentAt.Equal(b.SentAt) {
+		return a.SentAt.Before(b.SentAt)
+	}
+	if a.PostErrorResent != b.PostErrorResent {
+		return a.PostErrorResent
+	}
+	return a.ID < b.ID
+}
+
+func lastUserTurnIndex(turns []lastturn.Turn) int {
+	for i := len(turns) - 1; i >= 0; i-- {
+		if turns[i].Role == "user" {
+			return i
+		}
+	}
+	return -1
+}
+
+func isAPIErrorAssistantTurn(t lastturn.Turn) bool {
+	return t.IsAPIErrorMessage || t.Model == "<synthetic>"
+}
+
+func hasNormalAssistantAfter(turns []lastturn.Turn, userIdx int) bool {
+	for i := userIdx + 1; i < len(turns); i++ {
+		if turns[i].Role == "assistant" && !isAPIErrorAssistantTurn(turns[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAPIErrorAssistantAfter(turns []lastturn.Turn, userIdx int) bool {
+	for i := userIdx + 1; i < len(turns); i++ {
+		if turns[i].Role == "assistant" && isAPIErrorAssistantTurn(turns[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPostErrorResendableState(msg message) bool {
+	return msg.State == stateDelivered || (msg.State == stateDeliveredUnprocessed && msg.UnprocessedReason == ReasonNoTurn)
+}
+
+func (m *Mailbox) requeuePostErrorLocked(handle, id string) bool {
+	if m.inflight[id] {
+		return false
+	}
+	msg, ok := m.msgs[id]
+	if !ok || msg.Handle != handle || msg.PostErrorResent || msg.ReplayedAt != nil || msg.ResendOf != "" {
+		return false
+	}
+	if !isPostErrorResendableState(msg) {
+		return false
+	}
+	if m.repliedIDsLocked()[msg.ID] {
+		return false
+	}
+	msg.PostErrorResent = true
+	msg.State = stateQueued
+	msg.DeliveredAt = nil
+	msg.ClosedAt = nil
+	msg.HeldAt = nil
+	msg.HeldDetail = ""
+	msg.UnprocessedReason = ""
+	msg.VerifyPending = false
+	msg.VerifyDeadline = nil
+	msg.VerifyStatus = ""
+	msg.VerifyStateSeq = 0
+	msg.VerifyStateChanged = false
+	m.msgs[id] = msg
+	m.insert(msg)
+	_ = m.logEvent(eventlog.Event{
+		Event:  eventlog.EventRequeued,
+		Actor:  "agentbus",
+		MsgID:  msg.ID,
+		Name:   msg.To,
+		Detail: "post-error resend placeholder in composer",
+	})
+	return true
+}
+
 func (m *Mailbox) collectVerificationLocked(handle string) (func(adapter.Agent) ([]lastturn.Turn, bool), bool, []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

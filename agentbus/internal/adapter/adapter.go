@@ -140,6 +140,19 @@ func AsScreenReader(ad Adapter) (ScreenReader, bool) {
 	return r, ok
 }
 
+// PostErrorChecker is optional. Adapters that can detect when a pane's
+// composer displays a post-error resend placeholder (indicating the last
+// turn ended in an API error) implement it.
+type PostErrorChecker interface {
+	PostErrorResend(ctx context.Context, handle string) (bool, error)
+}
+
+// AsPostErrorChecker returns ad's post-error resend checker when implemented.
+func AsPostErrorChecker(ad Adapter) (PostErrorChecker, bool) {
+	c, ok := ad.(PostErrorChecker)
+	return c, ok
+}
+
 // Adapter is one transport. Identify reads the caller's environment.
 // The caller does not type its own handle.
 //

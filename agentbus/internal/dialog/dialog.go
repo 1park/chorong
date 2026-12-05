@@ -4,8 +4,10 @@ package dialog
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 )
@@ -13,10 +15,41 @@ import (
 // PromptMarker starts Claude Code's input line.
 const PromptMarker = "❯"
 
+// PostErrorResendPlaceholder is the placeholder Claude Code shows in
+// its composer after an API error ends a turn.
+const PostErrorResendPlaceholder = "Resend your message to try again"
+
 // DefaultComposerPlaceholders are the known post-error and idle
-// placeholder suggestions treated as empty when style info is absent.
+// placeholder suggestions treated as empty.
 var DefaultComposerPlaceholders = []string{
 	"Once fixed, resend your message",
+	PostErrorResendPlaceholder,
+}
+
+// EffectivePlaceholders returns DefaultComposerPlaceholders extended with
+// extra, skipping empty entries and duplicates (ignoring case and trailing
+// punctuation).
+func EffectivePlaceholders(extra []string) []string {
+	out := make([]string, 0, len(DefaultComposerPlaceholders)+len(extra))
+	seen := make(map[string]bool, len(DefaultComposerPlaceholders)+len(extra))
+	for _, list := range [][]string{DefaultComposerPlaceholders, extra} {
+		for _, p := range list {
+			norm := normalizePlaceholder(p)
+			if norm == "" || seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// IsPostErrorResendPlaceholder reports whether s matches
+// PostErrorResendPlaceholder ignoring case, surrounding whitespace, and
+// trailing punctuation.
+func IsPostErrorResendPlaceholder(s string) bool {
+	return normalizePlaceholder(s) == normalizePlaceholder(PostErrorResendPlaceholder)
 }
 
 // tailLines is how many of the last screen lines a dialog is looked for in.
@@ -167,6 +200,38 @@ func ClaudeComposerText(screen string) (string, bool) {
 // styling, and treats a known placeholder as empty. Dim styling alone does
 // not make composer text empty: Claude also dims collapsed pasted text.
 func ClaudeComposerDraftText(screen string, placeholders []string) (string, bool) {
+	box, ok := parseClaudeComposerBox(screen)
+	if !ok {
+		return "", false
+	}
+	if box.shellMode {
+		return strings.Join(box.plain, "\n"), true
+	}
+	if _, matched := matchPlaceholderOnly(box.raw, box.plain, placeholders); matched {
+		return "", true
+	}
+	return strings.Join(box.plain, "\n"), true
+}
+
+// ClaudeComposerPlaceholder reports the matched placeholder when screen
+// parses as Claude Code's input box and its only non-blank text is a
+// placeholder (rendered entirely in dim/faint style when ANSI styling is
+// present, or matching without style info).
+func ClaudeComposerPlaceholder(screen string, placeholders []string) (string, bool) {
+	box, ok := parseClaudeComposerBox(screen)
+	if !ok || box.shellMode {
+		return "", false
+	}
+	return matchPlaceholderOnly(box.raw, box.plain, placeholders)
+}
+
+type claudeComposerBox struct {
+	raw       []string
+	plain     []string
+	shellMode bool
+}
+
+func parseClaudeComposerBox(screen string) (claudeComposerBox, bool) {
 	rawLines := strings.Split(screen, "\n")
 	plainLines := make([]string, len(rawLines))
 	for i, l := range rawLines {
@@ -174,50 +239,200 @@ func ClaudeComposerDraftText(screen string, placeholders []string) (string, bool
 	}
 	bottom := lastRule(plainLines, len(plainLines))
 	if bottom < 0 {
-		return "", false
+		return claudeComposerBox{}, false
 	}
 	top := lastRule(plainLines, bottom)
 	if top < 0 || top+1 >= bottom {
-		return "", false
+		return claudeComposerBox{}, false
 	}
 	firstPlain := plainLines[top+1]
 	switch {
 	case strings.HasPrefix(firstPlain, "!"):
-		return strings.Join(plainLines[top+1:bottom], "\n"), true
+		return claudeComposerBox{
+			raw:       rawLines[top+1 : bottom],
+			plain:     plainLines[top+1 : bottom],
+			shellMode: true,
+		}, true
 	case !strings.HasPrefix(firstPlain, PromptMarker):
-		return "", false
+		return claudeComposerBox{}, false
 	}
-	out := make([]string, 0, bottom-top-1)
+	rawBox := rawLines[top+1 : bottom]
+	plainBox := make([]string, 0, len(rawBox))
 	for i := top + 1; i < bottom; i++ {
-		plain := StripANSI(rawLines[i])
+		plain := plainLines[i]
 		if i == top+1 {
 			plain = strings.TrimPrefix(plain, PromptMarker)
 		}
-		out = append(out, plain)
+		plainBox = append(plainBox, plain)
 	}
-	joined := strings.Join(out, "\n")
-	if isPlaceholderOnly(out, placeholders) {
-		return "", true
-	}
-	return joined, true
+	return claudeComposerBox{raw: rawBox, plain: plainBox}, true
 }
 
-func isPlaceholderOnly(lines, placeholders []string) bool {
-	var nonBlank []string
-	for _, l := range lines {
-		if !blank(l) {
-			nonBlank = append(nonBlank, strings.TrimFunc(l, unicode.IsSpace))
+func matchPlaceholderOnly(rawLines, plainLines, placeholders []string) (string, bool) {
+	nonBlankIdx := -1
+	for i, l := range plainLines {
+		if blank(l) {
+			continue
 		}
+		if nonBlankIdx >= 0 {
+			return "", false
+		}
+		nonBlankIdx = i
 	}
-	if len(nonBlank) != 1 {
-		return false
+	if nonBlankIdx < 0 {
+		return "", false
+	}
+	matched, ok := matchPlaceholderText(plainLines[nonBlankIdx], placeholders)
+	if !ok {
+		return "", false
+	}
+	if !rawLinePlaceholderStyleOK(rawLines[nonBlankIdx], nonBlankIdx == 0) {
+		return "", false
+	}
+	return matched, true
+}
+
+func matchPlaceholderText(line string, placeholders []string) (string, bool) {
+	norm := normalizePlaceholder(line)
+	if norm == "" {
+		return "", false
 	}
 	for _, p := range placeholders {
-		if p != "" && nonBlank[0] == p {
-			return true
+		if pn := normalizePlaceholder(p); pn != "" && norm == pn {
+			return p, true
 		}
 	}
-	return false
+	return "", false
+}
+
+func normalizePlaceholder(s string) string {
+	s = strings.TrimFunc(s, unicode.IsSpace)
+	s = strings.TrimRightFunc(s, func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSpace(r)
+	})
+	return strings.ToLower(s)
+}
+
+// rawLinePlaceholderStyleOK reports whether a single non-blank composer line
+// is eligible to match a placeholder: either no ANSI style info is present on
+// the text, or every visible rune is rendered in dim/faint style (allowing a
+// single leading reverse-video cursor cell when the rest of the line is dim).
+func rawLinePlaceholderStyleOK(raw string, stripPrompt bool) bool {
+	dim := false
+	inverse := false
+	nonDefault := false
+	afterPrompt := !stripPrompt
+	hasTextStyle := false
+	visibleCount := 0
+	dimCount := 0
+	allDim := true
+
+	for i := 0; i < len(raw); {
+		if raw[i] == '\x1b' {
+			next := skipEscape(raw, i)
+			if params, ok := sgrParams(raw[i:next]); ok {
+				applySGR(params, &dim, &inverse, &nonDefault)
+				if afterPrompt {
+					hasTextStyle = true
+				}
+			}
+			i = next
+			continue
+		}
+		if !afterPrompt && strings.HasPrefix(raw[i:], PromptMarker) {
+			afterPrompt = true
+			if nonDefault {
+				hasTextStyle = true
+			}
+			i += len(PromptMarker)
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(raw[i:])
+		i += size
+		if !afterPrompt || unicode.IsSpace(r) {
+			continue
+		}
+		visibleCount++
+		if dim {
+			dimCount++
+		} else if visibleCount != 1 || !inverse {
+			allDim = false
+		}
+	}
+	if visibleCount == 0 {
+		return false
+	}
+	if !hasTextStyle {
+		return true
+	}
+	return allDim && dimCount > 0
+}
+
+func sgrParams(seq string) (string, bool) {
+	if len(seq) < 3 || seq[0] != '\x1b' || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+		return "", false
+	}
+	params := seq[2 : len(seq)-1]
+	for i := 0; i < len(params); i++ {
+		c := params[i]
+		if (c < '0' || c > '9') && c != ';' && c != ':' {
+			return "", false
+		}
+	}
+	return params, true
+}
+
+func applySGR(params string, dim, inverse, nonDefault *bool) {
+	if params == "" {
+		*dim = false
+		*inverse = false
+		*nonDefault = false
+		return
+	}
+	parts := strings.Split(params, ";")
+	for i := 0; i < len(parts); i++ {
+		tok := parts[i]
+		if strings.ContainsRune(tok, ':') {
+			*nonDefault = true
+			continue
+		}
+		code := 0
+		if tok != "" {
+			v, err := strconv.Atoi(tok)
+			if err != nil {
+				continue
+			}
+			code = v
+		}
+		switch code {
+		case 0:
+			*dim = false
+			*inverse = false
+			*nonDefault = false
+		case 2:
+			*dim = true
+			*nonDefault = true
+		case 7:
+			*inverse = true
+			*nonDefault = true
+		case 22:
+			*dim = false
+		case 27:
+			*inverse = false
+		case 38, 48, 58:
+			*nonDefault = true
+			if i+1 < len(parts) {
+				switch parts[i+1] {
+				case "5":
+					i += 2
+				case "2":
+					i += 4
+				}
+			}
+		default:
+			*nonDefault = true
+		}
+	}
 }
 
 // StripANSI removes CSI and OSC escape sequences from s.

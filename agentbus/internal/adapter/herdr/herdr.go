@@ -42,9 +42,8 @@ type Adapter struct {
 	// HerdrPath is the herdr binary from herdr_path. It wins over
 	// AGENTBUS_HERDR. Empty uses that variable, then "herdr" on PATH.
 	HerdrPath string
-	// Placeholders are whole-line strings treated as an empty composer
-	// when style information is not available. Nil uses
-	// DefaultComposerPlaceholders.
+	// Placeholders are extra whole-line strings (in addition to
+	// DefaultComposerPlaceholders) treated as an empty composer.
 	Placeholders []string
 	// HoldScrolledPanes is scrolled_pane = "hold": a scrolled-up pane
 	// holds whether or not it is focused. False judges an unfocused
@@ -63,16 +62,11 @@ type Adapter struct {
 }
 
 // DefaultComposerPlaceholders are the known post-error and idle
-// placeholder suggestions treated as empty when style info is absent.
-var DefaultComposerPlaceholders = []string{
-	"Once fixed, resend your message",
-}
+// placeholder suggestions treated as empty.
+var DefaultComposerPlaceholders = dialog.DefaultComposerPlaceholders
 
 func (a *Adapter) placeholders() []string {
-	if a.Placeholders != nil {
-		return a.Placeholders
-	}
-	return DefaultComposerPlaceholders
+	return dialog.EffectivePlaceholders(a.Placeholders)
 }
 
 // Name is the adapter name used when a self-test fails.
@@ -235,15 +229,6 @@ var composerMatchers = map[string]func(screen string) (empty, ok bool){
 	"claude": claudeComposerEmpty,
 }
 
-// composerText is the unsubmitted box. ok is false when the kind has no
-// parser or the screen does not parse.
-func composerText(kind, screen string) (string, bool) {
-	if kind != "claude" {
-		return "", false
-	}
-	return claudeComposerText(screen)
-}
-
 // ComposerEmpty reads the pane's visible screen and parses the composer.
 // A kind with no matcher cannot be read, so it holds while the pane is
 // focused, where the user may be typing.
@@ -330,6 +315,48 @@ func (a *Adapter) ComposerInfo(ctx context.Context, raw string) (string, string,
 		return strings.TrimSpace(text), tabLabel, true, nil
 	}
 	return "", "", false, nil
+}
+
+// PostErrorResend reports whether the pane's composer currently displays
+// Claude Code's post-error resend placeholder, indicating the last turn
+// ended in an API error.
+func (a *Adapter) PostErrorResend(ctx context.Context, raw string) (bool, error) {
+	machine, _, pane, err := parseHandle(raw)
+	if err != nil {
+		return false, err
+	}
+	agents, err := a.agents(ctx, machine)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range agents {
+		if item.PaneID != pane {
+			continue
+		}
+		if item.Agent != "claude" {
+			return false, nil
+		}
+		stdout, stderr, code, err := a.exec(ctx, machine, []string{"agent", "read", pane, "--source", "visible", "--format", "ansi"})
+		if err != nil {
+			return false, err
+		}
+		if code != 0 {
+			return false, fmt.Errorf("herdr agent read: exit %d: %s", code, firstText(stderr, stdout))
+		}
+		placeholders := a.placeholders()
+		if matched, ok := dialog.ClaudeComposerPlaceholder(stdout, placeholders); ok {
+			return dialog.IsPostErrorResendPlaceholder(matched), nil
+		}
+		if _, parsed := dialog.ClaudeComposerDraftText(stdout, placeholders); !parsed {
+			if recent, scrolled := a.scrolledRecent(ctx, machine, pane); scrolled {
+				if matched, ok := dialog.ClaudeComposerPlaceholder(recent, placeholders); ok {
+					return dialog.IsPostErrorResendPlaceholder(matched), nil
+				}
+			}
+		}
+		return false, nil
+	}
+	return false, nil
 }
 
 // parseComposer parses the input box of screen. Claude's placeholder
@@ -428,12 +455,12 @@ func (a *Adapter) Probe(ctx context.Context, raw, _ string) (string, string, boo
 	if err != nil {
 		return recent, "", true, nil
 	}
-	text, parsed := composerText(kind, visible)
+	text, parsed := a.probeComposerText(kind, visible)
 	if !parsed {
 		// The composer can sit below a scrolled-up viewport: read it from
 		// the bottom of the buffer, as ComposerEmpty does.
 		if bottom, scrolled := a.scrolledRecent(ctx, machine, pane); scrolled {
-			text, parsed = composerText(kind, bottom)
+			text, parsed = a.probeComposerText(kind, bottom)
 		}
 	}
 	if !parsed {
@@ -476,16 +503,19 @@ func (a *Adapter) readPane(ctx context.Context, machine, pane, source string) (s
 	return a.paneCallOn(ctx, machine, "agent read", []string{"agent", "read", pane, "--source", source})
 }
 
+func (a *Adapter) probeComposerText(kind, screen string) (string, bool) {
+	if kind != "claude" {
+		return "", false
+	}
+	return claudeComposerDraftText(screen, a.placeholders())
+}
+
 func claudeComposerEmpty(screen string) (empty, ok bool) {
 	return dialog.ClaudeComposerEmpty(screen, DefaultComposerPlaceholders)
 }
 
 func claudeComposerEmptyWithPlaceholders(screen string, placeholders []string) (empty, ok bool) {
 	return dialog.ClaudeComposerEmpty(screen, placeholders)
-}
-
-func claudeComposerText(screen string) (string, bool) {
-	return dialog.ClaudeComposerText(screen)
 }
 
 func claudeComposerDraftText(screen string, placeholders []string) (string, bool) {

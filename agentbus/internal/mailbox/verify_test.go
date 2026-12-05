@@ -834,3 +834,189 @@ func TestReleaseHeldStillWorksAndLogsClear(t *testing.T) {
 		t.Fatalf("outage_cleared events = %+v, err=%v", clearEvs, err)
 	}
 }
+
+func TestPostErrorPlaceholderDeliversHeldAndResendsFailedOnce(t *testing.T) {
+	w := newVerifyWorld(t)
+	w.ad.PaneHandles = map[string]string{"sender": holdFrom}
+
+	// 1. m1 is delivered, then its turn ends in a non-auth API error.
+	m1 := w.sendTo(t, "ops/x", "first-failed-turn")
+	if m1.State != stateDelivered {
+		t.Fatalf("m1 initial state = %q, want %q", m1.State, stateDelivered)
+	}
+	w.turns[holdTo] = append(w.turns[holdTo],
+		lastturn.Turn{Role: "user", Text: "[agentbus " + m1.ID + " from ops/sender → ops/x]\nfirst-failed-turn"},
+		lastturn.Turn{Role: "assistant", IsAPIErrorMessage: true, Model: "<synthetic>", Text: "API Error: 500 Internal Server Error"},
+	)
+
+	// 2. Before the fix, m2 and m3 were held on the placeholder text.
+	w.ad.ComposerText = "Resend your message to try again"
+	w.ad.Composer = func(h string) (bool, string, error) {
+		if h == holdTo {
+			return false, adapter.HoldDraft, nil
+		}
+		return true, "", nil
+	}
+	w.clock.add(5 * time.Second)
+	m2 := w.sendTo(t, "ops/x", "held-msg-2")
+	w.clock.add(5 * time.Second)
+	m3 := w.sendTo(t, "ops/x", "held-msg-3")
+	if m2.State != "held: "+adapter.HoldDraft || !strings.HasPrefix(m3.State, "held:") {
+		t.Fatalf("expected held states, got m2=%q m3=%q", m2.State, m3.State)
+	}
+
+	// 3. Now the placeholder is classified as empty and post-error resend is active.
+	w.ad.Composer = func(string) (bool, string, error) { return true, "", nil }
+	w.ad.PostErrorResendFunc = func(h string) (bool, error) { return h == holdTo, nil }
+
+	// Even hours later, transcript proves m1 was the turn that failed.
+	w.clock.add(2 * time.Hour)
+	w.flush(t, holdTo)
+
+	// Verify delivery order: m1 (initial), m1 (resent), m2, m3.
+	if len(w.ad.Texts) != 4 {
+		t.Fatalf("delivered count = %d, want 4; texts=%q", len(w.ad.Texts), w.ad.Texts)
+	}
+	if !strings.Contains(w.ad.Texts[1], m1.ID) || !strings.Contains(w.ad.Texts[2], m2.ID) || !strings.Contains(w.ad.Texts[3], m3.ID) {
+		t.Fatalf("unexpected delivery order: %q", w.ad.Texts)
+	}
+	for _, id := range []string{m1.ID, m2.ID, m3.ID} {
+		if rep := w.box.Report(context.Background(), id); rep.State != stateDelivered {
+			t.Fatalf("%s state = %+v, want delivered", id, rep)
+		}
+	}
+
+	// 4. Subsequent checks while placeholder stays visible must NOT resend again.
+	w.flush(t, holdTo)
+	w.flush(t, holdTo)
+	if len(w.ad.Texts) != 4 {
+		t.Fatalf("duplicate resends occurred: count = %d, texts=%q", len(w.ad.Texts), w.ad.Texts)
+	}
+	requeued, err := w.log.Read(eventlog.Filter{Event: eventlog.EventRequeued})
+	if err != nil || len(requeued) != 1 || !strings.Contains(requeued[0], m1.ID) {
+		t.Fatalf("requeued events = %+v, err=%v", requeued, err)
+	}
+}
+
+func TestPostErrorPlaceholderResendsRecentDeliveryWithoutTranscriptOnce(t *testing.T) {
+	w := newVerifyWorld(t)
+	w.ad.PaneHandles = map[string]string{"sender": holdFrom}
+	w.box.SetTranscript(nil)
+
+	m1 := w.sendTo(t, "ops/x", "recent-no-transcript")
+	if m1.State != stateDelivered {
+		t.Fatalf("m1 initial state = %q, want %q", m1.State, stateDelivered)
+	}
+	w.ad.PostErrorResendFunc = func(h string) (bool, error) { return h == holdTo, nil }
+	w.clock.add(10 * time.Second)
+
+	// handles() must include holdTo even when queue is empty so Poll checks it.
+	found := false
+	for _, h := range w.box.handles() {
+		if h == holdTo {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("handles() = %v, want %s included for recent delivery", w.box.handles(), holdTo)
+	}
+
+	w.flush(t, holdTo)
+	if got := textsWith(w.ad.Texts, "recent-no-transcript"); got != 2 {
+		t.Fatalf("deliveries of m1 = %d, want 2 (initial + 1 resend); texts=%q", got, w.ad.Texts)
+	}
+
+	// A second flush while placeholder remains must not duplicate.
+	w.flush(t, holdTo)
+	if got := textsWith(w.ad.Texts, "recent-no-transcript"); got != 2 {
+		t.Fatalf("deliveries of m1 after second flush = %d, want 2; texts=%q", got, w.ad.Texts)
+	}
+
+	// Placeholder clears, then a later message is delivered and becomes old (> verifyWithin).
+	w.ad.PostErrorResendFunc = func(string) (bool, error) { return false, nil }
+	w.flush(t, holdTo)
+
+	m2 := w.sendTo(t, "ops/x", "old-no-transcript")
+	if m2.State != stateDelivered {
+		t.Fatalf("m2 initial state = %q", m2.State)
+	}
+	w.clock.add(5 * time.Minute)
+	w.ad.PostErrorResendFunc = func(h string) (bool, error) { return h == holdTo, nil }
+	w.flush(t, holdTo)
+	if got := textsWith(w.ad.Texts, "old-no-transcript"); got != 1 {
+		t.Fatalf("old delivery without transcript should not be resent: count=%d", got)
+	}
+}
+
+func TestPostErrorPlaceholderDoesNotResendSucceededTurn(t *testing.T) {
+	w := newVerifyWorld(t)
+	w.ad.PaneHandles = map[string]string{"sender": holdFrom}
+
+	m1 := w.sendTo(t, "ops/x", "succeeded-turn")
+	w.turns[holdTo] = append(w.turns[holdTo],
+		lastturn.Turn{Role: "user", Text: "[agentbus " + m1.ID + "]\nsucceeded-turn"},
+		lastturn.Turn{Role: "assistant", Model: "claude-opus-4-6", Text: "Done."},
+		lastturn.Turn{Role: "user", Text: "manual human prompt"},
+		lastturn.Turn{Role: "assistant", IsAPIErrorMessage: true, Model: "<synthetic>", Text: "API Error: 500 Internal Server Error"},
+	)
+
+	w.ad.Composer = func(h string) (bool, string, error) {
+		if h == holdTo {
+			return false, adapter.HoldDraft, nil
+		}
+		return true, "", nil
+	}
+	m2 := w.sendTo(t, "ops/x", "held-after-human-error")
+	if m2.State != "held: "+adapter.HoldDraft {
+		t.Fatalf("m2 state = %q", m2.State)
+	}
+
+	w.ad.Composer = func(string) (bool, string, error) { return true, "", nil }
+	w.ad.PostErrorResendFunc = func(h string) (bool, error) { return h == holdTo, nil }
+	w.flush(t, holdTo)
+
+	if got := textsWith(w.ad.Texts, "succeeded-turn"); got != 1 {
+		t.Fatalf("succeeded turn was unexpectedly resent: count=%d", got)
+	}
+	if got := textsWith(w.ad.Texts, "held-after-human-error"); got != 1 {
+		t.Fatalf("held message was not delivered: count=%d", got)
+	}
+}
+
+func TestPostErrorPlaceholderClearsAndHandlesFutureError(t *testing.T) {
+	w := newVerifyWorld(t)
+	w.ad.PaneHandles = map[string]string{"sender": holdFrom}
+
+	m1 := w.sendTo(t, "ops/x", "first-error")
+	w.turns[holdTo] = append(w.turns[holdTo],
+		lastturn.Turn{Role: "user", Text: "[agentbus " + m1.ID + "]\nfirst-error"},
+		lastturn.Turn{Role: "assistant", IsAPIErrorMessage: true, Model: "<synthetic>", Text: "API Error: 529 Overloaded"},
+	)
+	w.ad.PostErrorResendFunc = func(h string) (bool, error) { return h == holdTo, nil }
+	w.flush(t, holdTo)
+	if got := textsWith(w.ad.Texts, "first-error"); got != 2 {
+		t.Fatalf("first-error deliveries = %d, want 2", got)
+	}
+
+	// Placeholder disappears and first-error succeeds on retry.
+	w.ad.PostErrorResendFunc = func(string) (bool, error) { return false, nil }
+	w.turns[holdTo] = append(w.turns[holdTo],
+		lastturn.Turn{Role: "user", Text: "[agentbus " + m1.ID + "]\nfirst-error"},
+		lastturn.Turn{Role: "assistant", Model: "claude-opus-4-6", Text: "Handled."},
+	)
+	w.flush(t, holdTo)
+
+	// A second message hits a new API error and should also be resent once.
+	m2 := w.sendTo(t, "ops/x", "second-error")
+	w.turns[holdTo] = append(w.turns[holdTo],
+		lastturn.Turn{Role: "user", Text: "[agentbus " + m2.ID + "]\nsecond-error"},
+		lastturn.Turn{Role: "assistant", IsAPIErrorMessage: true, Model: "<synthetic>", Text: "API Error: 500 Internal Server Error"},
+	)
+	w.ad.PostErrorResendFunc = func(h string) (bool, error) { return h == holdTo, nil }
+	w.flush(t, holdTo)
+	w.flush(t, holdTo)
+	if got := textsWith(w.ad.Texts, "second-error"); got != 2 {
+		t.Fatalf("second-error deliveries = %d, want 2", got)
+	}
+}

@@ -52,6 +52,17 @@ type Adapter struct {
 	ScreenErr map[string]error
 	// ReadScreenFunc, when non-nil, overrides ReadScreen.
 	ReadScreenFunc func(ctx context.Context, handle string) (string, error)
+	// PostErrorResendFunc, when non-nil, overrides PostErrorResend.
+	PostErrorResendFunc func(handle string) (bool, error)
+}
+
+// PostErrorResend reports whether handle's composer shows a post-error
+// resend placeholder.
+func (a *Adapter) PostErrorResend(_ context.Context, handle string) (bool, error) {
+	if a.PostErrorResendFunc != nil {
+		return a.PostErrorResendFunc(handle)
+	}
+	return false, nil
 }
 
 // ReadScreen returns the configured screen for handle.

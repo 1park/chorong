@@ -110,6 +110,9 @@ type message struct {
 	ComposerTextSince   *time.Time `json:"composerTextSince,omitempty"`
 	ComposerTabLabel    string     `json:"composerTabLabel,omitempty"`
 	StaleComposerNotice bool       `json:"staleComposerNoticeSent,omitempty"`
+	// PostErrorResent is true once this message was automatically resent
+	// after a post-error resend placeholder appeared in the target composer.
+	PostErrorResent bool `json:"postErrorResent,omitempty"`
 }
 
 type authOutageRecord struct {
@@ -201,6 +204,10 @@ type Mailbox struct {
 	authOutage map[string]authOutageRecord
 	// staleComposerNoticed tracks handle -> composerText already noticed.
 	staleComposerNoticed map[string]string
+	// postErrorSeen tracks handles whose currently visible post-error resend
+	// placeholder has already been handled, preventing duplicate resends
+	// until the placeholder clears.
+	postErrorSeen map[string]bool
 	// expectReplySenders are sender name/handle globs whose delivered
 	// messages expect a reply unless already replied to.
 	expectReplySenders []string
@@ -278,6 +285,7 @@ func Open(dir string, reg *registry.Registry, adapters []adapter.Adapter, log *e
 		waking:               map[string]*wakeCall{},
 		authOutage:           outage,
 		staleComposerNoticed: map[string]string{},
+		postErrorSeen:        map[string]bool{},
 	}
 	box.cv = sync.NewCond(&box.mu)
 	if reg != nil {

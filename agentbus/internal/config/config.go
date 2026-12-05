@@ -162,8 +162,8 @@ type Config struct {
 	// delivery (substring-matched on synthetic/API-error turns, whole-turn
 	// matched when transcript metadata is absent). Nil uses defaults.
 	AuthErrorPatterns []string
-	// ComposerPlaceholders are whole-line strings treated as an empty
-	// composer when style info is unavailable. Nil uses defaults.
+	// ComposerPlaceholders are extra whole-line strings (extending the
+	// built-in defaults) treated as an empty composer.
 	ComposerPlaceholders []string
 	// StaleComposerAfter is how long unchanged composer text holds a
 	// message before notifying the sender once per tab. Nil means 10m.

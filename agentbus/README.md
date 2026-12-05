@@ -429,7 +429,7 @@ hibernate_warn_within = "60s"     # hibernating this soon after a delivery logs 
 gone_after = "1h"                 # a raw pane handle gone this long: its message expires; "0s" at once
 verify_delivery_within = "60s"    # check readable transcript after delivery; "0s" disables
 # auth_error_patterns = ["Login expired · Please run /login", "Login expired", "Please run /login", "Not logged in", "Invalid API key"]
-# composer_placeholders = ["Once fixed, resend your message"]
+# composer_placeholders = []      # extra composer placeholder lines (extends built-in defaults)
 
 # Hub mode. Default: unset, so this machine runs its own daemon.
 # Hub clients never run or start a local agentbusd (every start path

@@ -500,15 +500,30 @@ func byMachine(handles []string) map[string][]string {
 func (m *Mailbox) handles() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := m.now().UTC()
+	window := m.verifyWithinDuration()
 	seen := make(map[string]bool, len(m.queue)+len(m.authOutage))
 	out := make([]string, 0, len(m.queue)+len(m.authOutage))
+	add := func(handle string) {
+		if handle != "" && !seen[handle] {
+			seen[handle] = true
+			out = append(out, handle)
+		}
+	}
 	for handle := range m.queue {
-		seen[handle] = true
-		out = append(out, handle)
+		add(handle)
 	}
 	for handle := range m.authOutage {
-		if !seen[handle] {
-			out = append(out, handle)
+		add(handle)
+	}
+	for _, msg := range m.msgs {
+		if msg.VerifyPending {
+			add(msg.Handle)
+			continue
+		}
+		if msg.State == stateDelivered && !msg.PostErrorResent && msg.ReplayedAt == nil && msg.ResendOf == "" &&
+			msg.DeliveredAt != nil && now.Sub(*msg.DeliveredAt) <= window {
+			add(msg.Handle)
 		}
 	}
 	sort.Strings(out)
@@ -520,6 +535,9 @@ func (m *Mailbox) flushHandle(ctx context.Context, handle string) error {
 		return nil
 	}
 	if err := m.checkVerifications(ctx, handle); err != nil {
+		return err
+	}
+	if err := m.checkPostErrorResend(ctx, handle); err != nil {
 		return err
 	}
 	for {
@@ -688,6 +706,7 @@ func (m *Mailbox) retargetMessage(msg message, newHandle string) message {
 	msg.ComposerTextSince = nil
 	msg.ComposerTabLabel = ""
 	msg.StaleComposerNotice = false
+	delete(m.staleComposerNoticed, msg.Handle)
 	m.msgs[msg.ID] = msg
 	return msg
 }
@@ -1106,6 +1125,7 @@ func (m *Mailbox) markDelivered(id string, o outcome) error {
 	msg.ComposerTextSince = nil
 	msg.ComposerTabLabel = ""
 	msg.StaleComposerNotice = false
+	delete(m.staleComposerNoticed, msg.Handle)
 	if o.verifyPending {
 		within := m.verifyWithinDuration()
 		deadline := now.Add(within)

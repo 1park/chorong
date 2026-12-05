@@ -147,3 +147,180 @@ func TestLinesBelowRule(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeComposerEmptyPlaceholdersAndStyle(t *testing.T) {
+	tests := []struct {
+		name         string
+		screen       string
+		placeholders []string
+		wantEmpty    bool
+		wantOK       bool
+	}{
+		{
+			name:         "resend placeholder without style info",
+			screen:       claudeIdleScreen("❯ Resend your message to try again"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "resend placeholder with dim style",
+			screen:       claudeIdleScreen("❯ \x1b[2mResend your message to try again\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "dim placeholder ignoring case and trailing punctuation",
+			screen:       claudeIdleScreen("❯ \x1b[2mRESEND YOUR MESSAGE TO TRY AGAIN.\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "dim placeholder with ellipsis and mixed case",
+			screen:       claudeIdleScreen("❯ \x1b[2mOnce Fixed, Resend Your Message...\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "dim placeholder with combined SGR and 256 color",
+			screen:       claudeIdleScreen("❯ \x1b[2;38;5;244mResend your message to try again\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "dim starts before prompt marker",
+			screen:       claudeIdleScreen("\x1b[2m❯ Resend your message to try again\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "dim placeholder with reverse cursor on first char",
+			screen:       claudeIdleScreen("❯ \x1b[7mR\x1b[0m\x1b[2mesend your message to try again\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "plain placeholder ignoring case and trailing punctuation",
+			screen:       claudeIdleScreen("❯ resend your message to try again!"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    true,
+			wantOK:       true,
+		},
+		{
+			name:         "bold styled placeholder text is held as draft",
+			screen:       claudeIdleScreen("❯ \x1b[1mResend your message to try again\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    false,
+			wantOK:       true,
+		},
+		{
+			name:         "truecolor RGB (38;2;...) without faint is not dim",
+			screen:       claudeIdleScreen("❯ \x1b[38;2;128;128;128mResend your message to try again\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    false,
+			wantOK:       true,
+		},
+		{
+			name:         "mixed dim and normal text matching placeholder is held",
+			screen:       claudeIdleScreen("❯ \x1b[2mResend your message\x1b[0m to try again"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    false,
+			wantOK:       true,
+		},
+		{
+			name:         "dim collapsed paste is still held",
+			screen:       claudeIdleScreen("❯ \x1b[2m[Pasted text #1 +3 lines]\x1b[0m"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    false,
+			wantOK:       true,
+		},
+		{
+			name:         "real one-line draft is still held",
+			screen:       claudeIdleScreen("❯ please review this"),
+			placeholders: DefaultComposerPlaceholders,
+			wantEmpty:    false,
+			wantOK:       true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			empty, ok := ClaudeComposerEmpty(tt.screen, tt.placeholders)
+			if empty != tt.wantEmpty || ok != tt.wantOK {
+				t.Fatalf("ClaudeComposerEmpty = %v, %v; want %v, %v", empty, ok, tt.wantEmpty, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestEffectivePlaceholdersExtendsDefaults(t *testing.T) {
+	got := EffectivePlaceholders([]string{"Try again later", "Once fixed, resend your message.", ""})
+	if len(got) != 3 {
+		t.Fatalf("EffectivePlaceholders = %q, want 3 entries", got)
+	}
+	if !IsPostErrorResendPlaceholder(got[1]) {
+		t.Fatalf("expected post-error resend placeholder in defaults, got %q", got)
+	}
+	if empty, ok := ClaudeComposerEmpty(claudeIdleScreen("❯ \x1b[2mTry again later.\x1b[0m"), got); !empty || !ok {
+		t.Fatalf("extra placeholder = %v, %v; want true, true", empty, ok)
+	}
+	if empty, ok := ClaudeComposerEmpty(claudeIdleScreen("❯ \x1b[2mResend your message to try again\x1b[0m"), got); !empty || !ok {
+		t.Fatalf("built-in resend placeholder = %v, %v; want true, true", empty, ok)
+	}
+}
+
+func TestClaudeComposerPlaceholderDetection(t *testing.T) {
+	tests := []struct {
+		name          string
+		screen        string
+		wantMatched   bool
+		wantPostError bool
+	}{
+		{
+			name:          "dim resend placeholder",
+			screen:        claudeIdleScreen("❯ \x1b[2mResend your message to try again\x1b[0m"),
+			wantMatched:   true,
+			wantPostError: true,
+		},
+		{
+			name:          "plain resend placeholder with trailing period",
+			screen:        claudeIdleScreen("❯ Resend your message to try again."),
+			wantMatched:   true,
+			wantPostError: true,
+		},
+		{
+			name:          "once fixed placeholder is not post-error resend",
+			screen:        claudeIdleScreen("❯ \x1b[2mOnce fixed, resend your message\x1b[0m"),
+			wantMatched:   true,
+			wantPostError: false,
+		},
+		{
+			name:          "empty box has no placeholder",
+			screen:        claudeIdleScreen("❯ "),
+			wantMatched:   false,
+			wantPostError: false,
+		},
+		{
+			name:          "real draft has no placeholder",
+			screen:        claudeIdleScreen("❯ hello"),
+			wantMatched:   false,
+			wantPostError: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matched, ok := ClaudeComposerPlaceholder(tt.screen, DefaultComposerPlaceholders)
+			if ok != tt.wantMatched {
+				t.Fatalf("ClaudeComposerPlaceholder = %q, %v; want matched=%v", matched, ok, tt.wantMatched)
+			}
+			if got := ok && IsPostErrorResendPlaceholder(matched); got != tt.wantPostError {
+				t.Fatalf("IsPostErrorResendPlaceholder(%q) = %v, want %v", matched, got, tt.wantPostError)
+			}
+		})
+	}
+}

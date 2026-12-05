@@ -252,6 +252,10 @@ func TestComposerEmpty(t *testing.T) {
 		{name: "unknown kind unfocused", kind: "codex", focused: "false", empty: true},
 		{name: "dim placeholder on empty input", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2mOnce fixed, resend your message\x1b[0m"), empty: true},
 		{name: "known placeholder without style info", kind: "claude", focused: "false", screen: claudeScreen("❯ Once fixed, resend your message"), empty: true},
+		{name: "dim post-error resend placeholder", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2mResend your message to try again\x1b[0m"), empty: true},
+		{name: "post-error resend placeholder without style info", kind: "claude", focused: "false", screen: claudeScreen("❯ Resend your message to try again"), empty: true},
+		{name: "dim post-error resend placeholder with trailing period", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2mResend your message to try again.\x1b[0m"), empty: true},
+		{name: "claude scrolled post-error resend placeholder unfocused", kind: "claude", focused: "false", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ Resend your message to try again"), wantRecent: 1, empty: true},
 		{name: "placeholder plus typed text", kind: "claude", focused: "false", screen: claudeScreen("❯ Once fixed, resend your message extra"), reason: adapter.HoldDraft},
 		{name: "dim placeholder plus normal typed text", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2mOnce fixed, resend your message\x1b[0mhello"), reason: adapter.HoldDraft},
 		{name: "normal typed text", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[0mhello"), reason: adapter.HoldDraft},
@@ -294,6 +298,111 @@ func TestComposerEmpty(t *testing.T) {
 				t.Fatalf("recent reads = %d, want %d", recentReads, tt.wantRecent)
 			}
 		})
+	}
+}
+
+func TestComposerEmptyExtraPlaceholdersExtendDefaults(t *testing.T) {
+	const handle = "herdr:local/default/w2:p3"
+	tests := []struct {
+		name   string
+		screen string
+		empty  bool
+		reason string
+	}{
+		{name: "configured extra placeholder", screen: claudeScreen("❯ \x1b[2mTry sending again later\x1b[0m"), empty: true},
+		{name: "built-in once fixed still works", screen: claudeScreen("❯ \x1b[2mOnce fixed, resend your message\x1b[0m"), empty: true},
+		{name: "built-in resend to try again still works", screen: claudeScreen("❯ \x1b[2mResend your message to try again\x1b[0m"), empty: true},
+		{name: "real draft still held", screen: claudeScreen("❯ draft text"), reason: adapter.HoldDraft},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ad := &Adapter{
+				Placeholders: []string{"Try sending again later"},
+				Run: func(_ context.Context, args []string) (string, string, int, error) {
+					switch strings.Join(args, " ") {
+					case "agent list":
+						return agentList, "", 0, nil
+					case "agent read w2:p3 --source visible --format ansi":
+						return tt.screen, "", 0, nil
+					default:
+						t.Fatalf("unexpected command %q", args)
+						return "", "", 1, nil
+					}
+				},
+			}
+			empty, reason, err := ad.ComposerEmpty(context.Background(), handle)
+			if err != nil || empty != tt.empty || reason != tt.reason {
+				t.Fatalf("ComposerEmpty = %v, %q, %v; want %v, %q, nil", empty, reason, err, tt.empty, tt.reason)
+			}
+		})
+	}
+}
+
+func TestPostErrorResend(t *testing.T) {
+	const handle = "herdr:local/default/w2:p3"
+	tests := []struct {
+		name   string
+		kind   string
+		screen string
+		offset int
+		recent string
+		want   bool
+	}{
+		{name: "dim resend placeholder", kind: "claude", screen: claudeScreen("❯ \x1b[2mResend your message to try again\x1b[0m"), want: true},
+		{name: "dim resend placeholder with trailing period", kind: "claude", screen: claudeScreen("❯ \x1b[2mResend your message to try again.\x1b[0m"), want: true},
+		{name: "plain resend placeholder", kind: "claude", screen: claudeScreen("❯ Resend your message to try again"), want: true},
+		{name: "scrolled resend placeholder", kind: "claude", screen: "garbage\n", offset: 3, recent: claudeScreen("❯ Resend your message to try again"), want: true},
+		{name: "once fixed placeholder is false", kind: "claude", screen: claudeScreen("❯ \x1b[2mOnce fixed, resend your message\x1b[0m"), want: false},
+		{name: "empty box is false", kind: "claude", screen: claudeScreen("❯ "), want: false},
+		{name: "real draft is false", kind: "claude", screen: claudeScreen("❯ typing"), want: false},
+		{name: "dim collapsed paste is false", kind: "claude", screen: claudeScreen("❯ \x1b[2m[Pasted text #1 +3 lines]\x1b[0m"), want: false},
+		{name: "non-claude kind is false", kind: "codex", screen: claudeScreen("❯ Resend your message to try again"), want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			list := `{"result":{"agents":[{"pane_id":"w2:p3","agent":"` + tt.kind +
+				`","agent_status":"idle","focused":false,"agent_session":{"value":"default"}}]}}`
+			ad := &Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+				switch strings.Join(args, " ") {
+				case "agent list":
+					return list, "", 0, nil
+				case "agent read w2:p3 --source visible --format ansi":
+					return tt.screen, "", 0, nil
+				case "pane get w2:p3":
+					return paneGet(tt.offset, false, false)
+				case "agent read w2:p3 --source recent":
+					return tt.recent, "", 0, nil
+				default:
+					t.Fatalf("unexpected command %q", args)
+					return "", "", 1, nil
+				}
+			}}
+			got, err := ad.PostErrorResend(context.Background(), handle)
+			if err != nil || got != tt.want {
+				t.Fatalf("PostErrorResend = %v, %v; want %v, nil", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestProbeTreatsPostErrorPlaceholderAsEmpty(t *testing.T) {
+	const handle = "herdr:local/default/w2:p3"
+	ad := &Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+		switch strings.Join(args, " ") {
+		case "agent list":
+			return agentList, "", 0, nil
+		case "agent read w2:p3 --source recent":
+			return "earlier output\n", "", 0, nil
+		case "agent read w2:p3 --source visible":
+			return claudeScreen("❯ Resend your message to try again"), "", 0, nil
+		default:
+			t.Fatalf("unexpected command %q", args)
+			return "", "", 1, nil
+		}
+	}}
+	_, composer, unreadable, err := ad.Probe(context.Background(), handle, "[agentbus m-1")
+	if err != nil || unreadable || composer != "" {
+		t.Fatalf("Probe = composer %q, unreadable %v, err %v; want empty composer", composer, unreadable, err)
 	}
 }
 
