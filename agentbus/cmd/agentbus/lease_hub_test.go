@@ -148,7 +148,7 @@ func TestLeaseClaimUsesTheTunnelWhenTheRuntimeDirCannotBeChmodded(t *testing.T) 
 	if code != 0 {
 		t.Fatalf("claim = %d\nstdout %s\nstderr %s", code, stdout, stderr)
 	}
-	if !strings.HasPrefix(stdout, "granted until ") {
+	if !strings.HasPrefix(stdout, "granted linux2:"+h.repo+" until ") {
 		t.Fatalf("claim = %q", stdout)
 	}
 	if h.usedSSH() {
@@ -162,10 +162,10 @@ func TestLeaseHubTunnelClaimAndReleaseRunGitHere(t *testing.T) {
 	hubEnv := h.startHubDaemon(t)
 	key := "linux2:" + h.repo
 
-	if out := h.mustLease(t, "w1:p1", "claim", "--for", "40m"); !strings.HasPrefix(out, "granted until ") {
+	if out := h.mustLease(t, "w1:p1", "claim", "--for", "40m"); !strings.HasPrefix(out, "granted "+key+" until ") {
 		t.Fatalf("claim = %q", out)
 	}
-	if out := h.mustLease(t, "w1:p2", "claim", "--for", "20m"); !strings.HasPrefix(out, "queued, position 1") {
+	if out := h.mustLease(t, "w1:p2", "claim", "--for", "20m"); !strings.HasPrefix(out, "queued for "+key+", position 1") {
 		t.Fatalf("second claim = %q", out)
 	}
 	st := hubStatus(t, hubEnv)
@@ -180,7 +180,7 @@ func TestLeaseHubTunnelClaimAndReleaseRunGitHere(t *testing.T) {
 	h.pushUpstream(t, "up.txt")
 
 	out := h.mustLease(t, "w1:p1", "release")
-	for _, want := range []string{"switched feature -> main\n", "pulled: ", "released; granted to " + hubBob} {
+	for _, want := range []string{"switched feature -> main\n", "pulled: ", "released " + key + "; granted to " + hubBob} {
 		if !strings.Contains(out, want) {
 			t.Errorf("release output is missing %q:\n%s", want, out)
 		}
@@ -260,15 +260,16 @@ func TestLeaseHubResumeFromAPlainPane(t *testing.T) {
 			t.Parallel()
 			h := newHubLeaseWorld(t).plainPane()
 			hubEnv := route.start(h, t)
+			key := "linux2:" + h.repo
 			h.mustLease(t, "w1:p3", "pause")
-			if out := h.mustLease(t, "w1:p2", "claim", "--for", "20m"); !strings.HasPrefix(out, "queued, position 1") {
+			if out := h.mustLease(t, "w1:p2", "claim", "--for", "20m"); !strings.HasPrefix(out, "queued for "+key+", position 1") {
 				t.Fatalf("claim under the pause = %q", out)
 			}
 			h.git(t, h.repo, "switch", "-q", "-c", "feature")
 			h.pushUpstream(t, "up.txt")
 
 			out := h.mustLease(t, "w1:p3", "resume")
-			for _, want := range []string{"switched feature -> main\n", "pulled: ", "resumed; granted to " + hubBob} {
+			for _, want := range []string{"switched feature -> main\n", "pulled: ", "resumed " + key + "; granted to " + hubBob} {
 				if !strings.Contains(out, want) {
 					t.Errorf("resume output is missing %q:\n%s", want, out)
 				}
@@ -286,7 +287,7 @@ func TestLeaseHubResumeFromAPlainPane(t *testing.T) {
 			// With nobody waiting, the checkout becomes free.
 			h.mustLease(t, "w1:p2", "release")
 			h.mustLease(t, "w1:p3", "pause")
-			if out := h.mustLease(t, "w1:p3", "resume"); !strings.Contains(out, "resumed; checkout free") {
+			if out := h.mustLease(t, "w1:p3", "resume"); !strings.Contains(out, "resumed "+key+"; checkout free") {
 				t.Fatalf("resume with nobody waiting = %q", out)
 			}
 			if st := hubStatus(t, hubEnv); st[0].State != lease.StateFree || st[0].Holder != nil {
@@ -468,7 +469,7 @@ func TestLeaseHubSSHReleaseRunsGitHereAndSendsOnlyFacts(t *testing.T) {
 	h.git(t, h.repo, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
 
 	code, out, stderr := h.lease(t, "w1:p1", "release")
-	if code != 0 || !strings.Contains(out, "switched feature -> main\npull failed: ") || !strings.Contains(out, "released; checkout free") {
+	if code != 0 || !strings.Contains(out, "switched feature -> main\npull failed: ") || !strings.Contains(out, "released "+key+"; checkout free") {
 		t.Fatalf("release = %d\nstdout %s\nstderr %s", code, out, stderr)
 	}
 	if branch := h.git(t, h.repo, "branch", "--show-current"); branch != "main" {

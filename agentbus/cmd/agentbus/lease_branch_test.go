@@ -20,7 +20,7 @@ func TestLeaseClaimNamesTheBranch(t *testing.T) {
 	stop := startDaemon(t, w.dirs, w.cfg)
 	defer stop()
 
-	if out := w.mustLease(t, "p1", "claim", "--for", "40m"); !strings.HasPrefix(out, "granted until ") || !strings.HasSuffix(out, "; checkout on main\n") {
+	if out := w.mustLease(t, "p1", "claim", "--for", "40m"); !strings.HasPrefix(out, "granted local:"+w.repo+" until ") || !strings.HasSuffix(out, "; checkout on main\n") {
 		t.Fatalf("claim = %q", out)
 	}
 	w.mustLease(t, "p1", "release")
@@ -114,7 +114,7 @@ func TestLeaseClaimWhenTheBranchCannotBeRead(t *testing.T) {
 	t.Cleanup(func() { currentBranch = orig })
 
 	out := w.mustLease(t, "p1", "claim", "--for", "40m")
-	if !strings.HasPrefix(out, "granted until ") || strings.Contains(out, "checkout") || strings.Count(out, "\n") != 1 {
+	if !strings.HasPrefix(out, "granted local:"+w.repo+" until ") || strings.Contains(out, "; checkout") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("claim = %q", out)
 	}
 	if out := w.mustLease(t, "p1", "claim", "--for", "40m", "--json"); strings.Contains(out, `"branch"`) {

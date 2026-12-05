@@ -68,7 +68,7 @@ func TestLeaseReleaseSwitchesPullsAndWakesTheNextWaiter(t *testing.T) {
 	w.pushUpstream(t, "up.txt")
 
 	out := w.mustLease(t, "p1", "release")
-	for _, want := range []string{"switched feature -> main\n", "pulled: ", "released; granted to " + leaseBob} {
+	for _, want := range []string{"switched feature -> main\n", "pulled: ", "released local:" + w.repo + "; granted to " + leaseBob} {
 		if !strings.Contains(out, want) {
 			t.Errorf("release output is missing %q:\n%s", want, out)
 		}
@@ -155,7 +155,7 @@ func TestLeaseReleaseStillReleasesWhenThePullFails(t *testing.T) {
 	}
 
 	code, stdout, stderr := w.lease(t, "p1", "release")
-	if code != 0 || !strings.Contains(stdout, "already on main\npull failed: ") || !strings.Contains(stdout, "released; granted to "+leaseBob) {
+	if code != 0 || !strings.Contains(stdout, "already on main\npull failed: ") || !strings.Contains(stdout, "released local:"+w.repo+"; granted to "+leaseBob) {
 		t.Fatalf("release with a failed pull = %d\nstdout %s\nstderr %s", code, stdout, stderr)
 	}
 	if status := w.mustLease(t, "p1", "status"); !strings.Contains(status, "holder: "+leaseBob) {
@@ -275,7 +275,7 @@ func TestLeaseReleaseReportsTheSwitchAndTheFastForward(t *testing.T) {
 
 		if !asJSON {
 			out := w.mustLease(t, "p1", "release")
-			want := "switched feature/x -> main\npulled: fast-forward " + before + ".." + after + "\nreleased; checkout free\n"
+			want := "switched feature/x -> main\npulled: fast-forward " + before + ".." + after + "\nreleased local:" + w.repo + "; checkout free\n"
 			if out != want {
 				t.Fatalf("release =\n%s\nwant\n%s", out, want)
 			}
@@ -298,7 +298,7 @@ func TestLeaseReleaseOnTheDefaultBranchUpToDate(t *testing.T) {
 
 	w.mustLease(t, "p1", "claim", "--for", "40m")
 	out := w.mustLease(t, "p1", "release")
-	if want := "already on main\npulled: already up to date\nreleased; checkout free\n"; out != want {
+	if want := "already on main\npulled: already up to date\nreleased local:" + w.repo + "; checkout free\n"; out != want {
 		t.Fatalf("release =\n%s\nwant\n%s", out, want)
 	}
 

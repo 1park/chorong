@@ -53,7 +53,7 @@ func TestLeasePauseWhileAnAgentHoldsAsksItToRelease(t *testing.T) {
 	w.mustLease(t, "p1", "claim", "--for", "40m")
 	w.mustLease(t, "p2", "claim", "--for", "20m", "--urgent")
 	out := w.mustLease(t, "p5", "pause")
-	if !strings.Contains(out, "queued, position 1") || !strings.Contains(out, "asked "+leaseAlice) {
+	if !strings.Contains(out, "queued for local:"+w.repo+", position 1") || !strings.Contains(out, "asked "+leaseAlice) {
 		t.Fatalf("pause = %q", out)
 	}
 	var st lease.Status
@@ -144,7 +144,7 @@ func TestLeaseResumeAsIsLeavesTheBranchAndGrantsTheNextWaiter(t *testing.T) {
 	w.mustLease(t, "p2", "claim", "--for", "20m")
 	w.git(t, w.repo, "switch", "-q", "-c", "feature")
 	out := w.mustLease(t, "p5", "resume", "--as-is")
-	if !strings.Contains(out, "kept feature as is; no switch or pull\n") || !strings.Contains(out, "resumed; granted to "+leaseBob) || strings.Contains(out, "pulled") {
+	if !strings.Contains(out, "kept feature as is; no switch or pull\n") || !strings.Contains(out, "resumed local:"+w.repo+"; granted to "+leaseBob) || strings.Contains(out, "pulled") {
 		t.Fatalf("resume --as-is = %q", out)
 	}
 	if branch := w.git(t, w.repo, "branch", "--show-current"); branch != "feature" {
@@ -174,7 +174,7 @@ func TestLeaseResumeSwitchesToTheDefaultBranch(t *testing.T) {
 	w.mustLease(t, "p5", "pause")
 	w.git(t, w.repo, "switch", "-q", "-c", "feature")
 	out := w.mustLease(t, "p5", "resume")
-	if !strings.Contains(out, "switched feature -> main\npulled: already up to date\nresumed; checkout free\n") {
+	if !strings.Contains(out, "switched feature -> main\npulled: already up to date\nresumed local:"+w.repo+"; checkout free\n") {
 		t.Fatalf("resume = %q", out)
 	}
 	w.assertCleanOnMain(t)

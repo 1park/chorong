@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -220,16 +222,17 @@ func TestLeaseClaimQueueLeaveExtendCheck(t *testing.T) {
 	stop := startDaemon(t, w.dirs, w.cfg)
 	defer stop()
 
-	if out := w.mustLease(t, "p1", "claim", "--for", "40m", "--why", "issue 623"); !strings.HasPrefix(out, "granted until ") {
+	key := "local:" + w.repo
+	if out := w.mustLease(t, "p1", "claim", "--for", "40m", "--why", "issue 623"); !strings.HasPrefix(out, "granted "+key+" until ") {
 		t.Fatalf("first claim = %q", out)
 	}
-	if out := w.mustLease(t, "p2", "claim", "--for", "20m"); !strings.HasPrefix(out, "queued, position 1 (holder "+leaseAlice+", bid ends ") {
+	if out := w.mustLease(t, "p2", "claim", "--for", "20m"); !strings.HasPrefix(out, "queued for "+key+", position 1 (holder "+leaseAlice+", bid ends ") {
 		t.Fatalf("second claim = %q", out)
 	}
-	if out := w.mustLease(t, "p3", "claim", "--for", "5m", "--urgent"); !strings.HasPrefix(out, "queued, position 1 ") {
+	if out := w.mustLease(t, "p3", "claim", "--for", "5m", "--urgent"); !strings.HasPrefix(out, "queued for "+key+", position 1 ") {
 		t.Fatalf("urgent claim = %q", out)
 	}
-	if out := w.mustLease(t, "p2", "claim", "--for", "25m"); !strings.HasPrefix(out, "queued, position 2 ") {
+	if out := w.mustLease(t, "p2", "claim", "--for", "25m"); !strings.HasPrefix(out, "queued for "+key+", position 2 ") {
 		t.Fatalf("reclaim = %q", out)
 	}
 	status := w.mustLease(t, "p1", "status")
@@ -572,7 +575,7 @@ func TestLeaseQueuedClaimPrintsHolderLine(t *testing.T) {
 	}
 
 	claimOut := w.mustLease(t, "p2", "claim", "--for", "20m")
-	if !strings.Contains(claimOut, "queued, position 1") {
+	if !strings.Contains(claimOut, "queued for local:"+w.repo+", position 1") {
 		t.Fatalf("queued claim = %q", claimOut)
 	}
 	if !strings.Contains(claimOut, wantHolderLine) {
@@ -582,5 +585,216 @@ func TestLeaseQueuedClaimPrintsHolderLine(t *testing.T) {
 	code, _, stderr := w.lease(t, "p2", "check")
 	if code != 1 || !strings.Contains(stderr, "pane gone") || !strings.Contains(stderr, "overdue by 10m") {
 		t.Fatalf("denied check = %d %q", code, stderr)
+	}
+}
+
+func TestLeasePathForeignMachinePrefixIsRefused(t *testing.T) {
+	w := newLeaseWorld(t).userPane()
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	t.Chdir(w.repo)
+
+	foreign := "mac:/Users/u/repo"
+	wantErr := foreign + " is a lease on mac; run the command on mac"
+	cases := []struct {
+		pane string
+		args []string
+		want int
+	}{
+		{"p1", []string{"claim", "--for", "40m", "--path", foreign}, 1},
+		{"p1", []string{"release", "--path", foreign}, 1},
+		{"p1", []string{"extend", "--for", "10m", "--path", foreign}, 1},
+		{"p1", []string{"leave", "--path", foreign}, 1},
+		{"p1", []string{"adopt", "--path", foreign}, 1},
+		{"p5", []string{"pause", "--path", foreign}, 1},
+		{"p5", []string{"resume", "--path", foreign}, 1},
+		{"p1", []string{"status", "--path", foreign}, 1},
+		{"p1", []string{"status", "--guarded", "--path", foreign}, 1},
+		{"p5", []string{"unshare", "p2", "--path", foreign}, 1},
+		{"p1", []string{"check", "--path", foreign}, checkError},
+	}
+	for _, tc := range cases {
+		code, _, stderr := runCmd(append([]string{"lease"}, tc.args...), w.as(tc.pane))
+		if code != tc.want || !strings.Contains(stderr, wantErr) {
+			t.Errorf("lease %v = %d %q; want %d containing %q", tc.args, code, stderr, tc.want, wantErr)
+		}
+	}
+	// None of the refused commands touched the local checkout's lease.
+	if status := w.mustLease(t, "p1", "status"); !strings.Contains(status, "local:"+w.repo+": free") {
+		t.Fatalf("local status after foreign --path commands:\n%s", status)
+	}
+
+	// local:<abs path> works on the hub (local machine).
+	code, stdout, stderr := runCmd([]string{"lease", "claim", "--for", "40m", "--path", "local:" + w.repo}, w.as("p1"))
+	if code != 0 || !strings.HasPrefix(stdout, "granted local:"+w.repo+" until ") {
+		t.Fatalf("claim with local: prefix = %d\nstdout %q\nstderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = runCmd([]string{"lease", "status", "--guarded", "--path", "local:" + w.repo}, w.as("p1"))
+	if code != 0 || stdout != "local:"+w.repo+"\n" {
+		t.Fatalf("status --guarded with local: prefix = %d %q %q", code, stdout, stderr)
+	}
+
+	// In hub mode, this machine's own prefix works, while foreign and local: are refused.
+	cfgPath, err := config.Path(w.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, cfgPath, []byte(`lease_checkouts = ["`+w.repo+`"]`+"\nhub = \"me@hub\"\nmachine = \"linux2\"\n"))
+	code, stdout, stderr = runCmd([]string{"lease", "status", "--guarded", "--path", "linux2:" + w.repo}, w.as("p1"))
+	if code != 0 || stdout != "linux2:"+w.repo+"\n" {
+		t.Fatalf("hub status --guarded with own prefix = %d %q %q", code, stdout, stderr)
+	}
+	for _, bad := range []struct {
+		key, machine string
+	}{
+		{"mac:/Users/u/repo", "mac"},
+		{"local:" + w.repo, "local"},
+	} {
+		code, _, stderr := runCmd([]string{"lease", "status", "--guarded", "--path", bad.key}, w.as("p1"))
+		want := bad.key + " is a lease on " + bad.machine + "; run the command on " + bad.machine
+		if code != 1 || !strings.Contains(stderr, want) {
+			t.Errorf("hub status --guarded --path %s = %d %q; want 1 containing %q", bad.key, code, stderr, want)
+		}
+	}
+}
+
+func TestLeasePathNonexistentIsRefused(t *testing.T) {
+	w := newLeaseWorld(t).userPane()
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	t.Chdir(w.repo)
+
+	for _, missing := range []struct {
+		arg  string
+		want string
+	}{
+		{"no-such-dir", "no-such-dir does not exist"},
+		{filepath.Join(w.repo, "no-such-dir"), filepath.Join(w.repo, "no-such-dir") + " does not exist"},
+		{"local:" + filepath.Join(w.repo, "no-such-dir"), filepath.Join(w.repo, "no-such-dir") + " does not exist"},
+	} {
+		cases := []struct {
+			pane string
+			args []string
+		}{
+			{"p1", []string{"claim", "--for", "40m", "--path", missing.arg}},
+			{"p1", []string{"release", "--path", missing.arg}},
+			{"p1", []string{"extend", "--for", "10m", "--path", missing.arg}},
+			{"p1", []string{"leave", "--path", missing.arg}},
+			{"p1", []string{"adopt", "--path", missing.arg}},
+			{"p5", []string{"pause", "--path", missing.arg}},
+			{"p5", []string{"resume", "--path", missing.arg}},
+			{"p1", []string{"status", "--path", missing.arg}},
+			{"p1", []string{"status", "--guarded", "--path", missing.arg}},
+			{"p5", []string{"unshare", "p2", "--path", missing.arg}},
+		}
+		for _, tc := range cases {
+			code, _, stderr := runCmd(append([]string{"lease"}, tc.args...), w.as(tc.pane))
+			if code != 1 || !strings.Contains(stderr, missing.want) {
+				t.Errorf("lease %v = %d %q; want 1 containing %q", tc.args, code, stderr, missing.want)
+			}
+		}
+	}
+	if status := w.mustLease(t, "p1", "status"); !strings.Contains(status, "local:"+w.repo+": free") {
+		t.Fatalf("local status after nonexistent --path commands:\n%s", status)
+	}
+
+	// lease check keeps resolving through ancestors for files not created yet.
+	uncreated := filepath.Join(w.repo, "newdir", "future.go")
+	if code, _, stderr := runCmd([]string{"lease", "check", "--path", uncreated}, w.as("p1")); code != checkDenied || !strings.Contains(stderr, "nobody holds local:"+w.repo) {
+		t.Fatalf("check uncreated file while free = %d %q", code, stderr)
+	}
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+	if code, _, stderr := runCmd([]string{"lease", "check", "--path", uncreated}, w.as("p1")); code != checkAllowed || stderr != "" {
+		t.Fatalf("check uncreated file while held = %d %q", code, stderr)
+	}
+}
+
+func TestLeaseReleaseWithRefusedPathNeverPulls(t *testing.T) {
+	w := newLeaseWorld(t)
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	t.Chdir(w.repo)
+
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+	w.git(t, w.repo, "switch", "-q", "-c", "feature")
+	w.pushUpstream(t, "up.txt")
+
+	for _, tc := range []struct {
+		arg  string
+		want string
+	}{
+		{"mac:/Users/u/repo", "mac:/Users/u/repo is a lease on mac; run the command on mac"},
+		{"no-such-dir", "no-such-dir does not exist"},
+	} {
+		code, stdout, stderr := runCmd([]string{"lease", "release", "--path", tc.arg}, w.as("p1"))
+		if code != 1 || stdout != "" || !strings.Contains(stderr, tc.want) {
+			t.Fatalf("release --path %s = %d\nstdout %q\nstderr %q", tc.arg, code, stdout, stderr)
+		}
+		if branch := w.git(t, w.repo, "branch", "--show-current"); branch != "feature" {
+			t.Fatalf("refused release --path %s switched branch to %q", tc.arg, branch)
+		}
+		if _, err := os.Stat(filepath.Join(w.repo, "up.txt")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("refused release --path %s pulled upstream file: %v", tc.arg, err)
+		}
+		if status := w.mustLease(t, "p1", "status"); !strings.Contains(status, "local:"+w.repo+": held") || !strings.Contains(status, "holder: "+leaseAlice) {
+			t.Fatalf("refused release --path %s changed lease:\n%s", tc.arg, status)
+		}
+	}
+}
+
+func TestLeaseOutputNamesTheCheckoutKey(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	key := "local:" + w.repo
+
+	claimOut := w.mustLease(t, "p1", "claim", "--for", "40m")
+	if !strings.HasPrefix(claimOut, "granted "+key+" until ") {
+		t.Fatalf("claim granted = %q, want prefix %q", claimOut, "granted "+key+" until ")
+	}
+	queuedOut := w.mustLease(t, "p2", "claim", "--for", "20m")
+	if !strings.HasPrefix(queuedOut, "queued for "+key+", position 1 ") {
+		t.Fatalf("claim queued = %q, want prefix %q", queuedOut, "queued for "+key+", position 1 ")
+	}
+	statusOut := w.mustLease(t, "p1", "status")
+	if !strings.HasPrefix(statusOut, key+": held\n") {
+		t.Fatalf("status = %q, want prefix %q", statusOut, key+": held\n")
+	}
+	relGranted := w.mustLease(t, "p1", "release")
+	if !strings.Contains(relGranted, "released "+key+"; granted to "+leaseBob+"\n") {
+		t.Fatalf("release (granted) = %q", relGranted)
+	}
+	relFree := w.mustLease(t, "p2", "release")
+	if !strings.Contains(relFree, "released "+key+"; checkout free\n") {
+		t.Fatalf("release (free) = %q", relFree)
+	}
+}
+
+func TestParseLeaseKey(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		raw         string
+		wantMachine string
+		wantPath    string
+		wantOK      bool
+	}{
+		{name: "foreign machine key", raw: "mac:/Users/u/repo", wantMachine: "mac", wantPath: "/Users/u/repo", wantOK: true},
+		{name: "local key", raw: "local:/home/u/repo", wantMachine: "local", wantPath: "/home/u/repo", wantOK: true},
+		{name: "absolute path with colon", raw: "/tmp/a:b/repo", wantOK: false},
+		{name: "relative path with slash before colon", raw: "a/b:/repo", wantOK: false},
+		{name: "empty machine", raw: ":/repo", wantOK: false},
+		{name: "machine with relative path", raw: "mac:rel/path", wantOK: false},
+		{name: "plain absolute path", raw: "/home/u/repo", wantOK: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			machine, path, ok := parseLeaseKey(tc.raw)
+			if ok != tc.wantOK || machine != tc.wantMachine || path != tc.wantPath {
+				t.Errorf("parseLeaseKey(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.raw, machine, path, ok, tc.wantMachine, tc.wantPath, tc.wantOK)
+			}
+		})
 	}
 }

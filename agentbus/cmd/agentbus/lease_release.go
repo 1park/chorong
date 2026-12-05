@@ -119,9 +119,9 @@ func handBack(h handOff, call func(op string) (*lease.Reply, bool), f leaseFlags
 		fmt.Fprintf(stdout, "skipped %s (pane gone)\n", handle)
 	}
 	if r.Granted != "" {
-		fmt.Fprintf(stdout, "%s; granted to %s\n", h.verb, who(r.Granted, r.Lease.Holder.Name))
+		fmt.Fprintf(stdout, "%s %s; granted to %s\n", h.verb, largs.Checkout, who(r.Granted, r.Lease.Holder.Name))
 	} else {
-		fmt.Fprintf(stdout, "%s; checkout free\n", h.verb)
+		fmt.Fprintf(stdout, "%s %s; checkout free\n", h.verb, largs.Checkout)
 	}
 	return 0
 }

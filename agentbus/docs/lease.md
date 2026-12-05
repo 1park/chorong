@@ -14,6 +14,9 @@ lease_checkouts = ["/home/u/src/repo"]
 Every `lease` subcommand but `hook` and `install-hook` takes `--path` (default: the current
 directory, resolved to its git top-level) and `--json`. The checkout
 key is `<machine>:<git top-level>`, such as `local:/home/u/src/repo`.
+`--path` must exist for every subcommand except `check` (which resolves through
+ancestors for files not created yet). A `<machine>:<abs path>` key uses the path
+when `<machine>` is this machine (`local` on the hub) and is refused otherwise.
 A path outside every guarded checkout, or in a separate repository or
 worktree nested inside one, is not guarded.
 
@@ -33,7 +36,7 @@ agentbus lease install-hook
 
 | Subcommand | What it does |
 |------------|--------------|
-| `claim --for <d> [--urgent] [--why <text>]` | Take a free checkout, or join its queue. Never blocks. Prints `granted until HH:MM; checkout on <branch>` (or `checkout at <sha> (detached)`) or `queued, position N (holder X, bid ends HH:MM, ...)` followed by the same `holder:` line `status` prints (showing pane state and overdue time). Re-claimed by the same holder within 1 hour of a release that switched branches, it adds `(you were on <branch> when you released at HH:MM)`; `--json` adds `branch` and `previous_branch`. |
+| `claim --for <d> [--urgent] [--why <text>]` | Take a free checkout, or join its queue. Never blocks. Prints `granted <checkout> until HH:MM; checkout on <branch>` (or `checkout at <sha> (detached)`) or `queued for <checkout>, position N (holder X, bid ends HH:MM, ...)` followed by the same `holder:` line `status` prints (showing pane state and overdue time). Re-claimed by the same holder within 1 hour of a release that switched branches, it adds `(you were on <branch> when you released at HH:MM)`; `--json` adds `branch` and `previous_branch`. |
 | `extend --for <d>` | Holder only. Move the soft deadline to now plus `--for`. |
 | `leave` | Leave the queue. |
 | `status [--all]`, `status --guarded` | Holder (with live pane state `busy`, `idle`, `gone`, or `unknown`, bid end, and `overdue by X`), state, and queue. `--all` lists every checkout the daemon has seen. `--guarded` only tells whether `--path` is in a guarded checkout, from this machine's `lease_checkouts`, without contacting the daemon or hub; it exits 0 either way, and `--json` prints `{"guarded": true, "checkout": "<key>"}` or `{"guarded": false}`. Tools such as prsync use it to skip unguarded checkouts. |

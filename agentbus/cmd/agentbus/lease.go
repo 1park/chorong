@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -37,9 +38,9 @@ const (
 // leaseFlagsHelp is the lease command's help: its subcommands and flags.
 const leaseFlagsHelp = `claim --for <duration> [--urgent] [--why <text>]
          take the checkout if it is free, else join the queue; never
-         blocks. Prints "granted until HH:MM; checkout on <branch>"
+         blocks. Prints "granted <checkout> until HH:MM; checkout on <branch>"
          ("checkout at <sha> (detached)"; left out when git cannot
-         tell) or "queued, position N (holder X, bid ends HH:MM, ...)"
+         tell) or "queued for <checkout>, position N (holder X, bid ends HH:MM, ...)"
          followed by the same holder line status prints (pane state and
          overdue time). The
          same holder granted again within 1h of a release that switched
@@ -158,7 +159,9 @@ install-hook [--write]
 
 Every subcommand but hook and install-hook:
 --path <path>  the checkout (default: the current directory), resolved to
-               its git top-level, which must be in lease_checkouts
+               its git top-level, which must be in lease_checkouts; must exist
+               (except for check). A <machine>:<abs path> key for this machine
+               uses the path; another machine's key is refused
 --json         print JSON (default: false, text)
 
 Hub mode (hub and machine set): lease_checkouts, git and the process
@@ -443,27 +446,25 @@ func leaseArgs(sub string, f leaseFlags, env []string, stdout, stderr io.Writer)
 // An empty key comes with the exit code: check passes an unguarded
 // path, the rest refuse it.
 func leaseKey(sub string, f leaseFlags, cfg config.Config, env []string, stdout, stderr io.Writer) (string, int) {
-	path, err := leasePath(f)
+	failed := 1
+	if sub == "check" {
+		failed = checkError
+	}
+	path, err := resolveLeasePath(sub, f, cfg, env)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus lease %s: %s\n", sub, err)
-		return "", 1
+		return "", failed
 	}
 	root, err := checkout.Resolve(path, cfg.LeaseCheckouts, env)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus lease %s: %s\n", sub, err)
-		if sub == "check" {
-			return "", checkError
-		}
-		return "", 1
+		return "", failed
 	}
 	if root != "" {
 		machine, err := leaseMachine(cfg, env)
 		if err != nil {
 			fmt.Fprintf(stderr, "agentbus lease %s: %s\n", sub, err)
-			if sub == "check" {
-				return "", checkError
-			}
-			return "", 1
+			return "", failed
 		}
 		return machine + ":" + root, 0
 	}
@@ -478,16 +479,49 @@ func leaseKey(sub string, f leaseFlags, cfg config.Config, env []string, stdout,
 	return "", 1
 }
 
-// leasePath is --path, or the current directory.
-func leasePath(f leaseFlags) (string, error) {
-	if f.path != "" {
-		return f.path, nil
+// parseLeaseKey splits a <machine>:<abs path> checkout key passed to --path.
+// A local path that happens to contain a colon (such as /tmp/a:b) does not
+// match because the prefix before the colon is empty or contains a slash.
+func parseLeaseKey(raw string) (string, string, bool) {
+	machine, path, ok := strings.Cut(raw, ":")
+	if !ok || machine == "" || strings.Contains(machine, "/") || !filepath.IsAbs(path) {
+		return "", "", false
 	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("current directory: %w", err)
+	return machine, path, true
+}
+
+// resolveLeasePath returns the local path --path names, or the current
+// directory when --path is omitted. It recognises <machine>:<abs path> keys
+// explicitly (using the path for this machine and refusing keys on another
+// machine) and rejects nonexistent paths for every subcommand except check.
+func resolveLeasePath(sub string, f leaseFlags, cfg config.Config, env []string) (string, error) {
+	if f.path == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("current directory: %w", err)
+		}
+		return wd, nil
 	}
-	return wd, nil
+	path := f.path
+	if machine, target, ok := parseLeaseKey(path); ok {
+		thisMachine, err := leaseMachine(cfg, env)
+		if err != nil {
+			return "", err
+		}
+		if machine != thisMachine {
+			return "", fmt.Errorf("%s is a lease on %s; run the command on %s", path, machine, machine)
+		}
+		path = target
+	}
+	if sub != "check" {
+		if _, err := os.Stat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("%s does not exist", path)
+			}
+			return "", err
+		}
+	}
+	return path, nil
 }
 
 type guardedJSON struct {
@@ -507,7 +541,7 @@ func leaseGuarded(f leaseFlags, env []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	path, err := leasePath(f)
+	path, err := resolveLeasePath("status", f, cfg, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -563,7 +597,7 @@ func printLease(sub string, f leaseFlags, r lease.Reply, branch string, env []st
 	s := r.Lease
 	switch r.Result {
 	case lease.ResultGranted:
-		line := "granted until " + clock(s.Holder.Deadline)
+		line := "granted " + s.Checkout + " until " + clock(s.Holder.Deadline)
 		if on := lease.OnBranch(branch); on != "" {
 			line += "; " + on
 		}
@@ -576,7 +610,7 @@ func printLease(sub string, f leaseFlags, r lease.Reply, branch string, env []st
 		fmt.Fprintln(stdout, line)
 	case lease.ResultQueued:
 		now := replyNow(r)
-		line := fmt.Sprintf("queued, position %d (holder %s)", r.Position, holderLabel(s.Holder, now))
+		line := fmt.Sprintf("queued for %s, position %d (holder %s)", s.Checkout, r.Position, holderLabel(s.Holder, now))
 		if r.Asked != "" {
 			line += "; asked " + r.Asked + " to finish up and release"
 		}
