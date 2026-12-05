@@ -220,8 +220,8 @@ that hub for one invocation.
 | `decide ask`                     | File a question for a human to answer.                                           |
 | `decide list`                    | List items in one state. `--snoozed`, `--off-line`, or `--undelivered` filters.  |
 | `decide show`                    | Print one item, or one human message by `<item>@<time>` cite. `--json` adds `ownerLocation`. |
-| `decide verify`                  | Exit 0 only when the item is answered by the human via the UI, printing `<item>@<time>` and the answer. |
-| `decide forward`                 | Verify an answer and forward its text and cite key to `--to <agent>` via the configured backend. |
+| `decide verify`                  | Exit 0 only for a human UI answer (`answered` or `done`) or a human UI message (`<item>@<time>` or `--last-human`), printing `<item>@<time>` and the text. |
+| `decide forward`                 | Verify an answer or human message (`<id>`, `<item>@<time>`, or `<id> --last-human`) and forward its text and cite key to `--to <agent>` via the configured backend. |
 | `decide withdraw`                | Withdraw an item and store the reason.                                           |
 | `decide done`                    | Mark an item done and store the outcome. `--via ui`: inbox.                      |
 | `decide answer`                  | Record an answer. `--via ui` is for the inbox and Emacs.                         |

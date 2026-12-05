@@ -13,15 +13,17 @@ values. This file is the rest of the rule.
   an error.
 
 Only the human front ends pass `--via ui`. Agents do not pass it. A
-tool that must act only on an answer given in the inbox or Emacs
-checks that `via` is `ui`, or runs `decide verify [--json] <id>` (which
-exits 0 only when the item is answered by the human via the UI, printing
-the `<item>@<answer time>` cite key and answer) or
-`decide forward <id> --to <agent>` (which forwards the answer with its
-cite key only after passing the same check). Answer notifications to the
-owner include `verified: human/ui` and `cite: <item>@<answer time>` in
-the thread header only when the answer passes that check. An answer
-stored before `via` existed has
+tool that must act only on an answer or message given in the inbox or
+Emacs checks that `via` is `ui`, or runs
+`decide verify [--json] [--last-human] <id|item@time>` (which exits 0
+only for a human UI answer in `answered` or `done` state, or for a human
+UI message cited by `<item>@<time>` or selected with `--last-human`,
+printing the `<item>@<time>` cite key and text, and including `state` in
+`--json`) or `decide forward [--last-human] <id|item@time> --to <agent>`
+(which forwards the text with its cite key only after passing the same
+check). Answer notifications to the owner include `verified: human/ui`
+and `cite: <item>@<answer time>` in the thread header only when the
+answer passes that check. An answer stored before `via` existed has
 no `via` in its JSON and does not count as `ui`. Hub mode forwards
 `--via` unchanged, so an answer from a hub client keeps its `via`.
 

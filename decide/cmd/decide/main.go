@@ -138,8 +138,8 @@ func usage(w io.Writer) {
   decide backfill [--yes]
   decide list [--state open|answered|done|withdrawn] [--snoozed] [--off-line] [--undelivered] [--json]
   decide show [--json] <id|item@time>
-  decide verify [--json] <id>
-  decide forward [--json] <id> --to <agent>
+  decide verify [--json] [--last-human] <id|item@time>
+  decide forward [--json] [--last-human] <id|item@time> --to <agent>
   decide withdraw [--json] <id> <reason>
   decide done [--json] [--quiet] <id> [outcome]
   decide answer [--json] [--via cli|ui] <id> <option|text>
