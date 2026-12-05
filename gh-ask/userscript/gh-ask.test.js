@@ -473,9 +473,9 @@ test("the script only connects to loopback", () => {
 const POPOVER_W = 360;
 const MARGIN = 8;
 
-test("userscript version is 0.1.14", () => {
+test("userscript version is 0.1.15", () => {
   const src = fs.readFileSync(path.join(__dirname, "gh-ask.user.js"), "utf8");
-  assert.match(src, /^\/\/ @version\s+0\.1\.14$/m);
+  assert.match(src, /^\/\/ @version\s+0\.1\.15$/m);
 });
 
 const FILES_HEAD = "0123456789abcdef0123456789abcdef01234567";
@@ -1509,7 +1509,7 @@ test("split view: the hover button sits inside the hovered side's cell", () => {
   assert.ok(l.left >= 40 && l.left + 80 <= 400, `left button at ${l.left}`);
   assert.equal(l.top, 100);
   const r = G.hoverPlacement(G.lineInfo(right), 80, rectOf);
-  assert.equal(r.left, 800 - 80 - 4);
+  assert.equal(r.left, 800 - 80 - 32);
 });
 
 test("unified view: the hover button stays at the row's right edge", () => {
@@ -1517,7 +1517,7 @@ test("unified view: the hover button stays at the row's right edge", () => {
   const info = G.lineInfo(byAttr(root, "data-line-anchor", `${C}R1`));
   assert.equal(info.sideCell, null);
   const rectOf = rects(new Map([[info.row, { top: 5, left: 0, right: 900 }]]));
-  assert.deepEqual(G.hoverPlacement(info, 80, rectOf), { top: 5, left: 816 });
+  assert.deepEqual(G.hoverPlacement(info, 80, rectOf), { top: 5, left: 788 });
 });
 
 test("split view: moving from a left cell to its button keeps the LEFT target", () => {
@@ -1541,7 +1541,173 @@ test("split view: chips attach to the hovered side's cell", () => {
   assert.equal(G.chipHost(G.lineInfo(left)), left);
   assert.equal(G.chipHost(G.lineInfo(right)), right);
   const uni = G.lineInfo(byAttr(fixture("changes-view-captured.html"), "data-line-anchor", `${C}R1`));
+  assert.ok(uni.row.lastElementChild);
   assert.equal(G.chipHost(uni), uni.row.lastElementChild);
+});
+
+// changes-split-view-captured.html is the /changes split diff GitHub served
+// for the same file and hunk as split-view-captured.html (see its header).
+const CHANGES_SPLIT_HREF = "https://github.com/jaeyeom/experimental/pull/402/changes";
+const CHANGES_SPLIT_HEAD = "a4f700e88840f274eacf167551e858c3d9bf09cd";
+
+function changesSplitAsk(start, end = start) {
+  return G.buildPayload({
+    href: CHANGES_SPLIT_HREF,
+    headSha: CHANGES_SPLIT_HEAD,
+    start,
+    end,
+    selection: "",
+    question: "q",
+    deep: false,
+  });
+}
+
+test("changes split view: head sha", () => {
+  assert.equal(
+    G.findHeadSha(fixture("changes-split-view-captured.html"), CHANGES_SPLIT_HREF),
+    CHANGES_SPLIT_HEAD,
+  );
+});
+
+test("changes split view: a deleted left line asks on LEFT, sits inside the left cell clear of More actions, and puts the chip on the left", () => {
+  const root = fixture("changes-split-view-captured.html");
+  const left = byAttr(root, "data-grid-cell-id", `${SP}-513-513-1`);
+  const right = byAttr(root, "data-grid-cell-id", `${SP}-513-513-3`);
+  const row = left.parentElement;
+  assert.ok(byAttr(left, "aria-label", "More actions"));
+
+  const info = G.lineInfo(left);
+  assert.ok(info);
+  assert.deepEqual(
+    [info.path, info.side, info.line, info.sideCell],
+    ["devtools/setup-dev/ansible/ensure.sh", "LEFT", 513, left],
+  );
+  assert.equal(G.chipHost(info), left);
+  assert.notEqual(G.chipHost(info), row.lastElementChild);
+
+  const p = changesSplitAsk(left).payload;
+  assert.deepEqual([p.side, p.start_line, p.end_line], ["LEFT", 513, 513]);
+  assert.equal(p.page_url, `${CHANGES_SPLIT_HREF}#${SP}L513`);
+
+  const rectOf = rects(
+    new Map([
+      [row, { top: 100, left: 0, right: 840 }],
+      [left, { top: 100, left: 44, right: 440 }],
+      [right, { top: 100, left: 484, right: 840 }],
+    ]),
+  );
+  const pos = G.hoverPlacement(info, 80, rectOf);
+  assert.equal(pos.top, 100);
+  assert.ok(pos.left >= 44, `button left ${pos.left} outside left cell`);
+  // GitHub's 24 px "More actions" button sits flush right at [416, 440].
+  assert.ok(pos.left + 80 <= 440 - 24, `button right ${pos.left + 80} overlaps More actions`);
+  assert.equal(pos.left, 440 - 80 - 32);
+
+  const first = G.nextHover(null, left, false);
+  assert.equal(G.lineInfo(first.start).side, "LEFT");
+  assert.equal(G.nextHover(first, left, true), first);
+});
+
+test("changes split view: a left context line asks on LEFT, sits inside the left cell, and puts the chip on the left", () => {
+  const root = fixture("changes-split-view-captured.html");
+  // Row 514/515 has left line 514 and right line 515 (and GitHub sets
+  // data-line-anchor="...R515" on the left text cell too).
+  const left = byAttr(root, "data-grid-cell-id", `${SP}-514-515-1`);
+  const leftNum = byAttr(root, "data-grid-cell-id", `${SP}-514-515-0`);
+  const right = byAttr(root, "data-grid-cell-id", `${SP}-514-515-3`);
+  const row = left.parentElement;
+
+  for (const el of [left, leftNum]) {
+    const info = G.lineInfo(el);
+    assert.ok(info);
+    assert.deepEqual([info.side, info.line, info.sideCell], ["LEFT", 514, left]);
+    assert.equal(G.chipHost(info), left);
+  }
+
+  const p = changesSplitAsk(left).payload;
+  assert.deepEqual([p.side, p.start_line, p.end_line], ["LEFT", 514, 514]);
+  assert.equal(p.page_url, `${CHANGES_SPLIT_HREF}#${SP}L514`);
+
+  const rectOf = rects(
+    new Map([
+      [row, { top: 200, left: 0, right: 840 }],
+      [left, { top: 200, left: 44, right: 440 }],
+      [right, { top: 200, left: 484, right: 840 }],
+    ]),
+  );
+  const pos = G.hoverPlacement(G.lineInfo(left), 80, rectOf);
+  assert.equal(pos.top, 200);
+  assert.ok(pos.left >= 44 && pos.left + 80 <= 440 - 24);
+});
+
+test("changes split view: right lines are unchanged", () => {
+  const root = fixture("changes-split-view-captured.html");
+  const added = byAttr(root, "data-grid-cell-id", `${SP}-empty-514-3`);
+  const ctx = byAttr(root, "data-grid-cell-id", `${SP}-514-515-3`);
+
+  const addedInfo = G.lineInfo(added);
+  assert.deepEqual([addedInfo.side, addedInfo.line, addedInfo.sideCell], ["RIGHT", 514, added]);
+  assert.equal(G.chipHost(addedInfo), added);
+  const p = changesSplitAsk(added).payload;
+  assert.deepEqual([p.side, p.start_line, p.end_line], ["RIGHT", 514, 514]);
+  assert.equal(p.page_url, `${CHANGES_SPLIT_HREF}#${SP}R514`);
+
+  const ctxInfo = G.lineInfo(ctx);
+  assert.deepEqual([ctxInfo.side, ctxInfo.line, ctxInfo.sideCell], ["RIGHT", 515, ctx]);
+  assert.equal(G.chipHost(ctxInfo), ctx);
+  const rectOf = rects(
+    new Map([
+      [ctx.parentElement, { top: 200, left: 0, right: 840 }],
+      [ctx, { top: 200, left: 484, right: 840 }],
+    ]),
+  );
+  const pos = G.hoverPlacement(ctxInfo, 80, rectOf);
+  assert.equal(pos.top, 200);
+  assert.equal(pos.left, 840 - 80 - 32);
+  assert.ok(pos.left >= 484 && pos.left + 80 <= 840 - 24);
+});
+
+test("changes split view: empty left cells and hunk rows have no line", () => {
+  const root = fixture("changes-split-view-captured.html");
+  const addedRow = byAttr(root, "data-grid-cell-id", `${SP}-empty-514-3`).parentElement;
+  const emptyCells = addedRow.children.filter((c) => c.getAttribute("data-diff-cell") === "empty");
+  assert.equal(emptyCells.length, 2);
+  for (const cell of emptyCells) {
+    assert.equal(G.lineInfo(cell), null);
+    assert.equal(G.nextHover(null, cell, false), null);
+  }
+  const hunk = byAttr(root, "data-diff-cell", "hunk");
+  assert.equal(G.lineInfo(hunk), null);
+});
+
+test("changes unified view: a row with an empty left cell is not treated as split", () => {
+  const root = fixture("changes-view-captured.html");
+  const textCell = byAttr(root, "data-line-anchor", `${C}R1`);
+  const row = textCell.parentElement;
+  const sided = row.children.filter((c) => c.getAttribute("data-diff-side"));
+  assert.equal(sided.length, 3);
+  assert.equal(new Set(sided.map((c) => c.getAttribute("data-diff-side"))).size, 2);
+
+  const info = G.lineInfo(textCell);
+  assert.ok(info);
+  assert.equal(info.side, "RIGHT");
+  assert.equal(info.sideCell, null);
+  assert.equal(G.chipHost(info), textCell);
+});
+
+test("hover button renders on one line without wrapping", () => {
+  const root = fixture("conversation-view.html");
+  const env = createBrowserEnv(root, "/octo/demo/pull/42");
+  const stop = G.activatePanel(env);
+  try {
+    const shared = env.gmStyles.find((s) => s.includes(".gh-ask-btn"));
+    assert.ok(shared);
+    const btnRule = shared.match(/\.gh-ask-btn\s*\{[^}]*\}/);
+    assert.ok(btnRule);
+    assert.match(btnRule[0], /\bwhite-space:\s*nowrap\b/);
+  } finally {
+    stop();
+  }
 });
 
 function createBrowserEnv(root, pathname = "/octo/demo/pull/42") {

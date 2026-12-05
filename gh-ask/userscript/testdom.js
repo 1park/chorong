@@ -34,6 +34,9 @@ class Element {
   get children() {
     return this.childNodes.filter((n) => n.nodeType === 1);
   }
+  get lastElementChild() {
+    return this.children.at(-1) || null;
+  }
   getAttribute(name) {
     return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null;
   }

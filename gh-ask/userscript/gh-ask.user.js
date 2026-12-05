@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         gh-ask
 // @namespace    https://github.com/jaeyeom/experimental/tree/main/devtools/gh-ask
-// @version      0.1.14
+// @version      0.1.15
 // @description  Ask a local agent about lines in a pull request diff, through gh-ask serve on 127.0.0.1.
 // @match        https://github.com/*
 // @grant        GM_xmlhttpRequest
@@ -275,16 +275,29 @@ function fileAnchor(el) {
   return "";
 }
 
-// sideCell is the code cell of the given side in a classic split-view
-// row (data-split-side), or null in any other row. A row is split when
-// it has code cells for both sides, the empty one included.
+// sideCell is the code cell of the given side in a split-view row
+// (classic data-split-side, or /changes data-diff-side with exactly 4
+// sided cells), or null in any other row.
 function sideCell(row, side) {
   const want = side === "LEFT" ? "left" : "right";
-  const cells = findAll(row, (e) => e.tagName === "TD" && e.getAttribute("data-split-side"));
-  if (new Set(cells.map((c) => c.getAttribute("data-split-side"))).size < 2) {
+  const tds = Array.from(row.children).filter((e) => e.tagName === "TD");
+  const classic = tds.filter((c) => c.getAttribute("data-split-side"));
+  if (new Set(classic.map((c) => c.getAttribute("data-split-side"))).size >= 2) {
+    return classic.find((c) => c.getAttribute("data-split-side") === want) || null;
+  }
+  const sided = tds.filter((c) => {
+    const s = c.getAttribute("data-diff-side");
+    return s === "left" || s === "right";
+  });
+  if (sided.length !== 4 || new Set(sided.map((c) => c.getAttribute("data-diff-side"))).size < 2) {
     return null;
   }
-  return cells.find((c) => c.getAttribute("data-split-side") === want) || null;
+  return (
+    sided.find(
+      (c) =>
+        c.getAttribute("data-diff-side") === want && c.getAttribute("data-diff-cell") === "text",
+    ) || null
+  );
 }
 
 // lineInfo describes the diff line el is in: {path, side, line, anchor,
@@ -323,12 +336,16 @@ function lineInfo(el) {
   };
 }
 
-// hoverPlacement is where the hover button goes for info: the right edge
-// of the row, or in split view the right end of a LEFT line's own cell,
-// so the pointer never crosses the other side to reach it.
+// Gap from the right edge of the hovered text cell, leaving room for
+// GitHub's 24 px per-line "More actions" button.
+const HOVER_RIGHT_INSET = 32;
+
+// hoverPlacement is where the hover button goes for info: the right end
+// of the hovered side's code cell in split view, or the row's right
+// edge in unified view, inset to clear GitHub's "More actions" button.
 function hoverPlacement(info, width, rectOf = (n) => n.getBoundingClientRect()) {
-  const r = rectOf(info.side === "LEFT" && info.sideCell ? info.sideCell : info.row);
-  return { top: r.top, left: r.right - width - 4 };
+  const r = rectOf(info.sideCell || info.row);
+  return { top: r.top, left: r.right - width - HOVER_RIGHT_INSET };
 }
 
 // chipHost is the element a line's status chip goes in.
@@ -1272,7 +1289,8 @@ const GhAsk = {
 
 const SHARED_CSS = `
 .gh-ask-btn { position: absolute; z-index: 100; font: 12px sans-serif; padding: 2px 6px;
-  border: 1px solid #8c959f; border-radius: 6px; background: #f6f8fa; color: #1f2328; cursor: pointer; }
+  border: 1px solid #8c959f; border-radius: 6px; background: #f6f8fa; color: #1f2328;
+  white-space: nowrap; cursor: pointer; }
 .gh-ask-btn.gh-ask-header { position: static; z-index: auto; margin-left: 8px;
   vertical-align: middle; line-height: 20px; padding: 0 8px; }
 .gh-ask-chip { display: inline-block; margin-left: 8px; padding: 0 6px; font: 11px sans-serif;
