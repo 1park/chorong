@@ -165,9 +165,27 @@ machine:
    (set it with `git remote set-head origin --auto`), then ~git pull
    --rebase --prune~. A failed pull is reported and the release goes
    ahead; a pull that stops mid-rebase is aborted so the tree stays
-   clean. A failed switch keeps the lease with you.
+   clean. A failed switch keeps the lease with you. In a linked
+   worktree whose default branch another worktree has checked out, or
+   is stopped in a rebase of, git refuses the switch. Release detaches
+   at `origin/<branch>` instead (`switched <from> -> origin/<branch>
+   (detached)`), and the pull step fetches and detaches at the fetched
+   tip. A failed fetch is reported as a failed pull and the release
+   goes ahead. Neither detach overwrites an ignored file that the
+   other commit tracks: the switch or the pull fails and the file stays.
 4. Tell the daemon, which grants the next waiter. While the git steps
    run, the state is `releasing`.
+
+Known limits of the detach in a linked worktree:
+
+- A `remote.origin.fetch` that leaves out the default branch leaves the
+  cached `origin/<branch>` as it was. The checkout is handed over at that
+  commit, and the pull reports `already up to date`.
+- A branch that another worktree is bisecting is not recognised, nor is
+  a sibling worktree whose path contains a newline. The switch fails and
+  the lease stays with you, as before the detach existed.
+- A force-pushed default branch is reported as `pulled: rebased`,
+  although the detach only moved HEAD.
 
 The daemon grants the first waiter whose pane is not `gone` and drops
 the gone ones from the queue. The new holder gets an agentbus message
