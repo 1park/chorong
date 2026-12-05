@@ -1259,3 +1259,22 @@ func TestValidateMergeCLIOptions(t *testing.T) {
 		t.Fatal("invalid -method returned nil error")
 	}
 }
+
+func TestMergePRsIgnoresOnlyPRsCreatedBefore(t *testing.T) {
+	withMergeFlags(t, false, false, false)
+	pr := mergeFixture("New PR", "https://github.com/example/repo/pull/99")
+	pr.CreatedAt = time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	client := &fakeMergeClient{prs: []models.PullRequest{pr}}
+	cfg := &config.Config{
+		Settings: config.SettingsConfig{
+			OnlyPRsCreatedBefore: "2026-01-01T00:00:00Z",
+		},
+	}
+
+	if err := mergePRs(client, cfg); err != nil {
+		t.Fatalf("mergePRs() error = %v", err)
+	}
+	if len(client.merged) != 1 || client.merged[0] != pr.URL {
+		t.Errorf("merged = %v, want [%s]", client.merged, pr.URL)
+	}
+}

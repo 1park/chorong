@@ -65,6 +65,10 @@ class SettingsConfig {
   /// Minimum hours since this reviewer was first requested on the pull request.
   /// Zero means no first-request age requirement. A later request does not restart the clock.
   min_first_review_request_hours: Int(this >= 0) = 0
+  /// Only remind about pull requests created strictly before this RFC3339 timestamp
+  /// (for example "2026-01-01T00:00:00Z"). Empty or unset means no limit.
+  /// Other tools that share this config (gh-approve, gh-merge) ignore this key.
+  only_prs_created_before: String = ""
   /// Labels that stop gh-merge from merging a pull request.
   /// gh-nudge ignores this list. Empty means no label blocks a merge.
   /// Names match exactly, including case. For example, "do-not-merge".

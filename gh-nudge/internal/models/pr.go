@@ -18,6 +18,7 @@ const (
 type PullRequest struct {
 	Title             string          `json:"title"`
 	URL               string          `json:"url"`
+	CreatedAt         time.Time       `json:"createdAt,omitempty"`
 	Files             []File          `json:"files"`
 	ReviewRequests    []ReviewRequest `json:"reviewRequests"`
 	LatestReviews     []Review        `json:"latestReviews,omitempty"`
@@ -271,6 +272,19 @@ func (pr *PullRequest) AllowsNudge(requireLabels, skipLabels []string) bool {
 		}
 	}
 	return true
+}
+
+// CreatedBefore reports whether the pull request was created strictly before
+// cutoff. A zero cutoff means no limit and returns true. When cutoff is set,
+// a zero CreatedAt returns false.
+func (pr *PullRequest) CreatedBefore(cutoff time.Time) bool {
+	if cutoff.IsZero() {
+		return true
+	}
+	if pr.CreatedAt.IsZero() {
+		return false
+	}
+	return pr.CreatedAt.Before(cutoff)
 }
 
 // Viewer viewed states from PullRequest.files.nodes.viewerViewedState.

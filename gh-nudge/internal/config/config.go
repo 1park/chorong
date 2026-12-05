@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/apple/pkl-go/pkl"
 	"gopkg.in/yaml.v3"
@@ -113,6 +114,10 @@ type SettingsConfig struct {
 	// MinFirstReviewRequestHours is the minimum age of a reviewer's first
 	// review request. Zero disables the gate. A later request does not restart it.
 	MinFirstReviewRequestHours int `yaml:"min_first_review_request_hours"`
+	// OnlyPRsCreatedBefore is an optional RFC3339 timestamp. When set, gh-nudge
+	// only reminds about pull requests created strictly before it. Empty means
+	// no limit. Other tools that read this config (gh-approve, gh-merge) ignore it.
+	OnlyPRsCreatedBefore string `yaml:"only_prs_created_before"`
 	// BlockMergeLabels stops gh-merge from merging a pull request that has any
 	// of these labels. gh-nudge ignores this list. Empty means no label blocks
 	// a merge. Names match exactly, including case.
@@ -218,6 +223,19 @@ func (s SettingsConfig) RequeueLimit() int {
 		return DefaultMaxRequeues
 	}
 	return *s.MaxRequeues
+}
+
+// OnlyPRsCreatedBeforeCutoff parses OnlyPRsCreatedBefore as an RFC3339 timestamp.
+// When OnlyPRsCreatedBefore is empty, it returns the zero time, false, and nil.
+func (s SettingsConfig) OnlyPRsCreatedBeforeCutoff() (time.Time, bool, error) {
+	if s.OnlyPRsCreatedBefore == "" {
+		return time.Time{}, false, nil
+	}
+	cutoff, err := time.Parse(time.RFC3339, s.OnlyPRsCreatedBefore)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("settings.only_prs_created_before %q: must be an RFC3339 timestamp: %w", s.OnlyPRsCreatedBefore, err)
+	}
+	return cutoff, true, nil
 }
 
 // EffectiveSettings returns the settings for owner/repo and the source name.
@@ -433,6 +451,7 @@ func convertPklConfigInDir(pklCfg *pklconfig.Config, configDir string) *Config {
 			SkipLabels:                 pklCfg.Settings.SkipLabels,
 			SkipUsers:                  pklCfg.Settings.SkipUsers,
 			MinFirstReviewRequestHours: pklCfg.Settings.MinFirstReviewRequestHours,
+			OnlyPRsCreatedBefore:       pklCfg.Settings.OnlyPrsCreatedBefore,
 			BlockMergeLabels:           pklCfg.Settings.BlockMergeLabels,
 			RequiredChecks:             pklCfg.Settings.RequiredChecks,
 			FlakeSignatures:            pklCfg.Settings.FlakeSignatures,
@@ -617,6 +636,9 @@ func validateSettings(settings SettingsConfig) error {
 	}
 	if settings.MinFirstReviewRequestHours < 0 {
 		return fmt.Errorf("min_first_review_request_hours must be >= 0")
+	}
+	if _, _, err := settings.OnlyPRsCreatedBeforeCutoff(); err != nil {
+		return err
 	}
 	for _, signature := range settings.FlakeSignatures {
 		if _, err := regexp.Compile(signature); err != nil {

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -807,6 +809,142 @@ func TestProcessPullRequestMinFirstReviewRequestHours(t *testing.T) {
 			for _, login := range tc.unrecorded {
 				if !tracker.ShouldNotify(pr.URL, login, 24) {
 					t.Errorf("expected %s not to be recorded", login)
+				}
+			}
+		})
+	}
+}
+
+func TestProcessPullRequestOnlyPRsCreatedBefore(t *testing.T) {
+	const (
+		reviewer = "alice"
+		prURL    = "https://github.com/org/repo/pull/42"
+		prTitle  = "Refactor auth flow"
+		cutoff   = "2026-01-01T00:00:00Z"
+	)
+	cutoffTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name           string
+		cutoff         string
+		createdAt      time.Time
+		wantPosted     bool
+		wantRecorded   bool
+		wantLogSubstrs []string
+	}{
+		{
+			name:         "PR created before cutoff is reminded",
+			cutoff:       cutoff,
+			createdAt:    cutoffTime.Add(-time.Second),
+			wantPosted:   true,
+			wantRecorded: true,
+		},
+		{
+			name:      "PR created at cutoff is skipped",
+			cutoff:    cutoff,
+			createdAt: cutoffTime,
+			wantLogSubstrs: []string{
+				prTitle,
+				prURL,
+				"created 2026-01-01T00:00:00Z, not before only_prs_created_before",
+			},
+		},
+		{
+			name:      "PR created after cutoff is skipped",
+			cutoff:    cutoff,
+			createdAt: time.Date(2026, 1, 3, 10, 0, 0, 0, time.UTC),
+			wantLogSubstrs: []string{
+				prTitle,
+				prURL,
+				"created 2026-01-03T10:00:00Z, not before only_prs_created_before",
+			},
+		},
+		{
+			name:         "unset cutoff behaves as today",
+			cutoff:       "",
+			createdAt:    time.Date(2026, 1, 3, 10, 0, 0, 0, time.UTC),
+			wantPosted:   true,
+			wantRecorded: true,
+		},
+		{
+			name:         "unset cutoff allows zero creation time",
+			cutoff:       "",
+			wantPosted:   true,
+			wantRecorded: true,
+		},
+		{
+			name:   "missing creation time is skipped when cutoff is set",
+			cutoff: cutoff,
+			wantLogSubstrs: []string{
+				prTitle,
+				prURL,
+				"not before only_prs_created_before",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			prevLogger := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{
+				Level: slog.LevelDebug,
+			})))
+			t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+			poster := &recordingPoster{}
+			client := slack.NewClient(slack.ClientConfig{
+				Token: "test-token",
+				UserIDMapping: slack.UserIDMapping{
+					slack.GitHubUsername(reviewer): slack.UserID("U12345"),
+				},
+				DMChannelIDMapping: slack.DMChannelIDMapping{
+					slack.GitHubUsername(reviewer): slack.ChannelID("C12345"),
+				},
+				MessagePoster: poster,
+			})
+			client.SetDefaultChannel("#reviews")
+
+			tracker := notification.NewTracker()
+			lookup := &fakeLabelAges{
+				added:     map[string]time.Time{"ready": time.Now().Add(-48 * time.Hour)},
+				requested: map[string]time.Time{reviewer: time.Now().Add(-48 * time.Hour)},
+			}
+			cfg := &config.Config{
+				Settings: config.SettingsConfig{
+					ReminderThresholdHours:     24,
+					MessageTemplate:            "review {title}",
+					DMByDefault:                true,
+					OnlyPRsCreatedBefore:       tc.cutoff,
+					RequireLabelAges:           []config.LabelAgeConfig{{Label: "ready", MinHours: 24}},
+					MinFirstReviewRequestHours: 24,
+				},
+			}
+			pr := models.PullRequest{
+				Title:          prTitle,
+				URL:            prURL,
+				CreatedAt:      tc.createdAt,
+				Labels:         []models.Label{{Name: "ready"}},
+				ReviewRequests: []models.ReviewRequest{{Type: "User", Login: reviewer}},
+			}
+
+			processPullRequest(pr, lookup, client, tracker, cfg)
+
+			if (poster.calls > 0) != tc.wantPosted {
+				t.Errorf("posted = %d calls, wantPosted %v", poster.calls, tc.wantPosted)
+			}
+			recorded := !tracker.ShouldNotify(pr.URL, reviewer, 24)
+			if recorded != tc.wantRecorded {
+				t.Errorf("recorded = %v, want %v", recorded, tc.wantRecorded)
+			}
+			if !tc.wantPosted && (lookup.calls != 0 || lookup.requestCalls != 0 || len(lookup.fileFetches) != 0) {
+				t.Errorf("skipped PR should not perform extra lookups: labelCalls=%d requestCalls=%d fileFetches=%d",
+					lookup.calls, lookup.requestCalls, len(lookup.fileFetches))
+			}
+			logs := logBuf.String()
+			for _, sub := range tc.wantLogSubstrs {
+				if !strings.Contains(logs, sub) {
+					t.Errorf("verbose log missing %q\ngot:\n%s", sub, logs)
 				}
 			}
 		})

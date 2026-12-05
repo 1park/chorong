@@ -178,7 +178,7 @@ const (
 	// approvedListFields adds latestReviews so gh-merge can verify the viewer's latest review is APPROVED.
 	approvedListFields = mergeListFields + ",latestReviews"
 	// nudgeListFields are what gh-nudge's filters and reviewer logic read.
-	nudgeListFields = "url,title,isDraft,labels,reviewRequests,latestReviews"
+	nudgeListFields = "url,title,createdAt,isDraft,labels,reviewRequests,latestReviews"
 )
 
 func (c *Client) fetchPullRequestsContext(ctx context.Context, fields string, skipDrafts bool) ([]models.PullRequest, error) {

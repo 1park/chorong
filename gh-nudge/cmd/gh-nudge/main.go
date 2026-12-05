@@ -207,6 +207,10 @@ func processPullRequest(
 ) {
 	slog.Debug("Processing pull request", "title", pr.Title, "url", pr.URL)
 
+	if !createdBeforeAllowsNudge(pr, cfg.Settings) {
+		return
+	}
+
 	if !pr.AllowsNudge(cfg.Settings.RequireLabels, cfg.Settings.SkipLabels) {
 		slog.Info("Skipping pull request due to label filter",
 			"pr", pr.Title,
@@ -246,6 +250,33 @@ func processPullRequest(
 		// Sleep briefly to avoid rate limiting
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// createdBeforeAllowsNudge reports whether pr was created strictly before
+// settings.only_prs_created_before. An unset setting allows every pull request.
+func createdBeforeAllowsNudge(pr models.PullRequest, settings config.SettingsConfig) bool {
+	cutoff, hasCutoff, err := settings.OnlyPRsCreatedBeforeCutoff()
+	if err != nil {
+		slog.Error("Skipping pull request due to invalid only_prs_created_before",
+			"pr", pr.Title,
+			"url", pr.URL,
+			"only_prs_created_before", settings.OnlyPRsCreatedBefore,
+			"error", err)
+		return false
+	}
+	if !hasCutoff || pr.CreatedBefore(cutoff) {
+		return true
+	}
+	reason := "created time missing, not before only_prs_created_before"
+	if !pr.CreatedAt.IsZero() {
+		reason = fmt.Sprintf("created %s, not before only_prs_created_before", pr.CreatedAt.UTC().Format(time.RFC3339))
+	}
+	slog.Info("Skipping pull request due to creation time filter",
+		"pr", pr.Title,
+		"url", pr.URL,
+		"reason", reason,
+		"only_prs_created_before", settings.OnlyPRsCreatedBefore)
+	return false
 }
 
 // firstReviewRequestedAt loads the earliest review-request time for each user.

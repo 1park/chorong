@@ -14,6 +14,7 @@ development process and reduces delays in merging important changes.
 ### Features
 - Uses GitHub CLI (`gh`) to identify pending pull requests
 - Filters PRs based on configurable criteria (age, labels, etc.)
+- Can restrict reminders to pull requests created strictly before an RFC3339 timestamp (`settings.only_prs_created_before`) so an older backlog can drain while another system handles newer PRs
 - Can require a label to have been on the PR for a minimum time since it was last added
 - Can wait to nudge a reviewer until that reviewer's first review request is a
   minimum age. Zero disables the gate. A later request does not restart the

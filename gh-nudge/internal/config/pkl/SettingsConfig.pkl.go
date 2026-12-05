@@ -33,6 +33,11 @@ type SettingsConfig struct {
 	// Zero means no first-request age requirement. A later request does not restart the clock.
 	MinFirstReviewRequestHours int `pkl:"min_first_review_request_hours"`
 
+	// Only remind about pull requests created strictly before this RFC3339 timestamp
+	// (for example "2026-01-01T00:00:00Z"). Empty or unset means no limit.
+	// Other tools that share this config (gh-approve, gh-merge) ignore this key.
+	OnlyPrsCreatedBefore string `pkl:"only_prs_created_before"`
+
 	// Labels that stop gh-merge from merging a pull request.
 	// gh-nudge ignores this list. Empty means no label blocks a merge.
 	// Names match exactly, including case. For example, "do-not-merge".

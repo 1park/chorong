@@ -64,6 +64,9 @@ settings {
   // Hours since this reviewer was first requested. Zero disables the gate.
   // A later request does not restart the clock.
   min_first_review_request_hours = 24
+  // Only remind about pull requests created strictly before this RFC3339 timestamp.
+  // Empty or unset means no limit. gh-approve and gh-merge ignore this key.
+  // only_prs_created_before = "2026-01-01T00:00:00Z"
   // gh-merge skips a pull request that has any of these labels.
   // gh-nudge ignores this list. Empty means no label blocks a merge.
   block_merge_labels {

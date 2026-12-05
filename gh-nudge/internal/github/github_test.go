@@ -425,6 +425,46 @@ func TestGetPendingPullRequests(t *testing.T) {
 		}
 	})
 
+	t.Run("requests createdAt in gh pr list JSON fields", func(t *testing.T) {
+		executor := &mockExecutor{captureArgs: true, output: "[]"}
+		client := NewClientWithExecutor(executor)
+
+		if _, err := client.GetPendingPullRequests(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		jsonFields := jsonFieldsArg(t, executor.lastArgs)
+		if !strings.Contains(jsonFields, "createdAt") {
+			t.Errorf("expected --json fields to include createdAt, got %q", jsonFields)
+		}
+	})
+
+	t.Run("parses createdAt", func(t *testing.T) {
+		sampleJSON := `[
+			{
+				"title": "Aged PR",
+				"url": "https://github.com/org/repo/pull/1",
+				"createdAt": "2026-01-03T10:00:00Z",
+				"files": [],
+				"reviewRequests": []
+			}
+		]`
+
+		client := NewClientWithExecutor(&mockExecutor{output: sampleJSON})
+		prs, err := client.GetPendingPullRequests()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if len(prs) != 1 {
+			t.Fatalf("expected 1 PR, got %d", len(prs))
+		}
+		want := mustParseTime(t, "2026-01-03T10:00:00Z")
+		if !prs[0].CreatedAt.Equal(want) {
+			t.Errorf("expected createdAt %v, got %v", want, prs[0].CreatedAt)
+		}
+	})
+
 	t.Run("parses latestReviews", func(t *testing.T) {
 		sampleJSON := `[
 			{
@@ -1221,7 +1261,7 @@ func TestPullRequestListsOmitFilesAndChecks(t *testing.T) {
 		fetch func(*Client) ([]models.PullRequest, error)
 		want  []string
 	}{
-		{"pending", (*Client).GetPendingPullRequests, []string{"url", "title", "isDraft", "labels", "reviewRequests", "latestReviews"}},
+		{"pending", (*Client).GetPendingPullRequests, []string{"url", "title", "createdAt", "isDraft", "labels", "reviewRequests", "latestReviews"}},
 		{"authored", (*Client).GetAuthoredPullRequests, mergeFields},
 		{"mergeable", (*Client).GetMergeablePullRequests, mergeFields},
 	}

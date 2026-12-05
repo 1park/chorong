@@ -776,3 +776,63 @@ func TestApprovedBy(t *testing.T) {
 		})
 	}
 }
+
+func TestPullRequestCreatedBefore(t *testing.T) {
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	kst := time.FixedZone("KST", 9*60*60)
+
+	tests := []struct {
+		name      string
+		createdAt time.Time
+		cutoff    time.Time
+		want      bool
+	}{
+		{
+			name:      "zero cutoff allows PR with creation time",
+			createdAt: cutoff.Add(time.Hour),
+			want:      true,
+		},
+		{
+			name: "zero cutoff allows PR with zero creation time",
+			want: true,
+		},
+		{
+			name:      "created before cutoff is allowed",
+			createdAt: cutoff.Add(-time.Second),
+			cutoff:    cutoff,
+			want:      true,
+		},
+		{
+			name:      "created at exact cutoff is skipped",
+			createdAt: cutoff,
+			cutoff:    cutoff,
+			want:      false,
+		},
+		{
+			name:      "created at exact cutoff in another timezone is skipped",
+			createdAt: time.Date(2026, 1, 1, 9, 0, 0, 0, kst),
+			cutoff:    cutoff,
+			want:      false,
+		},
+		{
+			name:      "created after cutoff is skipped",
+			createdAt: cutoff.Add(time.Second),
+			cutoff:    cutoff,
+			want:      false,
+		},
+		{
+			name:   "zero creation time is skipped when cutoff is set",
+			cutoff: cutoff,
+			want:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := PullRequest{CreatedAt: tc.createdAt}
+			if got := pr.CreatedBefore(tc.cutoff); got != tc.want {
+				t.Errorf("CreatedBefore(%v) = %v, want %v", tc.cutoff, got, tc.want)
+			}
+		})
+	}
+}

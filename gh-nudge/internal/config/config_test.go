@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apple/pkl-go/pkl"
 
@@ -1737,4 +1738,191 @@ func writeConfig(t *testing.T, dir, name, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestLoadConfigOnlyPRsCreatedBefore(t *testing.T) {
+	schema, err := filepath.Abs(circleConfigPkl(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("yaml loads valid RFC3339 timestamp", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.yaml", `
+github:
+  owner: "test-org"
+  repos:
+    - "repo1"
+slack:
+  token: "xoxb-test-token"
+settings:
+  only_prs_created_before: "2026-01-01T00:00:00Z"
+`)
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		if cfg.Settings.OnlyPRsCreatedBefore != "2026-01-01T00:00:00Z" {
+			t.Fatalf("OnlyPRsCreatedBefore = %q, want %q", cfg.Settings.OnlyPRsCreatedBefore, "2026-01-01T00:00:00Z")
+		}
+		cutoff, ok, err := cfg.Settings.OnlyPRsCreatedBeforeCutoff()
+		if err != nil {
+			t.Fatalf("OnlyPRsCreatedBeforeCutoff() error = %v", err)
+		}
+		if !ok {
+			t.Fatal("OnlyPRsCreatedBeforeCutoff() ok = false, want true")
+		}
+		want := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		if !cutoff.Equal(want) {
+			t.Errorf("cutoff = %v, want %v", cutoff, want)
+		}
+	})
+
+	t.Run("yaml loads RFC3339 timestamp with timezone offset", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.yaml", `
+github:
+  owner: "test-org"
+  repos:
+    - "repo1"
+settings:
+  only_prs_created_before: "2026-01-01T09:00:00+09:00"
+`)
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		cutoff, ok, err := cfg.Settings.OnlyPRsCreatedBeforeCutoff()
+		if err != nil {
+			t.Fatalf("OnlyPRsCreatedBeforeCutoff() error = %v", err)
+		}
+		if !ok {
+			t.Fatal("OnlyPRsCreatedBeforeCutoff() ok = false, want true")
+		}
+		want := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		if !cutoff.Equal(want) {
+			t.Errorf("cutoff = %v, want %v", cutoff, want)
+		}
+	})
+
+	t.Run("yaml unset defaults to no limit", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.yaml", `
+github:
+  owner: "test-org"
+  repos:
+    - "repo1"
+`)
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		if cfg.Settings.OnlyPRsCreatedBefore != "" {
+			t.Errorf("OnlyPRsCreatedBefore = %q, want empty", cfg.Settings.OnlyPRsCreatedBefore)
+		}
+		cutoff, ok, err := cfg.Settings.OnlyPRsCreatedBeforeCutoff()
+		if err != nil {
+			t.Fatalf("OnlyPRsCreatedBeforeCutoff() error = %v", err)
+		}
+		if ok || !cutoff.IsZero() {
+			t.Errorf("OnlyPRsCreatedBeforeCutoff() = (%v, %v), want (zero, false)", cutoff, ok)
+		}
+	})
+
+	invalidValues := []struct {
+		name  string
+		value string
+	}{
+		{name: "garbage string", value: "not-a-timestamp"},
+		{name: "date only", value: "2026-01-01"},
+		{name: "missing timezone", value: "2026-01-01T00:00:00"},
+		{name: "invalid month", value: "2026-13-01T00:00:00Z"},
+		{name: "whitespace only", value: "   "},
+	}
+
+	for _, tc := range invalidValues {
+		t.Run("yaml rejects invalid value: "+tc.name, func(t *testing.T) {
+			path := writeConfig(t, t.TempDir(), "config.yaml", fmt.Sprintf(`
+github:
+  owner: "test-org"
+  repos:
+    - "repo1"
+settings:
+  only_prs_created_before: %q
+`, tc.value))
+			_, err := LoadConfig(path)
+			if err == nil {
+				t.Fatalf("LoadConfig() error = nil, want error naming only_prs_created_before")
+			}
+			if !strings.Contains(err.Error(), "only_prs_created_before") {
+				t.Errorf("LoadConfig() error = %v, want key name only_prs_created_before", err)
+			}
+		})
+	}
+
+	t.Run("pkl loads valid RFC3339 timestamp", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.pkl", fmt.Sprintf(`amends %q
+
+github {
+  repos { "widgets" }
+}
+
+settings {
+  only_prs_created_before = "2026-01-01T00:00:00Z"
+}
+`, schema))
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		if cfg.Settings.OnlyPRsCreatedBefore != "2026-01-01T00:00:00Z" {
+			t.Fatalf("OnlyPRsCreatedBefore = %q, want %q", cfg.Settings.OnlyPRsCreatedBefore, "2026-01-01T00:00:00Z")
+		}
+	})
+
+	t.Run("pkl unset defaults to empty", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.pkl", fmt.Sprintf(`amends %q
+
+github {
+  repos { "widgets" }
+}
+`, schema))
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		if cfg.Settings.OnlyPRsCreatedBefore != "" {
+			t.Fatalf("OnlyPRsCreatedBefore = %q, want empty", cfg.Settings.OnlyPRsCreatedBefore)
+		}
+	})
+
+	t.Run("pkl rejects invalid value naming key", func(t *testing.T) {
+		path := writeConfig(t, t.TempDir(), "config.pkl", fmt.Sprintf(`amends %q
+
+github {
+  repos { "widgets" }
+}
+
+settings {
+  only_prs_created_before = "2026-01-01"
+}
+`, schema))
+		_, err := LoadConfig(path)
+		if err == nil {
+			t.Fatal("LoadConfig() error = nil, want error naming only_prs_created_before")
+		}
+		if !strings.Contains(err.Error(), "only_prs_created_before") {
+			t.Errorf("LoadConfig() error = %v, want key name only_prs_created_before", err)
+		}
+	})
+
+	t.Run("convertPklConfig copies only_prs_created_before", func(t *testing.T) {
+		pklCfg := &pklconfig.Config{
+			Settings: pklconfig.SettingsConfig{
+				ReminderThresholdHours: 24,
+				OnlyPrsCreatedBefore:   "2026-01-01T00:00:00Z",
+			},
+		}
+		cfg := convertPklConfig(pklCfg)
+		if cfg.Settings.OnlyPRsCreatedBefore != "2026-01-01T00:00:00Z" {
+			t.Errorf("OnlyPRsCreatedBefore = %q, want %q", cfg.Settings.OnlyPRsCreatedBefore, "2026-01-01T00:00:00Z")
+		}
+	})
 }
