@@ -353,3 +353,57 @@ func TestLoopRoundLogWritesOneFormattedLinePerRound(t *testing.T) {
 		t.Fatalf("line 2 = %q, want %q", lines[1], want2)
 	}
 }
+
+func TestLoopRoundOutputSortsAndSerializesHeldPRs(t *testing.T) {
+	t.Parallel()
+
+	cfg := testCfg(t, "held-json.config")
+	cfg.LoopQuietPause = 0
+	clk := &fakeClock{now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	slp := &fakeSleeper{clock: clk}
+
+	var stdout bytes.Buffer
+	runner := RoundFunc(func(_ context.Context, _ config.Config, _ int) RoundResult {
+		clk.Advance(time.Second)
+		return RoundResult{
+			Scanned: 2,
+			HeldPRs: []dispatch.HeldPR{
+				{PR: "acme/widgets#9", Repo: "acme/widgets", Number: 9, Source: dispatch.HoldSourceLabel, Label: "hold"},
+				{PR: "acme/widgets#2", Repo: "acme/widgets", Number: 2, Source: dispatch.HoldSourceFile, File: "/tmp/holds.tsv"},
+			},
+			Dispatch: dispatch.Document{
+				Results: []dispatch.Item{
+					{Repo: "acme/widgets", Number: 2, Action: dispatch.ActionSkippedHeld, Kind: dispatch.KindComment},
+					{Repo: "acme/widgets", Number: 9, Action: dispatch.ActionSkippedHeld, Kind: dispatch.KindComment},
+				},
+			},
+		}
+	})
+
+	if err := Run(context.Background(), cfg, runner, Options{
+		MaxRounds:         1,
+		HeartbeatInterval: time.Hour,
+		Clock:             clk,
+		Sleeper:           slp,
+		Stdout:            &stdout,
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	var got RoundResult
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &got); err != nil {
+		t.Fatalf("decode stdout JSON: %v\n%s", err, stdout.String())
+	}
+	if len(got.HeldPRs) != 2 {
+		t.Fatalf("held_prs = %+v, want 2", got.HeldPRs)
+	}
+	if got.HeldPRs[0].PR != "acme/widgets#2" || got.HeldPRs[0].Source != dispatch.HoldSourceFile {
+		t.Errorf("held_prs[0] = %+v, want #2 from file", got.HeldPRs[0])
+	}
+	if got.HeldPRs[1].PR != "acme/widgets#9" || got.HeldPRs[1].Source != dispatch.HoldSourceLabel || got.HeldPRs[1].Label != "hold" {
+		t.Errorf("held_prs[1] = %+v, want #9 from label", got.HeldPRs[1])
+	}
+	if got.Skips[dispatch.ActionSkippedHeld] != 2 {
+		t.Errorf("skips = %+v, want skipped_held=2", got.Skips)
+	}
+}

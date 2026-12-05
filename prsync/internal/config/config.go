@@ -227,6 +227,9 @@ type Config struct {
 	// unresolved includes every unresolved review thread, including author-last
 	// threads.
 	DispatchThreads string
+	// DispatchHoldFile is an optional path to a tab-separated per-PR hold file
+	// read at the start of each round. Empty disables the hold file.
+	DispatchHoldFile string
 	// PromptSuffix is appended after a blank line to every rendered dispatch
 	// prompt. Empty leaves prompts unchanged. It is not part of dedupe.
 	PromptSuffix string
@@ -540,6 +543,7 @@ func Load(explicitPath string) (Config, error) {
 		}
 	}
 	cfg.StateFile = expandTilde(cfg.StateFile)
+	cfg.DispatchHoldFile = expandTilde(cfg.DispatchHoldFile)
 	if cfg.CIFixInbox != "" {
 		cfg.CIFixInbox = expandTilde(cfg.CIFixInbox)
 	} else {
@@ -884,7 +888,7 @@ func applyOtherKey(cfg *Config, key, val string) error {
 		return applyCacheTTL(cfg, key, val)
 	case "merge_state_retry_delay":
 		return applyNonNegativeDuration(&cfg.MergeStateRetryDelay, key, val)
-	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_catchup_when", "dispatch_rerequest", "dispatch_threads":
+	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_catchup_when", "dispatch_rerequest", "dispatch_threads", "dispatch_hold_file":
 		return applyDispatchPromptOption(cfg, key, val)
 	case "open_missing_tabs", "open_tabs_workspace", "open_tabs_cwd", "open_tabs_agent",
 		"open_tabs_max_per_round", "open_tabs_ready_timeout":
@@ -982,6 +986,8 @@ func applyDispatchPromptOption(cfg *Config, key, val string) error {
 		cfg.DispatchRerequest = strings.TrimSpace(val)
 	case "dispatch_threads":
 		cfg.DispatchThreads = strings.TrimSpace(val)
+	case "dispatch_hold_file":
+		cfg.DispatchHoldFile = strings.TrimSpace(val)
 	case "dispatch_max_parallel":
 		return applyPositiveInt(&cfg.DispatchMaxParallel, key, val)
 	}

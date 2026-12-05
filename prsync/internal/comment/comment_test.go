@@ -3,6 +3,7 @@ package comment
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -912,4 +913,59 @@ func pr(repo string, number int, noTab bool) scan.PR {
 		p.Tab = &scan.Tab{TabID: "w2:tC", PaneID: &pane, AgentStatus: "idle"}
 	}
 	return p
+}
+
+func TestCommentRepostWaivesSkippedHeldByFileAndLabel(t *testing.T) {
+	t.Parallel()
+
+	origBody := "/waive\nknown flake\n"
+	for _, tc := range []struct {
+		name   string
+		byFile bool
+		dryRun bool
+	}{
+		{name: "file hold live", byFile: true, dryRun: false},
+		{name: "file hold dry-run", byFile: true, dryRun: true},
+		{name: "label hold live", byFile: false, dryRun: false},
+		{name: "label hold dry-run", byFile: false, dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Defaults()
+			cfg.DryRun = tc.dryRun
+			cfg.WaiveCommentPrefix = "/waive"
+			cfg.WaiveChecks = []string{"ci/flake"}
+			cfg.WaiveRepost = true
+
+			p := staleWaivePR("acme/widgets", 123, "old1", "new1", scan.WaiveClassBaseOnly, []string{"ci/flake"}, origBody)
+			if tc.byFile {
+				holdPath := filepath.Join(t.TempDir(), "holds.tsv")
+				if err := os.WriteFile(holdPath, []byte("acme/widgets#123\talice\thandling manually\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cfg.DispatchHoldFile = holdPath
+			} else {
+				cfg.Policy.HoldLabels = []string{"hold", "do-not-merge"}
+				p.Labels = []string{"Do-Not-Merge"}
+			}
+
+			g := &fakeGH{}
+			store := dispatch.FileStore{Path: filepath.Join(t.TempDir(), "state.json")}
+			lgr := &ledger.Store{Path: filepath.Join(t.TempDir(), "ledger.jsonl")}
+			got, err := Run(context.Background(), g, store, cfg, Request{
+				Doc:          scan.Document{PRs: []scan.PR{p}},
+				RepostWaives: true,
+				Ledger:       lgr,
+			}, fixtureNow)
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if len(got.Results) != 1 || got.Results[0].Action != dispatch.ActionSkippedHeld {
+				t.Fatalf("results = %+v, want skipped_held", got.Results)
+			}
+			if len(g.calls) != 0 {
+				t.Fatalf("gh calls = %+v, want 0", g.calls)
+			}
+		})
+	}
 }

@@ -22,15 +22,18 @@ const (
 	// ActionSkippedOutOfScope means the PR belongs to another
 	// tab_machine run. Detail says why, such as "tab on local".
 	ActionSkippedOutOfScope = "skipped_out_of_scope"
-	ActionSkippedNoAgent    = "skipped_no_agent"
-	ActionSkippedBusy       = "skipped_busy"
-	ActionSkippedDeduped    = "skipped_deduped"
-	ActionSkippedDraft      = "skipped_draft"
-	ActionSkippedStalled    = "skipped_stalled"
-	ActionSkippedAddressed  = "skipped_addressed"
-	ActionSkippedNotFound   = "skipped_not_found"
-	ActionQueued            = "queued"
-	ActionGateTimeout       = "gate_timeout"
+	// ActionSkippedHeld means the PR is held by dispatch_hold_file or
+	// guard_hold_labels.
+	ActionSkippedHeld      = "skipped_held"
+	ActionSkippedNoAgent   = "skipped_no_agent"
+	ActionSkippedBusy      = "skipped_busy"
+	ActionSkippedDeduped   = "skipped_deduped"
+	ActionSkippedDraft     = "skipped_draft"
+	ActionSkippedStalled   = "skipped_stalled"
+	ActionSkippedAddressed = "skipped_addressed"
+	ActionSkippedNotFound  = "skipped_not_found"
+	ActionQueued           = "queued"
+	ActionGateTimeout      = "gate_timeout"
 	// ActionGateUnsafe means the dispatch checkout is dirty. It does not send.
 	ActionGateUnsafe = "gate_unsafe"
 	ActionFailed     = "failed"

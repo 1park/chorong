@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/chorong-sh/chorong/prsync/internal/config"
+	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
 	"github.com/chorong-sh/chorong/prsync/internal/gh"
 	"github.com/chorong-sh/chorong/prsync/internal/ledger"
 	"github.com/chorong-sh/chorong/prsync/internal/scan"
@@ -362,6 +365,29 @@ func TestBotRereviewModesAndLoginMatching(t *testing.T) {
 		deduped, err := st.HasDispatched("acme/widgets#10", pr.HeadSHA, KindBotRereview)
 		if err != nil || deduped {
 			t.Fatalf("failed post should not dedupe future runs: deduped=%v err=%v", deduped, err)
+		}
+	})
+
+	t.Run("dispatch_hold_file skips bot-rereview without calling GitHub", func(t *testing.T) {
+		t.Parallel()
+		pr := basePR()
+		holdPath := filepath.Join(t.TempDir(), "holds.tsv")
+		if err := os.WriteFile(holdPath, []byte("acme/widgets#10\talice\tmanual\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := botRereviewCfg(config.PolicyAuto)
+		cfg.DispatchHoldFile = holdPath
+		fgh := &fakeBotGH{snapshots: map[string]gh.BotRereviewSnapshot{"acme/widgets#10": eligibleSnapshot(pr.HeadSHA, now)}}
+		eng := &Engine{GH: fgh, Ledger: &ledger.Store{}, Now: func() time.Time { return now }}
+		doc, err := eng.Run(context.Background(), cfg, scan.Document{PRs: []scan.PR{pr}}, RunOptions{})
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		if len(doc.Decisions) != 1 || doc.Decisions[0].Decision != DecisionSkip || doc.Decisions[0].Reason != dispatch.ActionSkippedHeld {
+			t.Fatalf("decisions = %+v, want skip/skipped_held", doc.Decisions)
+		}
+		if fgh.snapCalls != 0 || len(fgh.posted) != 0 {
+			t.Fatalf("held PR must not call GitHub: snapCalls=%d posted=%+v", fgh.snapCalls, fgh.posted)
 		}
 	})
 }

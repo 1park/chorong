@@ -77,6 +77,9 @@ type Request struct {
 	InFlight InFlightRegistry
 	// ProcessAlive overrides PID liveness checks for stale in-flight reaping.
 	ProcessAlive func(int) bool
+	// Held is an optional pre-loaded hold set for this round. When nil and
+	// cfg.DispatchHoldFile is set, Run loads the file at start of Run.
+	Held *HoldSet
 }
 
 // Candidate is one PR considered for dispatch.
@@ -257,6 +260,9 @@ func skipReason(c Candidate, cfg config.Config, st State, req Request, now time.
 	pr := *c.PR
 	key := prKey(c.Repo, c.Number)
 	kind := promptKind(pr, cfg, req)
+	if match, ok := MatchHold(pr, cfg, req.Held); ok {
+		return Item{Action: ActionSkippedHeld, Detail: match.Detail()}
+	}
 	switch {
 	case pr.TabAmbiguous:
 		return Item{Action: ActionSkippedAmbiguousTab, Detail: ambiguousTabDetail(pr, req.Doc.Warnings)}
@@ -457,6 +463,9 @@ func Run(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req 
 	cands, err := Candidates(req.Doc, req.PRs)
 	if err != nil {
 		return doc, err
+	}
+	if req.Held == nil && cfg.DispatchHoldFile != "" {
+		req.Held = LoadHoldFile(ctx, cfg.DispatchHoldFile)
 	}
 	if cfg.DryRun {
 		doc, err = runDry(ctx, h, store, cfg, req, cands, doc, now)

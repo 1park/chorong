@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,10 +15,12 @@ import (
 	"time"
 
 	"github.com/chorong-sh/chorong/pkg/toolcli"
+	"github.com/chorong-sh/chorong/prsync/internal/config"
 	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
 	"github.com/chorong-sh/chorong/prsync/internal/ledger"
 	"github.com/chorong-sh/chorong/prsync/internal/loop"
 	"github.com/chorong-sh/chorong/prsync/internal/policy"
+	"github.com/chorong-sh/chorong/prsync/internal/runlog"
 	executor "github.com/jaeyeom/go-cmdexec"
 	"golang.org/x/sys/unix"
 )
@@ -1456,6 +1459,217 @@ func TestCLILoopMergeStateUnknownRefetch(t *testing.T) {
 		}
 		if _, ok := findJudgmentReason(res, "acme/widgets", 123, loop.ReasonMergeStateUnknown); ok {
 			t.Fatalf("unexpected merge_state_unknown in %+v", res.NeedsJudgment)
+		}
+	})
+}
+
+func TestCLILoopHoldFileReloadsBetweenRoundsAndReportsSource(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	ghBin, herdrBin := fixtureBins(t)
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "state.json")
+	holdPath := filepath.Join(stateDir, "holds.tsv")
+
+	writeFile(t, holdPath, strings.Join([]string{
+		"# held while owner handles manually",
+		"bad-hold-line\tsome reason",
+		"acme/widgets#123\tmanual fix\talice\t2026-12-01",
+	}, "\n")+"\n")
+
+	inboxDir := filepath.Join(stateDir, "ci_fix_inbox")
+	if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(inboxDir, "req.json"), `{"repo":"acme/widgets","pr":123,"head_sha":"abc123def456","hint":"flake"}`)
+
+	cfgPath := writeLiveConfig(t, ghBin, herdrBin, statePath,
+		"dispatch_hold_file="+holdPath,
+		"policy_ci_fix=auto",
+		"ci_fix_inbox="+inboxDir,
+		"loop_quiet_pause=0s",
+	)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	cfg.DryRun = false
+
+	var logBuf bytes.Buffer
+	ctx := runlog.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	var statusBuf bytes.Buffer
+	ctx = dispatch.WithStatusWriter(ctx, &statusBuf)
+
+	var rounds []loop.RoundResult
+	var stdout, stderr bytes.Buffer
+	err = loop.Run(ctx, cfg, cliLoopRunner(executor.NewBasicExecutor()), loop.Options{
+		MaxRounds: 2,
+		Pause:     0,
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		OnRound: func(r loop.RoundResult) {
+			rounds = append(rounds, r)
+			if r.Round == 1 {
+				// Edit hold file between rounds: lift the hold for round 2.
+				writeFile(t, holdPath, "# cleared\n")
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("loop.Run() error = %v, stderr=%q", err, stderr.String())
+	}
+	if len(rounds) != 2 {
+		t.Fatalf("rounds = %d, want 2", len(rounds))
+	}
+
+	// Round 1: held by file across threads and CI-fix inbox, malformed line logged at WARN.
+	r1 := rounds[0]
+	if len(r1.Dispatch.Results) != 1 || r1.Dispatch.Results[0].Action != dispatch.ActionSkippedHeld {
+		t.Fatalf("round 1 dispatch = %+v, want skipped_held", r1.Dispatch.Results)
+	}
+	if len(r1.CIFixInbox) != 1 || r1.CIFixInbox[0].Action != dispatch.ActionSkippedHeld {
+		t.Fatalf("round 1 ci_fix_inbox = %+v, want skipped_held", r1.CIFixInbox)
+	}
+	if len(r1.HeldPRs) != 1 || r1.HeldPRs[0].PR != "acme/widgets#123" || r1.HeldPRs[0].Source != dispatch.HoldSourceFile || r1.HeldPRs[0].File != holdPath {
+		t.Fatalf("round 1 held_prs = %+v, want acme/widgets#123 from file", r1.HeldPRs)
+	}
+	if r1.Skips[dispatch.ActionSkippedHeld] != 2 {
+		t.Fatalf("round 1 skips = %+v, want skipped_held=2", r1.Skips)
+	}
+	if !strings.Contains(logBuf.String(), `"level":"WARN"`) || !strings.Contains(logBuf.String(), "bad-hold-line") {
+		t.Fatalf("warning log = %q, want WARN naming bad-hold-line", logBuf.String())
+	}
+
+	// Round 2: hold file edit took effect; PR is no longer held and gets dispatched.
+	r2 := rounds[1]
+	if len(r2.HeldPRs) != 0 {
+		t.Fatalf("round 2 held_prs = %+v, want empty", r2.HeldPRs)
+	}
+	if len(r2.Dispatch.Results) != 1 || r2.Dispatch.Results[0].Action != dispatch.ActionDispatched {
+		t.Fatalf("round 2 dispatch = %+v, want dispatched", r2.Dispatch.Results)
+	}
+}
+
+func TestCLILoopHoldLabelsAndMissingHoldFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	ghBin, herdrBin := fixtureBins(t)
+
+	t.Run("guard_hold_labels and dispatch_hold_file both skip and report sources in round JSON", func(t *testing.T) {
+		searchPath := filepath.Join(t.TempDir(), "search.json")
+		writeFile(t, searchPath, `{
+  "data": {
+    "search": {
+      "issueCount": 2,
+      "pageInfo": {"hasNextPage": false, "endCursor": null},
+      "nodes": [
+        {
+          "number": 123,
+          "title": "[PROJ-123] Fix the widget",
+          "url": "https://github.com/acme/widgets/pull/123",
+          "state": "OPEN",
+          "baseRefName": "main",
+          "headRefName": "fix-widget",
+          "headRefOid": "abc123def456",
+          "updatedAt": "2026-01-01T10:00:00Z",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "isDraft": false,
+          "reviewDecision": "CHANGES_REQUESTED",
+          "reviewRequests": {"nodes": []},
+          "labels": {"nodes": [{"name": "do-not-merge"}]}
+        },
+        {
+          "number": 124,
+          "title": "[PROJ-124] Second PR held by file",
+          "url": "https://github.com/acme/widgets/pull/124",
+          "state": "OPEN",
+          "baseRefName": "main",
+          "headRefName": "fix-widget-2",
+          "headRefOid": "def456abc123",
+          "updatedAt": "2026-01-01T10:00:00Z",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "isDraft": false,
+          "reviewDecision": "CHANGES_REQUESTED",
+          "reviewRequests": {"nodes": []},
+          "labels": {"nodes": []}
+        }
+      ]
+    }
+  }
+}`)
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+
+		stateDir := t.TempDir()
+		holdPath := filepath.Join(stateDir, "holds.tsv")
+		writeFile(t, holdPath, "acme/widgets#124\treason\tperson\t2026-12-01\n")
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(stateDir, "state.json"),
+			"dispatch_hold_file="+holdPath,
+			"guard_hold_labels=hold,do-not-merge",
+		)
+
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{
+			"loop", "--config", cfgPath, "--max-rounds", "1", "--pause", "0s",
+		}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+		}
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &raw); err != nil {
+			t.Fatalf("decode raw round JSON: %v\nstdout=%s", err, stdout.String())
+		}
+		if _, ok := raw["held_prs"]; !ok {
+			t.Fatalf("round JSON missing held_prs key: %s", stdout.String())
+		}
+		var res loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &res); err != nil {
+			t.Fatalf("decode RoundResult: %v", err)
+		}
+		if len(res.Dispatch.Results) != 2 {
+			t.Fatalf("dispatch results = %+v, want 2", res.Dispatch.Results)
+		}
+		for _, item := range res.Dispatch.Results {
+			if item.Action != dispatch.ActionSkippedHeld {
+				t.Errorf("PR #%d action = %q, want skipped_held", item.Number, item.Action)
+			}
+		}
+		if len(res.HeldPRs) != 2 {
+			t.Fatalf("held_prs = %+v, want 2", res.HeldPRs)
+		}
+		if res.HeldPRs[0].PR != "acme/widgets#123" || res.HeldPRs[0].Source != dispatch.HoldSourceLabel || res.HeldPRs[0].Label != "do-not-merge" {
+			t.Errorf("held_prs[0] = %+v, want label hold on #123", res.HeldPRs[0])
+		}
+		if res.HeldPRs[1].PR != "acme/widgets#124" || res.HeldPRs[1].Source != dispatch.HoldSourceFile || res.HeldPRs[1].File != holdPath {
+			t.Errorf("held_prs[1] = %+v, want file hold on #124", res.HeldPRs[1])
+		}
+	})
+
+	t.Run("missing hold file holds nothing", func(t *testing.T) {
+		stateDir := t.TempDir()
+		missingHold := filepath.Join(stateDir, "missing-holds.tsv")
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(stateDir, "state.json"),
+			"dispatch_hold_file="+missingHold,
+		)
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{
+			"loop", "--config", cfgPath, "--max-rounds", "1", "--pause", "0s",
+		}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+		}
+		var res loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &res); err != nil {
+			t.Fatalf("decode RoundResult: %v", err)
+		}
+		if len(res.HeldPRs) != 0 {
+			t.Fatalf("held_prs = %+v, want empty", res.HeldPRs)
+		}
+		if len(res.Dispatch.Results) != 1 || res.Dispatch.Results[0].Action != dispatch.ActionDispatched {
+			t.Fatalf("dispatch = %+v, want dispatched", res.Dispatch.Results)
 		}
 	})
 }

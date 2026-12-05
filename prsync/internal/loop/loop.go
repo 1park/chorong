@@ -73,6 +73,7 @@ type RoundResult struct {
 	BotRereview        []policy.Decision            `json:"bot_rereview,omitempty"` //nolint:tagliatelle // outbound contract
 	RereviewPreview    []policy.Decision            `json:"-"`
 	BlockedLeaseHolder *dispatch.BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // outbound contract
+	HeldPRs            []dispatch.HeldPR            `json:"held_prs,omitempty"`             //nolint:tagliatelle // outbound contract
 	NeedsJudgment      []JudgmentItem               `json:"needs_judgment"`                 //nolint:tagliatelle // outbound contract
 	NeedsJudgmentCount int                          `json:"needs_judgment_count"`           //nolint:tagliatelle // outbound contract
 	Dispatches         map[string]map[string]int    `json:"dispatches"`
@@ -258,6 +259,9 @@ func executeRound(ctx context.Context, cfg config.Config, runner RoundRunner, hb
 	logArgs := []any{"round", round, "scanned", res.Scanned, "results", len(res.Dispatch.Results), "dispatches", res.DispatchCount(), "skips", res.SkipCount(), "errors", len(res.Errors), "needs_judgment", res.NeedsJudgmentCount, "next_pause", res.NextPause, "gated", res.Gated, "gate_reason", res.GateReason, "error", res.Err}
 	if res.BlockedLeaseHolder != nil {
 		logArgs = append(logArgs, "blocked_lease_holder", res.BlockedLeaseHolder.Handle, "blocked_for", res.BlockedLeaseHolder.BlockedFor)
+	}
+	if len(res.HeldPRs) > 0 {
+		logArgs = append(logArgs, "held", len(res.HeldPRs))
 	}
 	log.Info("loop_round_end", logArgs...)
 
@@ -486,6 +490,17 @@ func waitForPause(ctx context.Context, sleeper Sleeper, d time.Duration, wakeCh 
 }
 
 func emitRoundResult(opts Options, res *RoundResult) error {
+	if len(res.HeldPRs) > 1 {
+		sort.Slice(res.HeldPRs, func(i, j int) bool {
+			if res.HeldPRs[i].Repo != res.HeldPRs[j].Repo {
+				return res.HeldPRs[i].Repo < res.HeldPRs[j].Repo
+			}
+			if res.HeldPRs[i].Number != res.HeldPRs[j].Number {
+				return res.HeldPRs[i].Number < res.HeldPRs[j].Number
+			}
+			return res.HeldPRs[i].Source < res.HeldPRs[j].Source
+		})
+	}
 	if res.NeedsJudgment == nil {
 		res.NeedsJudgment = []JudgmentItem{}
 	} else {

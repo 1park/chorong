@@ -1689,3 +1689,36 @@ func TestLoadMergeStateRetryDelay(t *testing.T) {
 		t.Fatalf("Validate() error = %v, want KeyError(merge_state_retry_delay)", err)
 	}
 }
+
+func TestLoadDispatchHoldFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if got := Defaults().DispatchHoldFile; got != "" {
+		t.Fatalf("Defaults().DispatchHoldFile = %q, want empty", got)
+	}
+
+	dir := t.TempDir()
+	// Missing hold file path is allowed at config load time; tilde expands.
+	cfgPath := filepath.Join(dir, "prsync.config")
+	mustWrite(t, cfgPath, "dispatch_hold_file=~/holds/pr-holds.tsv\n")
+	got, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	want := filepath.Join(home, "holds", "pr-holds.tsv")
+	if got.DispatchHoldFile != want {
+		t.Fatalf("DispatchHoldFile = %q, want %q", got.DispatchHoldFile, want)
+	}
+
+	// Empty value leaves DispatchHoldFile empty.
+	emptyPath := filepath.Join(dir, "empty.config")
+	mustWrite(t, emptyPath, "dispatch_hold_file=\n")
+	gotEmpty, err := Load(emptyPath)
+	if err != nil {
+		t.Fatalf("Load(empty) unexpected error: %v", err)
+	}
+	if gotEmpty.DispatchHoldFile != "" {
+		t.Fatalf("DispatchHoldFile = %q, want empty", gotEmpty.DispatchHoldFile)
+	}
+}

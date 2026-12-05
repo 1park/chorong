@@ -78,6 +78,10 @@ func (e *Engine) Run(ctx context.Context, cfg config.Config, scanDoc scan.Docume
 		Decisions:   []Decision{},
 	}
 
+	if opts.Held == nil && cfg.DispatchHoldFile != "" {
+		opts.Held = dispatch.LoadHoldFile(ctx, cfg.DispatchHoldFile)
+	}
+
 	todayCount := 0
 	if e.Ledger != nil && cfg.Policy.DailyCap > 0 {
 		var err error
@@ -190,7 +194,7 @@ func (e *Engine) evaluateCandidate(
 		Marker:        cand.marker,
 	}
 
-	if stopped := checkPreGuards(cfg.Policy, pr, cand, &dec); stopped {
+	if stopped := checkPreGuards(cfg.Policy, pr, cand, opts.Held, &dec); stopped {
 		return dec, false, nil
 	}
 	if stopped, err := e.checkLedgerAndCaps(cfg.Policy, prID, pr.HeadSHA, cand.kind, opts.Force, todayCount, dispatchedInRun, &dec); err != nil || stopped {
@@ -230,7 +234,7 @@ func (e *Engine) evaluateBotRereview(
 		Kind:    KindBotRereview,
 		Mode:    mode,
 	}
-	if stopped, err := e.checkBotRereviewPreGuards(cfg.Policy, pr, prID, opts.Force, &dec); err != nil || stopped {
+	if stopped, err := e.checkBotRereviewPreGuards(cfg.Policy, pr, prID, opts.Force, opts.Held, &dec); err != nil || stopped {
 		return dec, err
 	}
 	snap, headSHA, stopped, err := e.fetchBotRereviewSnapshot(ctx, pr, prID, opts.Force, &dec)
@@ -256,7 +260,7 @@ func (e *Engine) evaluateBotRereview(
 	return e.postBotRereviewComment(ctx, pr, headSHA, postBody, now, dec)
 }
 
-func (e *Engine) checkBotRereviewPreGuards(p config.PolicyConfig, pr scan.PR, prID string, force bool, dec *Decision) (bool, error) {
+func (e *Engine) checkBotRereviewPreGuards(p config.PolicyConfig, pr scan.PR, prID string, force bool, held *dispatch.HoldSet, dec *Decision) (bool, error) {
 	if dec.Mode == config.PolicyOff {
 		dec.Decision = DecisionSkip
 		dec.Reason = "mode_off"
@@ -268,7 +272,7 @@ func (e *Engine) checkBotRereviewPreGuards(p config.PolicyConfig, pr scan.PR, pr
 		dec.Detail = pr.OutOfScope
 		return true, nil
 	}
-	if checkStaticPRGuards(p, pr, dec) {
+	if checkStaticPRGuards(p, pr, held, dec) {
 		return true, nil
 	}
 	return e.checkBotRereviewLedger(prID, pr.HeadSHA, force, dec)
@@ -358,7 +362,7 @@ func (e *Engine) postBotRereviewComment(ctx context.Context, pr scan.PR, headSHA
 	return dec, nil
 }
 
-func checkPreGuards(p config.PolicyConfig, pr scan.PR, cand workCandidate, dec *Decision) bool {
+func checkPreGuards(p config.PolicyConfig, pr scan.PR, cand workCandidate, held *dispatch.HoldSet, dec *Decision) bool {
 	if dec.Mode == config.PolicyOff {
 		dec.Decision = DecisionSkip
 		dec.Reason = "mode_off"
@@ -379,7 +383,7 @@ func checkPreGuards(p config.PolicyConfig, pr scan.PR, cand workCandidate, dec *
 		dec.Reason = "conflicting"
 		return true
 	}
-	return checkStaticPRGuards(p, pr, dec)
+	return checkStaticPRGuards(p, pr, held, dec)
 }
 
 func checkMarkerDecision(pr scan.PR, cand workCandidate, dec *Decision) bool {
@@ -405,15 +409,23 @@ func checkMarkerDecision(pr scan.PR, cand workCandidate, dec *Decision) bool {
 	return false
 }
 
-func checkStaticPRGuards(p config.PolicyConfig, pr scan.PR, dec *Decision) bool {
+func checkStaticPRGuards(p config.PolicyConfig, pr scan.PR, held *dispatch.HoldSet, dec *Decision) bool {
+	if held != nil && held.Contains(pr.Repo, pr.Number) {
+		dec.Decision = DecisionSkip
+		dec.Reason = dispatch.ActionSkippedHeld
+		if held.Path != "" {
+			dec.Detail = "held by file: " + held.Path
+		}
+		return true
+	}
 	if p.SkipDrafts && pr.IsDraft {
 		dec.Decision = DecisionSkip
 		dec.Reason = "draft"
 		return true
 	}
-	if held := hasHoldLabel(pr.Labels, p.HoldLabels); held != "" {
+	if label := dispatch.MatchHoldLabel(pr.Labels, p.HoldLabels); label != "" {
 		dec.Decision = DecisionSkip
-		dec.Reason = "held_label:" + held
+		dec.Reason = "held_label:" + label
 		return true
 	}
 	if p.SkipStacked && isStackedPR(pr, p.DefaultBranches) {

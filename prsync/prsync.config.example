@@ -182,6 +182,14 @@
 # unresolved thread, including author-last threads.
 # dispatch_threads=unaddressed
 
+# Path to a tab-separated per-PR hold file (tilde expanded), re-read at the
+# start of each round. Blank lines and # comments are ignored. Field 1 is the
+# PR key (owner/repo#N, GitHub PR URL, or PR number); fields after the first
+# tab are ignored free text. Missing file holds nothing; malformed lines log a
+# WARNING and are skipped. Listed PRs (and PRs with guard_hold_labels) get
+# skipped_held across threads, catch-up, CI fix, waive re-send, and open-tab.
+# dispatch_hold_file=~/.config/prsync/holds.tsv
+
 # Used only by `prsync dispatch --rebase`. Same placeholders as
 # dispatch_prompt_template. Default: checkout {head}, fetch, rebase onto
 # origin/{base}, resolve conflicts, --force-with-lease, no new worktree.
@@ -354,7 +362,7 @@
 # guard_max_per_run=1
 # guard_daily_cap=0
 # guard_skip_drafts=true
-# guard_hold_labels=do-not-merge,hold
+# guard_hold_labels=do-not-merge,hold  # applies to maintain, loop, dispatch, and waive re-sends
 # guard_skip_stacked=true
 # guard_default_branches=main,master
 # guard_skip_other_machine=true

@@ -31,6 +31,7 @@ type Request struct {
 	AllowDuplicate bool
 	RepostWaives   bool
 	Ledger         *ledger.Store
+	Held           *dispatch.HoldSet
 }
 
 // Run evaluates the candidate set and posts comments. Dry-run never calls
@@ -46,6 +47,9 @@ func Run(ctx context.Context, g GH, store dispatch.StateStore, cfg config.Config
 	cands, err := dispatch.Candidates(req.Doc, req.PRs)
 	if err != nil {
 		return doc, fmt.Errorf("comment candidates: %w", err)
+	}
+	if req.RepostWaives && req.Held == nil && cfg.DispatchHoldFile != "" {
+		req.Held = dispatch.LoadHoldFile(ctx, cfg.DispatchHoldFile)
 	}
 	if cfg.DryRun {
 		return runDry(ctx, store, cfg, req, cands, doc)
@@ -190,6 +194,11 @@ func evaluateWaiveRepost(c dispatch.Candidate, st dispatch.State, cfg config.Con
 	if c.PR.OutOfScope != "" {
 		item.Action = dispatch.ActionSkippedOutOfScope
 		item.Detail = c.PR.OutOfScope
+		return item, "", nil
+	}
+	if match, held := dispatch.MatchHold(*c.PR, cfg, req.Held); held {
+		item.Action = dispatch.ActionSkippedHeld
+		item.Detail = match.Detail()
 		return item, "", nil
 	}
 	if reason := waiveConfigDisabledReason(cfg); reason != "" {

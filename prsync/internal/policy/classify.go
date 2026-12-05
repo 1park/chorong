@@ -71,17 +71,6 @@ func matchesAnyPattern(body string, patterns []*regexp.Regexp) bool {
 	return false
 }
 
-func hasHoldLabel(labels, holdLabels []string) string {
-	for _, label := range labels {
-		for _, hold := range holdLabels {
-			if strings.EqualFold(label, hold) {
-				return label
-			}
-		}
-	}
-	return ""
-}
-
 func isStackedPR(pr scan.PR, defaultBranches []string) bool {
 	if pr.Base == "" {
 		return false

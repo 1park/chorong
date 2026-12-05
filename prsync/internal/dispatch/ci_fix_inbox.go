@@ -73,6 +73,9 @@ type InboxOptions struct {
 	ProcessName string
 	Clock       Clock
 	Sleeper     Sleeper
+	// Held is an optional pre-loaded hold set for this round. When nil and
+	// cfg.DispatchHoldFile is set, ProcessCIFixInbox loads the file at start.
+	Held *HoldSet
 }
 
 // ReadCIFixInbox reads all non-dotfile .json files in inboxDir in sorted order.
@@ -208,6 +211,9 @@ func ProcessCIFixInbox(ctx context.Context, h Herdr, store StateStore, cfg confi
 		doc.Results = policyOffInboxItems(entries, prFilter)
 		return doc, nil
 	}
+	if opts.Held == nil && cfg.DispatchHoldFile != "" {
+		opts.Held = LoadHoldFile(ctx, cfg.DispatchHoldFile)
+	}
 	return runInboxEntries(ctx, h, store, cfg, opts, inboxDir, entries, prFilter, dryRun, now, doc)
 }
 
@@ -335,6 +341,16 @@ func processOneInboxEntry(
 	pr, ok := byKey[key]
 	if staleItem, stale, err := checkInboxPRStale(ctx, inboxDir, entry, pr, ok, inaccessible[entry.Request.Repo], dryRun); err != nil || stale {
 		return staleItem, err != nil, err
+	}
+	if match, held := MatchHold(pr, cfg, opts.Held); held {
+		return Item{
+			Repo:      pr.Repo,
+			Number:    pr.Number,
+			Action:    ActionSkippedHeld,
+			Kind:      KindCIFix,
+			InboxFile: entry.Name,
+			Detail:    match.Detail(),
+		}, false, nil
 	}
 	if dedupedItem, deduped, err := checkInboxLedgerDedupe(ctx, inboxDir, entry, pr, opts, dryRun, now); err != nil || deduped {
 		return dedupedItem, err != nil, err
@@ -478,6 +494,7 @@ func dispatchInboxEntry(
 		ProcessName: opts.ProcessName,
 		Clock:       opts.Clock,
 		Sleeper:     opts.Sleeper,
+		Held:        opts.Held,
 	}
 	subDoc, runErr := Run(ctx, h, store, subCfg, subReq, now)
 	if errors.Is(runErr, ErrLeaseRequired) {

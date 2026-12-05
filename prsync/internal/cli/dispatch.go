@@ -253,10 +253,10 @@ func inboxScanTargets(prs []string, entries []dispatch.InboxEntry) ([]string, er
 }
 
 func processCIFixInboxWithDoc(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, force bool, skipPRs map[string]bool) (*dispatch.Document, error) {
-	return processCIFixInboxWithDocDedupe(ctx, exec, cfg, doc, prs, force, skipPRs, nil, "prsync dispatch")
+	return processCIFixInboxWithDocDedupe(ctx, exec, cfg, doc, prs, force, skipPRs, nil, "prsync dispatch", nil)
 }
 
-func processCIFixInboxWithDocDedupe(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, force bool, skipPRs map[string]bool, roundDedupe dispatch.RoundDeduper, processName string) (*dispatch.Document, error) {
+func processCIFixInboxWithDocDedupe(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, force bool, skipPRs map[string]bool, roundDedupe dispatch.RoundDeduper, processName string, held *dispatch.HoldSet) (*dispatch.Document, error) {
 	h := herdr.NewClient(exec, cfg.HerdrBin)
 	ctx = withGateProbes(ctx, exec, cfg, h)
 	opts := dispatch.InboxOptions{
@@ -269,6 +269,7 @@ func processCIFixInboxWithDocDedupe(ctx context.Context, exec executor.Executor,
 		Ledger:      &ledger.Store{Path: cfg.ResolvedLedgerFile()},
 		RoundDedupe: roundDedupe,
 		ProcessName: processName,
+		Held:        held,
 		Remote:      func(machine string) dispatch.Herdr { return machineHerdr(exec, cfg, machine) },
 		Opener: func(machine string) dispatch.TabOpener {
 			if machine == "" {
@@ -299,10 +300,10 @@ func dispatchPRs(ctx context.Context, exec executor.Executor, cfg config.Config,
 }
 
 func dispatchWithDoc(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, modes dispatchModes, hint string, force bool) (*dispatch.Document, error) {
-	return dispatchWithDocDedupe(ctx, exec, cfg, doc, prs, modes, hint, force, nil, "prsync dispatch")
+	return dispatchWithDocDedupe(ctx, exec, cfg, doc, prs, modes, hint, force, nil, "prsync dispatch", nil)
 }
 
-func dispatchWithDocDedupe(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, modes dispatchModes, hint string, force bool, roundDedupe dispatch.RoundDeduper, processName string) (*dispatch.Document, error) {
+func dispatchWithDocDedupe(ctx context.Context, exec executor.Executor, cfg config.Config, doc scan.Document, prs []string, modes dispatchModes, hint string, force bool, roundDedupe dispatch.RoundDeduper, processName string, held *dispatch.HoldSet) (*dispatch.Document, error) {
 	h := herdr.NewClient(exec, cfg.HerdrBin)
 	ctx = withGateProbes(ctx, exec, cfg, h)
 	req := dispatch.Request{
@@ -317,6 +318,7 @@ func dispatchWithDocDedupe(ctx context.Context, exec executor.Executor, cfg conf
 		Job:         modes.job,
 		RoundDedupe: roundDedupe,
 		ProcessName: processName,
+		Held:        held,
 		Remote:      func(machine string) dispatch.Herdr { return machineHerdr(exec, cfg, machine) },
 		Opener: func(machine string) dispatch.TabOpener {
 			if machine == "" {

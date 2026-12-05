@@ -201,12 +201,15 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 		res.Scanned = len(scanDoc.PRs)
 		pruneRoundDeduper(deduper, scanDoc)
 
+		held := dispatch.LoadHoldFile(ctx, cfg.DispatchHoldFile)
+		res.HeldPRs = dispatch.HeldPRs(scanDoc, cfg, held)
+
 		if checkLoopPreRoundGate(ctx, exec, cfg, &res) {
-			finalizeLoopRound(ctx, exec, cfg, &res)
+			finalizeLoopRound(ctx, exec, cfg, held, &res)
 			return res
 		}
 
-		out, err := dispatchWithDocDedupe(ctx, exec, cfg, scanDoc, nil, dispatchModes{}, "", false, deduper, "prsync loop")
+		out, err := dispatchWithDocDedupe(ctx, exec, cfg, scanDoc, nil, dispatchModes{}, "", false, deduper, "prsync loop", held)
 		if out != nil {
 			res.Dispatch = *out
 		}
@@ -219,11 +222,11 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 				res.RateLimitReset = resolveRateLimitReset(ctx, exec, cfg, err, time.Now().UTC())
 			}
 			res.Err = err.Error()
-			finalizeLoopRound(ctx, exec, cfg, &res)
+			finalizeLoopRound(ctx, exec, cfg, held, &res)
 			return res
 		}
 		if cfg.Policy.CIFix != config.PolicyOff {
-			inboxDoc, inboxErr := processCIFixInboxWithDocDedupe(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out), deduper, "prsync loop")
+			inboxDoc, inboxErr := processCIFixInboxWithDocDedupe(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out), deduper, "prsync loop", held)
 			if inboxDoc != nil && len(inboxDoc.Results) > 0 {
 				res.CIFixInbox = inboxDoc.Results
 			}
@@ -239,7 +242,7 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 			}
 		}
 		if cfg.Policy.BotRereview != config.PolicyOff {
-			botDecisions, botErr := runLoopBotRereview(ctx, exec, cfg, scanDoc)
+			botDecisions, botErr := runLoopBotRereview(ctx, exec, cfg, scanDoc, held)
 			if len(botDecisions) > 0 {
 				res.BotRereview = botDecisions
 			}
@@ -255,7 +258,7 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 				}
 			}
 		}
-		finalizeLoopRound(ctx, exec, cfg, &res)
+		finalizeLoopRound(ctx, exec, cfg, held, &res)
 		return res
 	})
 }
@@ -301,7 +304,7 @@ func checkLoopPreRoundGate(ctx context.Context, exec executor.Executor, cfg conf
 	return true
 }
 
-func finalizeLoopRound(ctx context.Context, exec executor.Executor, cfg config.Config, res *loop.RoundResult) {
+func finalizeLoopRound(ctx context.Context, exec executor.Executor, cfg config.Config, held *dispatch.HoldSet, res *loop.RoundResult) {
 	res.EndedAt = time.Now().UTC()
 	if cfg.GateLease != "off" && cfg.LeaseBlockedHolderAfter > 0 {
 		h := herdr.NewClient(exec, cfg.HerdrBin)
@@ -317,7 +320,7 @@ func finalizeLoopRound(ctx context.Context, exec executor.Executor, cfg config.C
 		cfg.Policy.BotRereview == config.PolicyOff &&
 		strings.TrimSpace(cfg.Policy.BotRereviewLogin) != "" &&
 		strings.TrimSpace(cfg.Policy.BotRereviewBody) != "" {
-		res.RereviewPreview = runLoopBotRereviewPreview(ctx, exec, cfg, res.Scan)
+		res.RereviewPreview = runLoopBotRereviewPreview(ctx, exec, cfg, res.Scan, held)
 	}
 
 	var blockedSince map[string]time.Time
@@ -348,18 +351,18 @@ func finalizeLoopRound(ctx context.Context, exec executor.Executor, cfg config.C
 	})
 }
 
-func runLoopBotRereviewPreview(ctx context.Context, exec executor.Executor, cfg config.Config, scanDoc scan.Document) []policy.Decision {
+func runLoopBotRereviewPreview(ctx context.Context, exec executor.Executor, cfg config.Config, scanDoc scan.Document, held *dispatch.HoldSet) []policy.Decision {
 	previewCfg := cfg
 	previewCfg.Policy.BotRereview = config.PolicyDryRun
 	previewCfg.DryRun = true
-	decisions, err := runLoopBotRereview(ctx, exec, previewCfg, scanDoc)
+	decisions, err := runLoopBotRereview(ctx, exec, previewCfg, scanDoc, held)
 	if err != nil {
 		runlog.FromContext(ctx).Warn("loop_rereview_due_check", "error", err.Error())
 	}
 	return decisions
 }
 
-func runLoopBotRereview(ctx context.Context, exec executor.Executor, cfg config.Config, scanDoc scan.Document) ([]policy.Decision, error) {
+func runLoopBotRereview(ctx context.Context, exec executor.Executor, cfg config.Config, scanDoc scan.Document, held *dispatch.HoldSet) ([]policy.Decision, error) {
 	botCfg := cfg
 	botCfg.Policy.CatchUp = config.PolicyOff
 	botCfg.Policy.Rebase = config.PolicyOff
@@ -372,7 +375,7 @@ func runLoopBotRereview(ctx context.Context, exec executor.Executor, cfg config.
 		Guard:  policy.ExecGuardRunner{Exec: exec},
 		GH:     gh.NewClient(exec, cfg.GHBin),
 	}
-	doc, err := eng.Run(ctx, botCfg, scanDoc, policy.RunOptions{DryRun: cfg.DryRun})
+	doc, err := eng.Run(ctx, botCfg, scanDoc, policy.RunOptions{DryRun: cfg.DryRun, Held: held})
 	if err != nil {
 		return doc.Decisions, fmt.Errorf("bot_rereview: %w", err)
 	}

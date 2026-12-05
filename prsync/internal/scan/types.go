@@ -88,8 +88,8 @@ type PR struct {
 	// covers these unaddressed ids. Omitted otherwise. Rebase, CI-fix, and
 	// merge-queue-fix stay skipped_deduped on dispatch, not in this field.
 	Dispatch string `json:"dispatch,omitempty"`
-	// Labels are the label names, loaded only for job lanes. Not in scan
-	// JSON.
+	// Labels are the label names, loaded for job lanes or guard_hold_labels.
+	// Not in scan JSON.
 	Labels []string `json:"-"`
 	// StaleWaive is set only when waive_comment_prefix is configured and the
 	// PR's latest waive comment covers an older head than HeadSHA.

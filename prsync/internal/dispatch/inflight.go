@@ -412,6 +412,7 @@ func inFlightItem(c Candidate, pr, tab string, holder InFlightEntry) Item {
 func nonCompetingSkip(action string) bool {
 	switch action {
 	case ActionSkippedOutOfScope,
+		ActionSkippedHeld,
 		ActionSkippedNotFound,
 		ActionSkippedAmbiguousTab,
 		ActionSkippedAddressed,

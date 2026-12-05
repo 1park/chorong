@@ -188,6 +188,7 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `merge_state_retry_delay`  | `5s`            | Wait before retrying a single-PR view when `mergeable`/`mergeStateStatus` stays `UNKNOWN`. |
 | `dispatch_rerequest`       | `on`            | `off`: built-in prompts omit reviewer re-requests.          |
 | `dispatch_threads`         | `unaddressed`   | `unresolved`: dispatch every unresolved thread, including author-last threads. |
+| `dispatch_hold_file`       | empty           | Tab-separated per-PR hold file (`owner/repo#N`, URL, or PR number in field 1) re-read each round; skips PRs as `skipped_held` alongside `guard_hold_labels`. |
 | `ci_fix_prompt_template`   | built-in        | Prompt used with `dispatch --ci-fix`.                       |
 | `ci_fix_inbox`             | `<state_dir>/ci_fix_inbox` | Directory for CI-fix hint JSON requests (gated by `policy_ci_fix`). |
 | `ci_ignore_checks`          | empty           | Check names left out of `ci_state`.                         |

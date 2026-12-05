@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
 	"github.com/chorong-sh/chorong/prsync/internal/scan"
 	executor "github.com/jaeyeom/go-cmdexec"
 )
@@ -76,6 +77,7 @@ type Document struct {
 type RunOptions struct {
 	Force  bool
 	DryRun bool
+	Held   *dispatch.HoldSet
 }
 
 // GuardContext is passed to a GuardRunner before each live dispatch.
