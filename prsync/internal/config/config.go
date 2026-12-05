@@ -327,6 +327,10 @@ type Config struct {
 	// state is reused across rounds; merged results are reused until no
 	// tab references them. Zero fetches closed pull requests every round.
 	PRViewClosedTTL time.Duration
+	// MergeStateRetryDelay is how long scan waits before retrying a
+	// single-PR view when mergeable or mergeStateStatus is still UNKNOWN
+	// after the initial re-fetch. Zero retries without waiting.
+	MergeStateRetryDelay time.Duration
 
 	// GateIgnoreProcs are patterns for an agent's helpers (MCP and
 	// language servers, status-line commands). A plain pattern matches
@@ -491,6 +495,7 @@ func Defaults() Config {
 		ReviewThreadsTTL:          6 * time.Hour,
 		StatusChecksTTL:           6 * time.Hour,
 		PRViewClosedTTL:           24 * time.Hour,
+		MergeStateRetryDelay:      5 * time.Second,
 		GateIgnoreProcs:           slices.Clone(procinfo.DefaultHelpers),
 		GateBuildTools:            slices.Clone(procinfo.DefaultBuildTools),
 		GateBuildToolIgnore:       slices.Clone(procinfo.DefaultBuildToolIgnore),
@@ -638,6 +643,9 @@ func validateGateAndDispatch(c Config) error {
 	}
 	if c.LeaseBlockedHolderAfter < 0 {
 		return &KeyError{Key: "lease_blocked_holder_after", Reason: "must be >= 0"}
+	}
+	if c.MergeStateRetryDelay < 0 {
+		return &KeyError{Key: "merge_state_retry_delay", Reason: "must be >= 0"}
 	}
 	if c.DispatchMaxParallel < 1 {
 		return &KeyError{Key: "dispatch_max_parallel", Reason: "must be >= 1"}
@@ -874,6 +882,8 @@ func applyOtherKey(cfg *Config, key, val string) error {
 		return nil
 	case "review_threads_ttl", "status_checks_ttl", "pr_view_closed_ttl":
 		return applyCacheTTL(cfg, key, val)
+	case "merge_state_retry_delay":
+		return applyNonNegativeDuration(&cfg.MergeStateRetryDelay, key, val)
 	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_catchup_when", "dispatch_rerequest", "dispatch_threads":
 		return applyDispatchPromptOption(cfg, key, val)
 	case "open_missing_tabs", "open_tabs_workspace", "open_tabs_cwd", "open_tabs_agent",

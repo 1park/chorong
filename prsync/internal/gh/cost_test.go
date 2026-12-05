@@ -119,7 +119,7 @@ func TestListOpenPRsSkipsRollupViewForUnchangedPR(t *testing.T) {
 	t.Parallel()
 
 	cache := newMapRollupCache()
-	node := `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-01T00:00:00Z"}`
+	node := `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-01T00:00:00Z","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`
 
 	first := newGHMock()
 	expectPRList(first).WillSucceed(openPRSearchJSON(node), 0).Once().Build()
@@ -149,8 +149,8 @@ func TestListOpenPRsViewsChangedPR(t *testing.T) {
 	t.Parallel()
 
 	for name, node := range map[string]string{
-		"new head":       `{"number":7,"headRefOid":"h2","updatedAt":"2026-11-01T00:00:00Z"}`,
-		"new updated at": `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-02T00:00:00Z"}`,
+		"new head":       `{"number":7,"headRefOid":"h2","updatedAt":"2026-11-01T00:00:00Z","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`,
+		"new updated at": `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-02T00:00:00Z","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -185,7 +185,7 @@ func TestListOpenPRsDoesNotStoreUnsettledRollup(t *testing.T) {
 			t.Parallel()
 			cache := newMapRollupCache()
 			mock := newGHMock()
-			expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"headRefOid":"h1","updatedAt":"t1"}`), 0).Once().Build()
+			expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"headRefOid":"h1","updatedAt":"t1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`), 0).Once().Build()
 			expectStatusChecks(mock, 7, body).Once().Build()
 			if _, err := NewClient(mock, testGHBin).WithRollupCache(cache).ListOpenPRs(t.Context(), "acme/widgets", "alice"); err != nil {
 				t.Fatal(err)
@@ -201,7 +201,7 @@ func TestListOpenPRsWarnsOnTruncatedReviewRequests(t *testing.T) {
 	t.Parallel()
 
 	mock := newGHMock()
-	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"reviewRequests":{"pageInfo":{"hasNextPage":true},"nodes":[]}}`), 0).Once().Build()
+	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewRequests":{"pageInfo":{"hasNextPage":true},"nodes":[]}}`), 0).Once().Build()
 	expectStatusChecks(mock, 7, settledRollup).Once().Build()
 	client, probe := newProbedClient(t, mock)
 	if _, err := client.ListOpenPRs(probe.ctx(), "acme/widgets", "alice"); err != nil {

@@ -32,6 +32,7 @@ go_test(
         "client_test.go",
         "cost_test.go",
         "labels_test.go",
+        "merge_state_test.go",
         "ratelimit_test.go",
         "rebase_test.go",
         "rollup_ttl_test.go",

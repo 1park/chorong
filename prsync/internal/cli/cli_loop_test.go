@@ -1326,3 +1326,136 @@ func TestCLILoopRoundHookAndRoundLog(t *testing.T) {
 		t.Fatalf("round log lines = %q", logLines)
 	}
 }
+
+func TestCLILoopMergeStateUnknownRefetch(t *testing.T) {
+	runCase := func(t *testing.T, searchMergeable, searchState, viewMergeable, viewState string) (loop.RoundResult, int) {
+		t.Helper()
+		t.Setenv("HOME", t.TempDir())
+		ghBin, herdrBin := fixtureBins(t)
+		t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyReviewThreadsFile(t))
+
+		dir := t.TempDir()
+		searchPath := filepath.Join(dir, "search.json")
+		viewPath := filepath.Join(dir, "open-pr-view.json")
+		viewLog := filepath.Join(dir, "view.log")
+		writeFile(t, searchPath, fmt.Sprintf(`{
+  "data": {
+    "search": {
+      "nodes": [
+        {
+          "number": 123,
+          "title": "[PROJ-123] Fix the widget",
+          "url": "https://github.com/acme/widgets/pull/123",
+          "state": "OPEN",
+          "baseRefName": "main",
+          "headRefName": "fix-widget",
+          "headRefOid": "abc123def456",
+          "updatedAt": "2026-01-01T10:00:00Z",
+          "mergeable": %q,
+          "mergeStateStatus": %q,
+          "isDraft": false,
+          "reviewDecision": "APPROVED",
+          "reviewRequests": {"nodes": []}
+        }
+      ]
+    }
+  }
+}`, searchMergeable, searchState))
+		writeFile(t, viewPath, fmt.Sprintf(`{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 123,
+        "title": "[PROJ-123] Fix the widget",
+        "url": "https://github.com/acme/widgets/pull/123",
+        "state": "OPEN",
+        "baseRefName": "main",
+        "headRefName": "fix-widget",
+        "headRefOid": "abc123def456",
+        "updatedAt": "2026-01-01T10:00:00Z",
+        "mergeable": %q,
+        "mergeStateStatus": %q,
+        "isDraft": false,
+        "reviewDecision": "APPROVED",
+        "reviewRequests": {"nodes": []},
+        "latestReviews": {"nodes": []},
+        "statusCheckRollup": {"contexts": {"nodes": [
+          {"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        ]}}
+      }
+    }
+  }
+}`, viewMergeable, viewState))
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+		t.Setenv("GH_FAKE_OPEN_PR_VIEW_FILE", viewPath)
+		t.Setenv("GH_FAKE_VIEW_LOG", viewLog)
+
+		stateDir := t.TempDir()
+		statePath := filepath.Join(stateDir, "state.json")
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, statePath,
+			"dispatch_catchup=merge",
+			"dispatch_catchup_when=approved",
+			"merge_state_retry_delay=0s",
+		)
+
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{
+			"loop", "--config", cfgPath, "--max-rounds", "1", "--pause", "0s",
+		}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+		}
+		var res loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &res); err != nil {
+			t.Fatalf("decode round result: %v\nstdout=%s", err, stdout.String())
+		}
+		viewCalls := 0
+		if raw, err := os.ReadFile(viewLog); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				if strings.Contains(line, "pullRequest(number:$num)") {
+					viewCalls++
+				}
+			}
+		}
+		return res, viewCalls
+	}
+
+	t.Run("search UNKNOWN and view BEHIND dispatches catch-up", func(t *testing.T) {
+		res, viewCalls := runCase(t, "UNKNOWN", "UNKNOWN", "MERGEABLE", "BEHIND")
+		if viewCalls != 1 {
+			t.Fatalf("single-PR view calls = %d, want 1", viewCalls)
+		}
+		if len(res.Dispatch.Results) != 1 || res.Dispatch.Results[0].Action != dispatch.ActionDispatched || res.Dispatch.Results[0].Kind != dispatch.KindMerge {
+			t.Fatalf("dispatch = %+v, want dispatched merge catch-up", res.Dispatch.Results)
+		}
+		if _, ok := findJudgmentReason(res, "acme/widgets", 123, loop.ReasonMergeStateUnknown); ok {
+			t.Fatalf("unexpected merge_state_unknown in %+v", res.NeedsJudgment)
+		}
+	})
+
+	t.Run("UNKNOWN in both emits merge_state_unknown with no catch-up", func(t *testing.T) {
+		res, viewCalls := runCase(t, "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN")
+		if viewCalls != 2 {
+			t.Fatalf("single-PR view calls = %d, want 2 (initial + retry)", viewCalls)
+		}
+		if len(res.Dispatch.Results) != 1 || res.Dispatch.Results[0].Action != dispatch.ActionSkippedAddressed {
+			t.Fatalf("dispatch = %+v, want no catch-up (skipped_addressed)", res.Dispatch.Results)
+		}
+		if _, ok := findJudgmentReason(res, "acme/widgets", 123, loop.ReasonMergeStateUnknown); !ok {
+			t.Fatalf("missing merge_state_unknown in %+v", res.NeedsJudgment)
+		}
+		if _, ok := findJudgmentReason(res, "acme/widgets", 123, loop.ReasonMergeReady); ok {
+			t.Fatalf("unexpected merge_ready while merge state is UNKNOWN: %+v", res.NeedsJudgment)
+		}
+	})
+
+	t.Run("known search values cause no extra single-PR view query", func(t *testing.T) {
+		res, viewCalls := runCase(t, "MERGEABLE", "CLEAN", "MERGEABLE", "CLEAN")
+		if viewCalls != 0 {
+			t.Fatalf("single-PR view calls = %d, want 0", viewCalls)
+		}
+		if _, ok := findJudgmentReason(res, "acme/widgets", 123, loop.ReasonMergeStateUnknown); ok {
+			t.Fatalf("unexpected merge_state_unknown in %+v", res.NeedsJudgment)
+		}
+	})
+}

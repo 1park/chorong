@@ -368,6 +368,12 @@ func checkPreGuards(p config.PolicyConfig, pr scan.PR, cand workCandidate, dec *
 		return true
 	}
 	if (cand.kind == KindRebase || cand.kind == KindCatchUp) &&
+		cand.conflictClass == ClassUnknown {
+		dec.Decision = DecisionReport
+		dec.Reason = "merge_state_unknown"
+		return true
+	}
+	if (cand.kind == KindRebase || cand.kind == KindCatchUp) &&
 		cand.conflictClass == ClassConflicting && !p.DispatchConflicting {
 		dec.Decision = DecisionReport
 		dec.Reason = "conflicting"

@@ -19,14 +19,15 @@ import (
 )
 
 const (
-	defaultCallTimeout     = 60 * time.Second
-	maxReviewThreadPages   = 50
-	rollupFetchConcurrency = 4
-	statusCheckJSONFields  = "statusCheckRollup"
-	prSearchJSONFields     = "number,title,url,state,isDraft,closedAt,repository"
-	prStateJSONFields      = "number,title,url,state,isDraft,closedAt"
-	reviewThreadsQuery     = `query($owner:String!,$repo:String!,$num:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$num){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{id isResolved comments(last:1){nodes{id author{login} path line url body}}}}}}}`
-	markerCommentsQuery    = `query($owner:String!,$repo:String!,$num:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$num){commits(last:1){nodes{commit{committedDate}}}comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{url body createdAt}}}}}`
+	defaultCallTimeout          = 60 * time.Second
+	defaultMergeStateRetryDelay = 5 * time.Second
+	maxReviewThreadPages        = 50
+	rollupFetchConcurrency      = 4
+	statusCheckJSONFields       = "statusCheckRollup"
+	prSearchJSONFields          = "number,title,url,state,isDraft,closedAt,repository"
+	prStateJSONFields           = "number,title,url,state,isDraft,closedAt"
+	reviewThreadsQuery          = `query($owner:String!,$repo:String!,$num:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$num){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{id isResolved comments(last:1){nodes{id author{login} path line url body}}}}}}}`
+	markerCommentsQuery         = `query($owner:String!,$repo:String!,$num:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$num){commits(last:1){nodes{commit{committedDate}}}comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{url body createdAt}}}}}`
 )
 
 // Client shells out to gh_bin through an injected executor.
@@ -42,6 +43,10 @@ type Client struct {
 	rollups RollupCache
 	// labels adds label names to the open-PR search and view.
 	labels bool
+	// mergeStateRetryDelay is how long ListOpenPRs waits before retrying a
+	// single-PR view when mergeable or mergeStateStatus is still UNKNOWN.
+	mergeStateRetryDelay    time.Duration
+	mergeStateRetryDelaySet bool
 }
 
 // RollupCache keeps a pull request's status checks between rounds, keyed by
@@ -63,6 +68,22 @@ func (c *Client) WithRollupCache(cache RollupCache) *Client {
 func (c *Client) WithLabels() *Client {
 	c.labels = true
 	return c
+}
+
+// WithMergeStateRetryDelay sets the wait before retrying a single-PR view
+// when mergeable or mergeStateStatus is still UNKNOWN. Zero retries without
+// sleeping.
+func (c *Client) WithMergeStateRetryDelay(d time.Duration) *Client {
+	c.mergeStateRetryDelay = d
+	c.mergeStateRetryDelaySet = true
+	return c
+}
+
+func (c *Client) effectiveMergeStateRetryDelay() time.Duration {
+	if c.mergeStateRetryDelaySet {
+		return c.mergeStateRetryDelay
+	}
+	return defaultMergeStateRetryDelay
 }
 
 // NewClient returns a gh adapter that invokes bin via exec.
@@ -290,7 +311,11 @@ func (c *Client) ListOpenPRs(ctx context.Context, repo, author string) ([]PRList
 	if len(prs) == 0 {
 		return prs, nil
 	}
-	if err := c.fillStatusChecks(ctx, repo, prs); err != nil {
+	refetched, err := c.refetchUnknownMergeStates(ctx, repo, prs)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.fillStatusChecks(ctx, repo, prs, refetched); err != nil {
 		return nil, err
 	}
 	return prs, nil
@@ -302,8 +327,9 @@ func (c *Client) ListOpenPRs(ctx context.Context, repo, author string) ([]PRList
 // gateway answers 502 or 504. A per-PR failure sets StatusCheckError and
 // leaves the rollup nil. A primary rate limit or a canceled context fails
 // the whole list. A pull request with a cached settled rollup for the same
-// head and updatedAt reuses it without a call.
-func (c *Client) fillStatusChecks(ctx context.Context, repo string, items []PRListItem) error {
+// head and updatedAt reuses it without a call. Pull requests marked in skip
+// already received their rollup from a single-PR view.
+func (c *Client) fillStatusChecks(ctx context.Context, repo string, items []PRListItem, skip []bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -314,6 +340,9 @@ func (c *Client) fillStatusChecks(ctx context.Context, repo string, items []PRLi
 		sem     = make(chan struct{}, rollupFetchConcurrency)
 	)
 	for i := range items {
+		if i < len(skip) && skip[i] {
+			continue
+		}
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

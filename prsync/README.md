@@ -185,6 +185,7 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `merge_prompt_template`    | built-in        | Prompt used with `dispatch --merge`.                        |
 | `dispatch_catchup`         | `rebase`        | `merge`: built-in preambles and conflicts merge, never force-push. |
 | `dispatch_catchup_when`    | `never`         | `approved` or `approved_or_threads`: auto-dispatch catch-up for `BEHIND`/`DIRTY` PRs. |
+| `merge_state_retry_delay`  | `5s`            | Wait before retrying a single-PR view when `mergeable`/`mergeStateStatus` stays `UNKNOWN`. |
 | `dispatch_rerequest`       | `on`            | `off`: built-in prompts omit reviewer re-requests.          |
 | `dispatch_threads`         | `unaddressed`   | `unresolved`: dispatch every unresolved thread, including author-last threads. |
 | `ci_fix_prompt_template`   | built-in        | Prompt used with `dispatch --ci-fix`.                       |

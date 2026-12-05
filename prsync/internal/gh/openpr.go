@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/chorong-sh/chorong/pkg/ghcli"
 	"github.com/chorong-sh/chorong/prsync/internal/runlog"
@@ -226,6 +227,179 @@ func (c *Client) viewOpenPR(ctx context.Context, repo string, number int) (PRLis
 	}
 	warnTruncatedPR(ctx, repo, item)
 	return item, nil
+}
+
+func isUnknownMergeValue(v string) bool {
+	trimmed := strings.TrimSpace(v)
+	return trimmed == "" || strings.EqualFold(trimmed, "UNKNOWN")
+}
+
+func needsMergeStateRefetch(item PRListItem) bool {
+	return isUnknownMergeValue(item.Mergeable) || isUnknownMergeValue(item.MergeStateStatus)
+}
+
+func mergeStateRefetchFatal(err error) bool {
+	if rollupErrFatal(err) {
+		return true
+	}
+	return errors.Is(err, ErrRateLimited) || errors.Is(err, ErrCallCap) || IsRateLimited(err)
+}
+
+func applyRefetchedPR(dst *PRListItem, view PRListItem) {
+	dst.Mergeable = view.Mergeable
+	dst.MergeStateStatus = view.MergeStateStatus
+	if view.Title != "" {
+		dst.Title = view.Title
+	}
+	if view.URL != "" {
+		dst.URL = view.URL
+	}
+	if view.State != "" {
+		dst.State = view.State
+	}
+	if view.BaseRefName != "" {
+		dst.BaseRefName = view.BaseRefName
+	}
+	if view.HeadRefName != "" {
+		dst.HeadRefName = view.HeadRefName
+	}
+	if view.HeadRefOid != "" {
+		dst.HeadRefOid = view.HeadRefOid
+	}
+	if view.CreatedAt != "" {
+		dst.CreatedAt = view.CreatedAt
+	}
+	if view.UpdatedAt != "" {
+		dst.UpdatedAt = view.UpdatedAt
+	}
+	if view.ReviewDecision != "" {
+		dst.ReviewDecision = view.ReviewDecision
+	}
+	if view.ReviewRequests != nil {
+		dst.ReviewRequests = view.ReviewRequests
+	}
+	if view.LatestReviews != nil {
+		dst.LatestReviews = view.LatestReviews
+	}
+	if view.Labels != nil {
+		dst.Labels = view.Labels
+	}
+	dst.StatusCheckRollup = view.StatusCheckRollup
+}
+
+// refetchUnknownMergeStates re-fetches every PR whose mergeable or
+// mergeStateStatus is UNKNOWN or empty using the single-PR view query. If a
+// value is still unknown after the first view, it retries once after the
+// configured merge-state retry delay. PRs still unknown after the retry keep
+// UNKNOWN and are logged at INFO. Returns a mask of indices whose single-PR
+// view succeeded (and therefore already carry statusCheckRollup).
+func (c *Client) refetchUnknownMergeStates(ctx context.Context, repo string, items []PRListItem) ([]bool, error) {
+	var unknownIndices []int
+	for i := range items {
+		if needsMergeStateRefetch(items[i]) {
+			unknownIndices = append(unknownIndices, i)
+		}
+	}
+	if len(unknownIndices) == 0 {
+		return nil, nil
+	}
+	refetched := make([]bool, len(items))
+	failed := make([]bool, len(items))
+	if err := c.refetchMergeStateBatch(ctx, repo, items, unknownIndices, refetched, failed); err != nil {
+		return nil, err
+	}
+
+	var retryIndices []int
+	for _, idx := range unknownIndices {
+		if !failed[idx] && needsMergeStateRefetch(items[idx]) {
+			retryIndices = append(retryIndices, idx)
+		}
+	}
+	if len(retryIndices) > 0 {
+		if err := c.sleepForRetry(ctx, c.effectiveMergeStateRetryDelay()); err != nil {
+			return nil, fmt.Errorf("merge state retry wait: %w", err)
+		}
+		if err := c.refetchMergeStateBatch(ctx, repo, items, retryIndices, refetched, failed); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, idx := range unknownIndices {
+		if refetched[idx] && c.rollups != nil && items[idx].HeadRefOid != "" && items[idx].UpdatedAt != "" && rollupSettled(items[idx].StatusCheckRollup) {
+			c.rollups.PutRollup(repo, items[idx].Number, items[idx].HeadRefOid, items[idx].UpdatedAt, items[idx].StatusCheckRollup)
+		}
+		if needsMergeStateRefetch(items[idx]) {
+			if isUnknownMergeValue(items[idx].Mergeable) {
+				items[idx].Mergeable = "UNKNOWN"
+			}
+			if isUnknownMergeValue(items[idx].MergeStateStatus) {
+				items[idx].MergeStateStatus = "UNKNOWN"
+			}
+			runlog.FromContext(ctx).Info("pr merge state unknown",
+				"repo", repo,
+				"pr", items[idx].Number,
+				"mergeable", items[idx].Mergeable,
+				"merge_state_status", items[idx].MergeStateStatus,
+			)
+		}
+	}
+	return refetched, nil
+}
+
+func (c *Client) refetchMergeStateBatch(ctx context.Context, repo string, items []PRListItem, indices []int, refetched, failed []bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg      sync.WaitGroup
+		fatalMu sync.Mutex
+		fatal   error
+		sem     = make(chan struct{}, rollupFetchConcurrency)
+	)
+	for _, idx := range indices {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			view, err := c.viewOpenPR(ctx, repo, items[i].Number)
+			if err == nil {
+				applyRefetchedPR(&items[i], view)
+				refetched[i] = true
+				return
+			}
+			if mergeStateRefetchFatal(err) {
+				fatalMu.Lock()
+				if fatal == nil {
+					fatal = err
+					cancel()
+				}
+				fatalMu.Unlock()
+				return
+			}
+			failed[i] = true
+			runlog.FromContext(ctx).Warn("pr merge state refetch failed",
+				"repo", repo,
+				"pr", items[i].Number,
+				"err", err.Error(),
+			)
+		}(idx)
+	}
+	wg.Wait()
+	if fatal != nil {
+		return fatal
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("refetch merge state: %w", err)
+	}
+	return nil
 }
 
 func isQueryResourceLimit(err error) bool {

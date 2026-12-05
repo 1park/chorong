@@ -57,6 +57,9 @@ func TestClassifyConflict(t *testing.T) {
 		{name: "clean rebase", mergeable: "MERGEABLE", state: "BEHIND", want: ClassCleanRebase},
 		{name: "conflicting mergeable", mergeable: "CONFLICTING", state: "BEHIND", want: ClassConflicting},
 		{name: "dirty state", mergeable: "UNKNOWN", state: "DIRTY", want: ClassConflicting},
+		{name: "unknown both", mergeable: "UNKNOWN", state: "UNKNOWN", want: ClassUnknown},
+		{name: "unknown mergeStateStatus", mergeable: "MERGEABLE", state: "UNKNOWN", want: ClassUnknown},
+		{name: "unknown mergeable with clean state", mergeable: "UNKNOWN", state: "CLEAN", want: ClassUnknown},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,6 +306,61 @@ func TestConflictingClassPolicy(t *testing.T) {
 			}
 			if len(doc.Decisions) != 1 || doc.Decisions[0].Decision != tc.wantDecision || doc.Decisions[0].Reason != tc.wantReason {
 				t.Fatalf("decisions = %+v", doc.Decisions)
+			}
+		})
+	}
+}
+
+func TestUnknownClassPolicy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(*config.Config)
+	}{
+		{
+			name: "catch-up never dispatches unknown merge state",
+			setup: func(cfg *config.Config) {
+				cfg.Policy.CatchUp = config.PolicyAuto
+				cfg.Policy.DispatchConflicting = true
+			},
+		},
+		{
+			name: "rebase never dispatches unknown merge state",
+			setup: func(cfg *config.Config) {
+				cfg.Policy.Rebase = config.PolicyAuto
+				cfg.Policy.DispatchConflicting = true
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Defaults()
+			tc.setup(&cfg)
+			pr := basePR()
+			pr.Mergeable = "UNKNOWN"
+			pr.MergeStateStatus = "UNKNOWN"
+
+			fb := &backend.FakeBackend{
+				Sessions: []backend.Session{{ID: "p1", Label: "PROJ-10", Status: "idle"}},
+			}
+			fl := &lease.FakeProvider{}
+			eng := &Engine{Backend: fb, Lease: fl, Ledger: &ledger.Store{}}
+			doc, err := eng.Run(context.Background(), cfg, scan.Document{PRs: []scan.PR{pr}}, RunOptions{})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if len(doc.Decisions) != 1 {
+				t.Fatalf("decisions = %+v, want 1", doc.Decisions)
+			}
+			got := doc.Decisions[0]
+			if got.Decision != DecisionReport || got.ConflictClass != ClassUnknown || got.Reason != "merge_state_unknown" {
+				t.Fatalf("decision = %+v, want report/unknown/merge_state_unknown", got)
+			}
+			if len(fb.Sent) != 0 {
+				t.Fatalf("sent = %d, want 0", len(fb.Sent))
+			}
+			if len(fl.Claims) != 0 {
+				t.Fatalf("lease claims = %v, want none", fl.Claims)
 			}
 		})
 	}

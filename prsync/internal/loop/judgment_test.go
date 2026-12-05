@@ -442,6 +442,40 @@ func TestEvaluateNeedsJudgment_MergeReady(t *testing.T) {
 	}
 }
 
+func TestEvaluateNeedsJudgment_MergeStateUnknown(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	cfg := testCfg(t, "merge-state-unknown.config")
+	tab := &scan.Tab{TabID: "w2:t1", AgentStatus: "idle"}
+
+	got := EvaluateNeedsJudgment(context.Background(), JudgmentInput{
+		Config: cfg,
+		Now:    now,
+		Scan: scan.Document{PRs: []scan.PR{
+			{Repo: "acme/widgets", Number: 1, State: "open", HeadSHA: "h1", Mergeable: "UNKNOWN", MergeStateStatus: "UNKNOWN", ReviewDecision: "APPROVED", CIState: "green", Tab: tab},
+			{Repo: "acme/widgets", Number: 2, State: "open", HeadSHA: "h2", Mergeable: "MERGEABLE", MergeStateStatus: "UNKNOWN", ReviewDecision: "APPROVED", CIState: "green", Tab: tab},
+			{Repo: "acme/widgets", Number: 3, State: "open", HeadSHA: "h3", Mergeable: "UNKNOWN", MergeStateStatus: "CLEAN", ReviewDecision: "REVIEW_REQUIRED", CIState: "green", Tab: tab},
+			{Repo: "acme/widgets", Number: 4, State: "open", HeadSHA: "h4", Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND", ReviewDecision: "REVIEW_REQUIRED", CIState: "green", Tab: tab},
+			{Repo: "acme/widgets", Number: 5, State: "open", HeadSHA: "h5", Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN", ReviewDecision: "REVIEW_REQUIRED", CIState: "green", Tab: tab},
+		}},
+	})
+
+	for _, num := range []int{1, 2, 3} {
+		if _, ok := hasReason(got, "acme/widgets", num, ReasonMergeStateUnknown); !ok {
+			t.Fatalf("PR #%d missing %s: %+v", num, ReasonMergeStateUnknown, got)
+		}
+		if _, ok := hasReason(got, "acme/widgets", num, ReasonMergeReady); ok {
+			t.Fatalf("PR #%d must not emit merge_ready while merge state is UNKNOWN: %+v", num, got)
+		}
+	}
+	for _, num := range []int{4, 5} {
+		if _, ok := hasReason(got, "acme/widgets", num, ReasonMergeStateUnknown); ok {
+			t.Fatalf("PR #%d with known merge state must not emit %s: %+v", num, ReasonMergeStateUnknown, got)
+		}
+	}
+}
+
 func TestEvaluateNeedsJudgment_RereviewDueWhenR5Off(t *testing.T) {
 	t.Parallel()
 

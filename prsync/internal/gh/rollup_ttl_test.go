@@ -61,7 +61,7 @@ func TestListOpenPRsReusesRollupYoungerThanTTL(t *testing.T) {
 	t.Parallel()
 
 	const ttl = 30 * time.Minute
-	node := `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-01T00:00:00Z"}`
+	node := `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-01T00:00:00Z","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`
 	clk := &ttlClock{t: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
 	cache, err := roundcache.Load(filepath.Join(t.TempDir(), "cache.json"), clk.now)
 	if err != nil {
@@ -103,7 +103,7 @@ func TestListOpenPRsRefetchesRollupOlderThanTTL(t *testing.T) {
 	t.Parallel()
 
 	const ttl = 30 * time.Minute
-	node := `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-01T00:00:00Z"}`
+	node := `{"number":7,"headRefOid":"h1","updatedAt":"2026-11-01T00:00:00Z","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`
 	clk := &ttlClock{t: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
 	cache, err := roundcache.Load(filepath.Join(t.TempDir(), "cache.json"), clk.now)
 	if err != nil {
@@ -142,7 +142,7 @@ func TestListOpenPRsFetchesRollupEveryRoundWhenTTLIsZero(t *testing.T) {
 	cache.PutRollup("acme/widgets", 7, "h1", "t1", []gh.StatusCheck{{
 		Name: "old", Status: "COMPLETED", Conclusion: "SUCCESS",
 	}})
-	node := `{"number":7,"headRefOid":"h1","updatedAt":"t1"}`
+	node := `{"number":7,"headRefOid":"h1","updatedAt":"t1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`
 	for range 2 {
 		mock := newRollupMock()
 		expectOpenPRs(mock, node)

@@ -1630,3 +1630,62 @@ func TestLoadDispatchThreads(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadMergeStateRetryDelay(t *testing.T) {
+	t.Parallel()
+
+	if got := Defaults().MergeStateRetryDelay; got != 5*time.Second {
+		t.Fatalf("Defaults().MergeStateRetryDelay = %v, want 5s", got)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want time.Duration
+	}{
+		{name: "default when omitted", body: "", want: 5 * time.Second},
+		{name: "explicit duration", body: "merge_state_retry_delay=2s\n", want: 2 * time.Second},
+		{name: "zero duration", body: "merge_state_retry_delay=0s\n", want: 0},
+		{name: "subsecond duration", body: "merge_state_retry_delay=500ms\n", want: 500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(t.TempDir(), "prsync.config")
+			mustWrite(t, p, tc.body)
+			got, err := Load(p)
+			if err != nil {
+				t.Fatalf("Load(%q) unexpected error: %v", tc.body, err)
+			}
+			if got.MergeStateRetryDelay != tc.want {
+				t.Fatalf("MergeStateRetryDelay = %v, want %v", got.MergeStateRetryDelay, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "negative duration", body: "merge_state_retry_delay=-1s\n"},
+		{name: "invalid duration", body: "merge_state_retry_delay=nope\n"},
+		{name: "empty value", body: "merge_state_retry_delay=\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(t.TempDir(), "bad.config")
+			mustWrite(t, p, tc.body)
+			_, err := Load(p)
+			var keyErr *KeyError
+			if !errors.As(err, &keyErr) || keyErr.Key != "merge_state_retry_delay" {
+				t.Fatalf("Load(%q) error = %v, want KeyError(merge_state_retry_delay)", tc.body, err)
+			}
+		})
+	}
+
+	badCfg := Defaults()
+	badCfg.MergeStateRetryDelay = -time.Second
+	var keyErr *KeyError
+	if err := badCfg.Validate(); !errors.As(err, &keyErr) || keyErr.Key != "merge_state_retry_delay" {
+		t.Fatalf("Validate() error = %v, want KeyError(merge_state_retry_delay)", err)
+	}
+}

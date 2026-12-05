@@ -9,8 +9,8 @@ import (
 	"github.com/chorong-sh/chorong/prsync/internal/scan"
 )
 
-// ClassifyConflict classifies a PR as up-to-date, behind, clean-rebase, or
-// conflicting based on its GitHub merge state and mergeability.
+// ClassifyConflict classifies a PR as up-to-date, behind, clean-rebase,
+// conflicting, or unknown based on its GitHub merge state and mergeability.
 func ClassifyConflict(pr scan.PR) ConflictClass {
 	if pr.Mergeable == "CONFLICTING" || pr.MergeStateStatus == "DIRTY" {
 		return ClassConflicting
@@ -20,6 +20,9 @@ func ClassifyConflict(pr scan.PR) ConflictClass {
 			return ClassCleanRebase
 		}
 		return ClassBehind
+	}
+	if pr.MergeStateStatus == "UNKNOWN" || pr.Mergeable == "UNKNOWN" {
+		return ClassUnknown
 	}
 	return ClassUpToDate
 }

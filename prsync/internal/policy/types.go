@@ -32,6 +32,7 @@ const (
 	ClassBehind      ConflictClass = "behind"
 	ClassCleanRebase ConflictClass = "clean-rebase"
 	ClassConflicting ConflictClass = "conflicting"
+	ClassUnknown     ConflictClass = "unknown"
 )
 
 // DecisionAction is the top-level verdict for a candidate (PR, kind) pair.

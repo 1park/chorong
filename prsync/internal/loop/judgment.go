@@ -23,6 +23,7 @@ const (
 	ReasonTabBlocked            = "tab_blocked"
 	ReasonLeaseHolderBlocked    = "lease_holder_blocked"
 	ReasonMergeReady            = "merge_ready"
+	ReasonMergeStateUnknown     = "merge_state_unknown"
 	ReasonRereviewDue           = "rereview_due"
 )
 
@@ -176,6 +177,16 @@ func evaluateScanPRJudgments(
 			Reason:  ReasonTabBlocked,
 			Minutes: &mins,
 			Detail:  fmt.Sprintf("tab %s blocked (%dm)", blockedTabKey(pr), mins),
+		})
+	}
+
+	if policy.ClassifyConflict(pr) == policy.ClassUnknown {
+		c.add(JudgmentItem{
+			Repo:    pr.Repo,
+			PR:      pr.Number,
+			HeadSHA: pr.HeadSHA,
+			Reason:  ReasonMergeStateUnknown,
+			Detail:  fmt.Sprintf("mergeable=%s merge_state_status=%s", pr.Mergeable, pr.MergeStateStatus),
 		})
 	}
 
@@ -401,6 +412,7 @@ func isMergeReady(pr scan.PR) bool {
 		len(pr.ReviewRequests) == 0 &&
 		pr.Mergeable == "MERGEABLE" &&
 		pr.MergeStateStatus != "DIRTY" &&
+		pr.MergeStateStatus != "UNKNOWN" &&
 		pr.ReviewDecision == "APPROVED" &&
 		pr.CIState == "green"
 }

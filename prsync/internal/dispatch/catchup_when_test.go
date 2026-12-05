@@ -400,6 +400,34 @@ func TestDispatchCatchupWhenLiveDedupeAndLedger(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("UNKNOWN merge state sends no catch-up even when approved", func(t *testing.T) {
+		t.Parallel()
+		for _, when := range []string{config.DispatchCatchupWhenApproved, config.DispatchCatchupWhenApprovedOrThreads} {
+			cfg, store := liveCfg(t)
+			cfg.DispatchCatchup = "merge"
+			cfg.DispatchCatchupWhen = when
+
+			lgr := &ledger.Store{Path: filepath.Join(t.TempDir(), "ledger.jsonl")}
+			h := &scriptHerdr{lists: [][]herdr.Agent{{idleAgent("w2:pC", "w2:tC")}}}
+
+			pr := catchupFixturePR("UNKNOWN", "APPROVED", false)
+			pr.Mergeable = "UNKNOWN"
+			doc, err := Run(context.Background(), h, store, cfg, Request{
+				Doc:    scan.Document{PRs: []scan.PR{pr}},
+				Ledger: lgr,
+			}, fixtureNow)
+			if err != nil {
+				t.Fatalf("when=%s Run() error = %v", when, err)
+			}
+			if h.promptN != 0 {
+				t.Fatalf("when=%s prompt count = %d, want 0", when, h.promptN)
+			}
+			if len(doc.Results) != 1 || doc.Results[0].Action != ActionSkippedAddressed {
+				t.Fatalf("when=%s results = %+v, want skipped_addressed", when, doc.Results)
+			}
+		}
+	})
 }
 
 func TestDispatchCatchupWhenParallelFollowUp(t *testing.T) {

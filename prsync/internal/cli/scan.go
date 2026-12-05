@@ -146,7 +146,7 @@ const roundCacheFile = "round-cache.json"
 func scanDeps(ctx context.Context, exec executor.Executor, cfg config.Config, h scan.Herdr) (scan.Deps, func()) {
 	src := &rcasetting.Source{}
 	cache, save := loadRoundCache(ctx, cfg)
-	client := gh.NewClient(exec, cfg.GHBin)
+	client := gh.NewClient(exec, cfg.GHBin).WithMergeStateRetryDelay(cfg.MergeStateRetryDelay)
 	if cfg.StatusChecksTTL > 0 {
 		cache.SetStatusChecksTTL(cfg.StatusChecksTTL)
 		client = client.WithRollupCache(cache)

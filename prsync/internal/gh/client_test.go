@@ -459,6 +459,8 @@ func TestListOpenPRsShrinksPageAfterResourceLimit(t *testing.T) {
 		"title":"[PROJ-123] Fix the widget",
 		"url":"https://github.com/acme/widgets/pull/123",
 		"state":"OPEN",
+		"mergeable":"MERGEABLE",
+		"mergeStateStatus":"CLEAN",
 		"reviewRequests":{"nodes":[
 			{"requestedReviewer":{"__typename":"User","login":"reviewer"}},
 			{"requestedReviewer":{"__typename":"Team","name":"Platform Reviewers","slug":"platform-reviewers"}}
@@ -532,7 +534,9 @@ func TestListOpenPRsHalvesPageOnHTTP502(t *testing.T) {
 		"number":123,
 		"title":"[PROJ-123] Fix the widget",
 		"url":"https://github.com/acme/widgets/pull/123",
-		"state":"OPEN"
+		"state":"OPEN",
+		"mergeable":"MERGEABLE",
+		"mergeStateStatus":"CLEAN"
 	}`)
 	mock := newGHMock()
 	expectOpenPRSearch(mock, "acme/widgets", "alice", 50).
@@ -1096,7 +1100,7 @@ func TestCommentPR(t *testing.T) {
 	})
 }
 
-const retryListBody = `{"data":{"search":{"nodes":[{"number":7}]}}}`
+const retryListBody = `{"data":{"search":{"nodes":[{"number":7,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}]}}}`
 
 func TestListOpenPRsRetriesTransientFailure(t *testing.T) {
 	t.Parallel()
@@ -1366,7 +1370,7 @@ func TestListOpenPRsAttachesRollup(t *testing.T) {
 	t.Parallel()
 
 	mock := newGHMock()
-	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":123}`), 0).Once().Build()
+	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":123,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`), 0).Once().Build()
 	expectStatusChecks(mock, 123, `{"statusCheckRollup":[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}`).Once().Build()
 	got, err := NewClient(mock, testGHBin).ListOpenPRs(context.Background(), "acme/widgets", "alice")
 	if err != nil {
@@ -1387,7 +1391,7 @@ func TestListOpenPRsFillsRollupsInListOrder(t *testing.T) {
 	t.Parallel()
 
 	mock := newGHMock()
-	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7}`, `{"number":9}`), 0).Once().Build()
+	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`, `{"number":9,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`), 0).Once().Build()
 	expectStatusChecks(mock, 7, `{"statusCheckRollup":[{"name":"alpha","status":"COMPLETED","conclusion":"SUCCESS"}]}`).Once().Build()
 	expectStatusChecks(mock, 9, `{"statusCheckRollup":[{"name":"beta","status":"COMPLETED","conclusion":"FAILURE"}]}`).Once().Build()
 	got, err := NewClient(mock, testGHBin).ListOpenPRs(context.Background(), "acme/widgets", "alice")
@@ -1428,7 +1432,7 @@ func TestListOpenPRsRollupFailureKeepsTheList(t *testing.T) {
 	t.Run("http 502", func(t *testing.T) {
 		t.Parallel()
 		mock := newGHMock()
-		expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7}`, `{"number":9}`), 0).Once().Build()
+		expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`, `{"number":9,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`), 0).Once().Build()
 		mock.ExpectCommandWithArgs(testGHBin, "pr", "view", "7",
 			"--repo", "acme/widgets", "--json", "statusCheckRollup").
 			WillFail("HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)", 1).Times(3).Build()
@@ -1464,7 +1468,7 @@ func TestListOpenPRsRollupFailureKeepsTheList(t *testing.T) {
 	t.Run("resource limit", func(t *testing.T) {
 		t.Parallel()
 		mock := newGHMock()
-		expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7}`), 0).Once().Build()
+		expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`), 0).Once().Build()
 		mock.ExpectCommandWithArgs(testGHBin, "pr", "view", "7",
 			"--repo", "acme/widgets", "--json", "statusCheckRollup").
 			WillFail("GraphQL: Resource limits for this query exceeded", 1).Once().Build()
@@ -1491,7 +1495,7 @@ func TestListOpenPRsRollupPrimaryRateLimitIsFatal(t *testing.T) {
 	t.Parallel()
 
 	mock := newGHMock()
-	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7}`), 0).Once().Build()
+	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`), 0).Once().Build()
 	mock.ExpectCommandWithArgs(testGHBin, "pr", "view", "7",
 		"--repo", "acme/widgets", "--json", "statusCheckRollup").
 		WillFail("HTTP 403: API rate limit exceeded", 1).Once().Build()
@@ -1514,7 +1518,7 @@ func TestListOpenPRsRollupCanceledIsFatal(t *testing.T) {
 	t.Parallel()
 
 	mock := newGHMock()
-	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7}`), 0).Once().Build()
+	expectPRList(mock).WillSucceed(openPRSearchJSON(`{"number":7,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`), 0).Once().Build()
 	mock.ExpectCommandWithArgs(testGHBin, "pr", "view", "7",
 		"--repo", "acme/widgets", "--json", "statusCheckRollup").
 		WillError(context.Canceled).Once().Build()

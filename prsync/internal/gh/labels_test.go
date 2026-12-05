@@ -29,6 +29,8 @@ func TestListOpenPRsWithLabels(t *testing.T) {
 		"number":123,
 		"state":"OPEN",
 		"headRefOid":"abc123",
+		"mergeable":"MERGEABLE",
+		"mergeStateStatus":"CLEAN",
 		"labels":{"nodes":[{"name":"needs-linux"},{"name":"bug"}]}
 	}`)
 	mock := newGHMock()
