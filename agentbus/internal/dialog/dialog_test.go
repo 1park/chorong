@@ -274,6 +274,210 @@ func TestEffectivePlaceholdersExtendsDefaults(t *testing.T) {
 	}
 }
 
+func agyIdleScreen(lines ...string) string {
+	return "● Done.\n" + testRule + "\n" + strings.Join(lines, "\n") + "\n" + testRule +
+		"\n🤖 Gemini 4 Hydrogen (High) | 💾 89.1K/1.0M (8.5%) | 🌿 (main)\n" +
+		"⏳ 84.4% rem | 🔄 Reset: 15m | 📅 96.0% rem | 🔄 Reset: 6d 19h\n"
+}
+
+func TestAgyDetectBuiltinsAndCustomRules(t *testing.T) {
+	permission := "Command\n" + testRule + "\n\nReason: The command sends a prompt.\nRequesting permission for:\n   herdr agent prompt wR:p1 \"hello\"\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow\n  3. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\n🤖 Gemini 4 Hydrogen (Medium) | 🌿 (main)\n⏳ 84.6% rem | 🔄 Reset: 39m\n"
+	permissionAfterHistory := testRule + "\n> earlier user prompt\n● Ran 1 command\n" + permission
+	question := "Question\n" + testRule + "\n\nWhich packages?\n\n> 1. Only agentbus\n  2. Everything\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n🤖 Gemini 4 Hydrogen (High) | 🌿 (main)\n⏳ 84.4% rem | 🔄 Reset: 15m\n"
+	navigateQuestion := "Choose target\n\n> Option A\n  Option B\n\n  ↑/↓ Navigate\n"
+	customScreen := "Repository security check\n\nDo you trust the files in this folder? [y/N]\n"
+
+	rules, err := CompileRules([]config.DialogRule{
+		{Name: "trust-folder", Pattern: `Do you trust.*\? \[y/N\]`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name     string
+		screen   string
+		extra    []Rule
+		wantOK   bool
+		wantRule string
+		wantText string
+	}{
+		{
+			name:     "agy permission prompt",
+			screen:   permission,
+			extra:    rules,
+			wantOK:   true,
+			wantRule: "permission prompt",
+			wantText: "Requesting permission for:",
+		},
+		{
+			name:     "agy permission prompt with earlier prompt rule in history",
+			screen:   permissionAfterHistory,
+			extra:    rules,
+			wantOK:   true,
+			wantRule: "permission prompt",
+			wantText: "Requesting permission for:",
+		},
+		{
+			name:     "agy question prompt",
+			screen:   question,
+			extra:    rules,
+			wantOK:   true,
+			wantRule: "question prompt",
+			wantText: "Enter to select · ↑/↓ to navigate · Esc to cancel",
+		},
+		{
+			name:     "agy navigate prompt",
+			screen:   navigateQuestion,
+			extra:    rules,
+			wantOK:   true,
+			wantRule: "question prompt",
+			wantText: "↑/↓ Navigate",
+		},
+		{
+			name:   "agy normal idle screen ignores earlier dialog text",
+			screen: "Earlier text: Requesting permission for: Run this command? Do you trust?\n> 1. Yes, run command\n" + agyIdleScreen("\x1b[0m\x1b[38;5;12m>\x1b[0m"),
+			extra:  rules,
+			wantOK: false,
+		},
+		{
+			name:   "agy draft screen is not a dialog",
+			screen: agyIdleScreen("\x1b[0m\x1b[38;5;12m> \x1b[0mtyping something"),
+			extra:  rules,
+			wantOK: false,
+		},
+		{
+			name:     "agy configured rule matches non-composer screen",
+			screen:   customScreen,
+			extra:    rules,
+			wantOK:   true,
+			wantRule: "trust-folder",
+			wantText: "Do you trust the files in this folder? [y/N]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := Detect("agy", tt.screen, tt.extra)
+			if ok != tt.wantOK {
+				t.Fatalf("Detect = %+v, %v; want %v", got, ok, tt.wantOK)
+			}
+			if !tt.wantOK {
+				return
+			}
+			if got.Rule != tt.wantRule || got.Text != tt.wantText {
+				t.Fatalf("Detect = %+v; want rule=%q text=%q", got, tt.wantRule, tt.wantText)
+			}
+		})
+	}
+}
+
+func TestAgyComposerParsingAndPlaceholders(t *testing.T) {
+	placeholders := EffectivePlaceholders([]string{"Type your message or @path/to/file"})
+	tests := []struct {
+		name      string
+		screen    string
+		wantEmpty bool
+		wantOK    bool
+		wantRaw   string
+		wantDraft string
+	}{
+		{
+			name:      "empty plain prompt",
+			screen:    agyIdleScreen(">"),
+			wantEmpty: true,
+			wantOK:    true,
+			wantRaw:   "",
+			wantDraft: "",
+		},
+		{
+			name:      "empty ansi prompt",
+			screen:    agyIdleScreen("\x1b[0m\x1b[38;5;12m>\x1b[0m"),
+			wantEmpty: true,
+			wantOK:    true,
+			wantRaw:   "",
+			wantDraft: "",
+		},
+		{
+			name:      "non-empty ansi draft",
+			screen:    agyIdleScreen("\x1b[0m\x1b[38;5;12m> \x1b[0mWell, I approved #103"),
+			wantEmpty: false,
+			wantOK:    true,
+			wantRaw:   " Well, I approved #103",
+			wantDraft: " Well, I approved #103",
+		},
+		{
+			name:      "multiline draft with blank line",
+			screen:    agyIdleScreen("> first line", "  ", "  third line"),
+			wantEmpty: false,
+			wantOK:    true,
+			wantRaw:   " first line\n  \n  third line",
+			wantDraft: " first line\n  \n  third line",
+		},
+		{
+			name:      "shell mode draft",
+			screen:    agyIdleScreen("!git status"),
+			wantEmpty: false,
+			wantOK:    true,
+			wantRaw:   "!git status",
+			wantDraft: "!git status",
+		},
+		{
+			name:      "shell mode empty still counts as draft",
+			screen:    agyIdleScreen("! "),
+			wantEmpty: false,
+			wantOK:    true,
+			wantRaw:   "! ",
+			wantDraft: "! ",
+		},
+		{
+			name:      "dim placeholder treated as empty",
+			screen:    agyIdleScreen("\x1b[0m\x1b[38;5;12m> \x1b[0m\x1b[2mType your message or @path/to/file\x1b[0m"),
+			wantEmpty: true,
+			wantOK:    true,
+			wantRaw:   " Type your message or @path/to/file",
+			wantDraft: "",
+		},
+		{
+			name:      "plain placeholder treated as empty",
+			screen:    agyIdleScreen("> Type your message or @path/to/file!"),
+			wantEmpty: true,
+			wantOK:    true,
+			wantRaw:   " Type your message or @path/to/file!",
+			wantDraft: "",
+		},
+		{
+			name:      "non-dim ansi text matching placeholder is held as draft",
+			screen:    agyIdleScreen("\x1b[0m\x1b[38;5;12m> \x1b[0mType your message or @path/to/file"),
+			wantEmpty: false,
+			wantOK:    true,
+			wantRaw:   " Type your message or @path/to/file",
+			wantDraft: " Type your message or @path/to/file",
+		},
+		{
+			name:   "no rules does not parse",
+			screen: "> hello\n",
+			wantOK: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			empty, ok := AgyComposerEmpty(tt.screen, placeholders)
+			if empty != tt.wantEmpty || ok != tt.wantOK {
+				t.Fatalf("AgyComposerEmpty = %v, %v; want %v, %v", empty, ok, tt.wantEmpty, tt.wantOK)
+			}
+			raw, rawOK := AgyComposerText(tt.screen)
+			if rawOK != tt.wantOK || raw != tt.wantRaw {
+				t.Fatalf("AgyComposerText = %q, %v; want %q, %v", raw, rawOK, tt.wantRaw, tt.wantOK)
+			}
+			draft, draftOK := AgyComposerDraftText(tt.screen, placeholders)
+			if draftOK != tt.wantOK || draft != tt.wantDraft {
+				t.Fatalf("AgyComposerDraftText = %q, %v; want %q, %v", draft, draftOK, tt.wantDraft, tt.wantOK)
+			}
+		})
+	}
+}
+
 func TestClaudeComposerPlaceholderDetection(t *testing.T) {
 	tests := []struct {
 		name          string

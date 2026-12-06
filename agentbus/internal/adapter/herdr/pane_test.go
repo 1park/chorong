@@ -74,6 +74,9 @@ func TestComposerOf(t *testing.T) {
 		{"claude empty", "claude", claudeScreen("❯ "), true, true},
 		{"claude draft", "claude", claudeScreen("❯ half a thought"), false, true},
 		{"claude unreadable", "claude", "", false, false},
+		{"agy empty", "agy", agyScreen(">"), true, true},
+		{"agy draft", "agy", agyScreen("> half a thought"), false, true},
+		{"agy unreadable", "agy", "", false, false},
 		{"unknown kind", "codex", claudeScreen("❯ "), false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -88,6 +91,7 @@ func TestComposerOf(t *testing.T) {
 func TestPendingDialog(t *testing.T) {
 	permission := "⏺ Bash(rm -rf build)\n" + rule + "\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n"
 	question := "☐ Scope\n\nWhich packages?\n\n❯ 1. Only agentbus\n  2. Everything\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n"
+	agyPermission := "Command\n" + rule + "\n\nRequesting permission for:\n   rm -rf build\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate · tab Amend\n"
 	for _, tt := range []struct {
 		name, kind, screen string
 		want               bool
@@ -95,6 +99,8 @@ func TestPendingDialog(t *testing.T) {
 		{"permission", "claude", permission, true},
 		{"question", "claude", question, true},
 		{"idle", "claude", claudeScreen("❯ "), false},
+		{"agy permission", "agy", agyPermission, true},
+		{"agy idle", "agy", agyScreen(">"), false},
 		{"other kind", "codex", permission, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

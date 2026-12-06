@@ -15,6 +15,14 @@ import (
 // PromptMarker starts Claude Code's input line.
 const PromptMarker = "❯"
 
+// AgyPromptMarker starts Antigravity CLI's input line.
+const AgyPromptMarker = ">"
+
+// maxAgyBelowBox bounds non-blank lines allowed below a live agy composer's
+// bottom horizontal rule (its status footer); more lines indicate history
+// rules above a dialog or scrolled output.
+const maxAgyBelowBox = 4
+
 // PostErrorResendPlaceholder is the placeholder Claude Code shows in
 // its composer after an API error ends a turn.
 const PostErrorResendPlaceholder = "Resend your message to try again"
@@ -92,21 +100,34 @@ func CompileRules(cfg []config.DialogRule) ([]Rule, error) {
 // claudeMenuOption is the selected option of a Claude Code menu.
 var claudeMenuOption = regexp.MustCompile(`^\s*` + PromptMarker + `\s*\d+\.\s`)
 
+// agyMenuOption is the selected option of an Antigravity CLI menu.
+var agyMenuOption = regexp.MustCompile(`^\s*` + AgyPromptMarker + `\s*\d+\.\s`)
+
 // Detect checks screen for a built-in dialog (by agent kind) or any matching
-// extra regex rule in the trailing lines. For a Claude Code screen whose normal
-// input box parses, Detect reports no dialog so text in prior replies never
-// causes a false positive.
+// extra regex rule in the trailing lines. For a screen whose normal input box
+// parses, Detect reports no dialog so text in prior replies never causes a
+// false positive.
 func Detect(kind, screen string, extra []Rule) (Match, bool) {
-	if kind == "claude" {
+	switch kind {
+	case "claude":
 		if _, ok := ClaudeComposerEmpty(screen, DefaultComposerPlaceholders); ok {
+			return Match{}, false
+		}
+	case "agy":
+		if _, ok := AgyComposerEmpty(screen, DefaultComposerPlaceholders); ok {
 			return Match{}, false
 		}
 	}
 	plain := StripANSI(strings.TrimRight(screen, "\n"))
 	lines := strings.Split(plain, "\n")
 	lines = lines[max(0, len(lines)-tailLines):]
-	if kind == "claude" {
+	switch kind {
+	case "claude":
 		if m, ok := detectClaudeBuiltins(lines); ok {
+			return m, true
+		}
+	case "agy":
+		if m, ok := detectAgyBuiltins(lines); ok {
 			return m, true
 		}
 	}
@@ -139,6 +160,34 @@ func detectClaudeBuiltins(lines []string) (Match, bool) {
 	return Match{}, false
 }
 
+func detectAgyBuiltins(lines []string) (Match, bool) {
+	for _, line := range lines {
+		if strings.Contains(line, "Esc to cancel") ||
+			strings.Contains(line, "Enter to select") ||
+			strings.Contains(line, "↑/↓ to navigate") {
+			return Match{Rule: "question prompt", Text: truncateLine(line, maxMatchRunes)}, true
+		}
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "Requesting permission for:") ||
+			strings.Contains(line, "Run this command?") ||
+			strings.Contains(line, "Do you want to") {
+			return Match{Rule: "permission prompt", Text: truncateLine(line, maxMatchRunes)}, true
+		}
+	}
+	for _, line := range lines {
+		if agyMenuOption.MatchString(line) {
+			return Match{Rule: "permission prompt", Text: truncateLine(line, maxMatchRunes)}, true
+		}
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "↑/↓ Navigate") {
+			return Match{Rule: "question prompt", Text: truncateLine(line, maxMatchRunes)}, true
+		}
+	}
+	return Match{}, false
+}
+
 func truncateLine(s string, maxRunes int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\t", " "))
 	if maxRunes <= 0 {
@@ -158,7 +207,51 @@ func truncateLine(s string, maxRunes int) string {
 // last two horizontal rules, the first starting with the prompt marker.
 // The shell-mode marker "!" always counts as a draft.
 func ClaudeComposerEmpty(screen string, placeholders []string) (empty, ok bool) {
-	text, ok := ClaudeComposerDraftText(screen, placeholders)
+	return composerEmpty(screen, PromptMarker, -1, placeholders)
+}
+
+// ClaudeComposerText is the input box with the prompt marker removed.
+// Shell mode keeps the "!" line. ok is false when the screen does not parse.
+func ClaudeComposerText(screen string) (string, bool) {
+	return composerText(screen, PromptMarker, -1)
+}
+
+// ClaudeComposerDraftText extracts Claude Code's input box, removes ANSI
+// styling, and treats a known placeholder as empty. Dim styling alone does
+// not make composer text empty: Claude also dims collapsed pasted text.
+func ClaudeComposerDraftText(screen string, placeholders []string) (string, bool) {
+	return composerDraftText(screen, PromptMarker, -1, placeholders)
+}
+
+// ClaudeComposerPlaceholder reports the matched placeholder when screen
+// parses as Claude Code's input box and its only non-blank text is a
+// placeholder (rendered entirely in dim/faint style when ANSI styling is
+// present, or matching without style info).
+func ClaudeComposerPlaceholder(screen string, placeholders []string) (string, bool) {
+	return composerPlaceholder(screen, PromptMarker, -1, placeholders)
+}
+
+// AgyComposerEmpty finds Antigravity CLI's input box: the lines between the
+// last two horizontal rules, the first starting with ">". The shell-mode
+// marker "!" always counts as a draft.
+func AgyComposerEmpty(screen string, placeholders []string) (empty, ok bool) {
+	return composerEmpty(screen, AgyPromptMarker, maxAgyBelowBox, placeholders)
+}
+
+// AgyComposerText is Antigravity CLI's input box with ">" removed.
+// Shell mode keeps the "!" line. ok is false when the screen does not parse.
+func AgyComposerText(screen string) (string, bool) {
+	return composerText(screen, AgyPromptMarker, maxAgyBelowBox)
+}
+
+// AgyComposerDraftText extracts Antigravity CLI's input box, removes ANSI
+// styling, and treats a known placeholder as empty.
+func AgyComposerDraftText(screen string, placeholders []string) (string, bool) {
+	return composerDraftText(screen, AgyPromptMarker, maxAgyBelowBox, placeholders)
+}
+
+func composerEmpty(screen, marker string, maxBelow int, placeholders []string) (empty, ok bool) {
+	text, ok := composerDraftText(screen, marker, maxBelow, placeholders)
 	if !ok {
 		return false, false
 	}
@@ -173,65 +266,43 @@ func ClaudeComposerEmpty(screen string, placeholders []string) (empty, ok bool) 
 	return true, true
 }
 
-// ClaudeComposerText is the input box with the prompt marker removed.
-// Shell mode keeps the "!" line. ok is false when the screen does not parse.
-func ClaudeComposerText(screen string) (string, bool) {
-	lines := strings.Split(StripANSI(screen), "\n")
-	bottom := lastRule(lines, len(lines))
-	if bottom < 0 {
+func composerText(screen, marker string, maxBelow int) (string, bool) {
+	box, ok := parseComposerBox(screen, marker, maxBelow)
+	if !ok {
 		return "", false
 	}
-	top := lastRule(lines, bottom)
-	if top < 0 || top+1 >= bottom {
-		return "", false
-	}
-	box := append([]string(nil), lines[top+1:bottom]...)
-	switch {
-	case strings.HasPrefix(box[0], "!"):
-		return strings.Join(box, "\n"), true
-	case !strings.HasPrefix(box[0], PromptMarker):
-		return "", false
-	}
-	box[0] = strings.TrimPrefix(box[0], PromptMarker)
-	return strings.Join(box, "\n"), true
+	return strings.Join(box.plain, "\n"), true
 }
 
-// ClaudeComposerDraftText extracts Claude Code's input box, removes ANSI
-// styling, and treats a known placeholder as empty. Dim styling alone does
-// not make composer text empty: Claude also dims collapsed pasted text.
-func ClaudeComposerDraftText(screen string, placeholders []string) (string, bool) {
-	box, ok := parseClaudeComposerBox(screen)
+func composerDraftText(screen, marker string, maxBelow int, placeholders []string) (string, bool) {
+	box, ok := parseComposerBox(screen, marker, maxBelow)
 	if !ok {
 		return "", false
 	}
 	if box.shellMode {
 		return strings.Join(box.plain, "\n"), true
 	}
-	if _, matched := matchPlaceholderOnly(box.raw, box.plain, placeholders); matched {
+	if _, matched := matchPlaceholderOnly(box.raw, box.plain, marker, placeholders); matched {
 		return "", true
 	}
 	return strings.Join(box.plain, "\n"), true
 }
 
-// ClaudeComposerPlaceholder reports the matched placeholder when screen
-// parses as Claude Code's input box and its only non-blank text is a
-// placeholder (rendered entirely in dim/faint style when ANSI styling is
-// present, or matching without style info).
-func ClaudeComposerPlaceholder(screen string, placeholders []string) (string, bool) {
-	box, ok := parseClaudeComposerBox(screen)
+func composerPlaceholder(screen, marker string, maxBelow int, placeholders []string) (string, bool) {
+	box, ok := parseComposerBox(screen, marker, maxBelow)
 	if !ok || box.shellMode {
 		return "", false
 	}
-	return matchPlaceholderOnly(box.raw, box.plain, placeholders)
+	return matchPlaceholderOnly(box.raw, box.plain, marker, placeholders)
 }
 
-type claudeComposerBox struct {
+type composerBox struct {
 	raw       []string
 	plain     []string
 	shellMode bool
 }
 
-func parseClaudeComposerBox(screen string) (claudeComposerBox, bool) {
+func parseComposerBox(screen, marker string, maxBelow int) (composerBox, bool) {
 	rawLines := strings.Split(screen, "\n")
 	plainLines := make([]string, len(rawLines))
 	for i, l := range rawLines {
@@ -239,36 +310,39 @@ func parseClaudeComposerBox(screen string) (claudeComposerBox, bool) {
 	}
 	bottom := lastRule(plainLines, len(plainLines))
 	if bottom < 0 {
-		return claudeComposerBox{}, false
+		return composerBox{}, false
+	}
+	if maxBelow >= 0 && countNonBlankAfter(plainLines, bottom) > maxBelow {
+		return composerBox{}, false
 	}
 	top := lastRule(plainLines, bottom)
 	if top < 0 || top+1 >= bottom {
-		return claudeComposerBox{}, false
+		return composerBox{}, false
 	}
 	firstPlain := plainLines[top+1]
 	switch {
 	case strings.HasPrefix(firstPlain, "!"):
-		return claudeComposerBox{
+		return composerBox{
 			raw:       rawLines[top+1 : bottom],
 			plain:     plainLines[top+1 : bottom],
 			shellMode: true,
 		}, true
-	case !strings.HasPrefix(firstPlain, PromptMarker):
-		return claudeComposerBox{}, false
+	case !strings.HasPrefix(firstPlain, marker):
+		return composerBox{}, false
 	}
 	rawBox := rawLines[top+1 : bottom]
 	plainBox := make([]string, 0, len(rawBox))
 	for i := top + 1; i < bottom; i++ {
 		plain := plainLines[i]
 		if i == top+1 {
-			plain = strings.TrimPrefix(plain, PromptMarker)
+			plain = strings.TrimPrefix(plain, marker)
 		}
 		plainBox = append(plainBox, plain)
 	}
-	return claudeComposerBox{raw: rawBox, plain: plainBox}, true
+	return composerBox{raw: rawBox, plain: plainBox}, true
 }
 
-func matchPlaceholderOnly(rawLines, plainLines, placeholders []string) (string, bool) {
+func matchPlaceholderOnly(rawLines, plainLines []string, marker string, placeholders []string) (string, bool) {
 	nonBlankIdx := -1
 	for i, l := range plainLines {
 		if blank(l) {
@@ -286,7 +360,7 @@ func matchPlaceholderOnly(rawLines, plainLines, placeholders []string) (string, 
 	if !ok {
 		return "", false
 	}
-	if !rawLinePlaceholderStyleOK(rawLines[nonBlankIdx], nonBlankIdx == 0) {
+	if !rawLinePlaceholderStyleOK(rawLines[nonBlankIdx], marker, nonBlankIdx == 0) {
 		return "", false
 	}
 	return matched, true
@@ -317,7 +391,7 @@ func normalizePlaceholder(s string) string {
 // is eligible to match a placeholder: either no ANSI style info is present on
 // the text, or every visible rune is rendered in dim/faint style (allowing a
 // single leading reverse-video cursor cell when the rest of the line is dim).
-func rawLinePlaceholderStyleOK(raw string, stripPrompt bool) bool {
+func rawLinePlaceholderStyleOK(raw, marker string, stripPrompt bool) bool {
 	dim := false
 	inverse := false
 	nonDefault := false
@@ -339,12 +413,12 @@ func rawLinePlaceholderStyleOK(raw string, stripPrompt bool) bool {
 			i = next
 			continue
 		}
-		if !afterPrompt && strings.HasPrefix(raw[i:], PromptMarker) {
+		if !afterPrompt && strings.HasPrefix(raw[i:], marker) {
 			afterPrompt = true
 			if nonDefault {
 				hasTextStyle = true
 			}
-			i += len(PromptMarker)
+			i += len(marker)
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(raw[i:])
@@ -490,6 +564,10 @@ func LinesBelowRule(screen string) int {
 	if rule < 0 {
 		return -1
 	}
+	return countNonBlankAfter(lines, rule)
+}
+
+func countNonBlankAfter(lines []string, rule int) int {
 	n := 0
 	for _, line := range lines[rule+1:] {
 		if !blank(line) {

@@ -116,6 +116,16 @@ func claudeScreen(box ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+func agyScreen(box ...string) string {
+	lines := []string{"● Done. The tests pass.", "", rule}
+	lines = append(lines, box...)
+	lines = append(lines, rule,
+		"🤖 Gemini 4 Hydrogen (High) | 💾 89.1K/1.0M (8.5%) | 🌿 (main)",
+		"⏳ 84.4% rem | 🔄 Reset: 15m | 📅 96.0% rem | 🔄 Reset: 6d 19h",
+	)
+	return strings.Join(lines, "\n") + "\n"
+}
+
 func TestClaudeComposerFixtures(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -259,6 +269,15 @@ func TestComposerEmpty(t *testing.T) {
 		{name: "placeholder plus typed text", kind: "claude", focused: "false", screen: claudeScreen("❯ Once fixed, resend your message extra"), reason: adapter.HoldDraft},
 		{name: "dim placeholder plus normal typed text", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2mOnce fixed, resend your message\x1b[0mhello"), reason: adapter.HoldDraft},
 		{name: "normal typed text", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[0mhello"), reason: adapter.HoldDraft},
+		{name: "agy empty and focused", kind: "agy", focused: "true", screen: agyScreen("\x1b[0m\x1b[38;5;12m>\x1b[0m"), empty: true},
+		{name: "agy draft", kind: "agy", focused: "false", screen: agyScreen("\x1b[0m\x1b[38;5;12m> \x1b[0mplease hold on"), reason: adapter.HoldDraft},
+		{name: "agy multiline draft", kind: "agy", focused: "false", screen: agyScreen("> first line", "  second line"), reason: adapter.HoldDraft},
+		{name: "agy shell mode draft", kind: "agy", focused: "false", screen: agyScreen("!git status"), reason: adapter.HoldDraft},
+		{name: "agy scrolled empty box unfocused", kind: "agy", focused: "false", screen: "garbage\n", offset: 3, recent: agyScreen(">"), wantRecent: 1, empty: true},
+		{name: "agy scrolled draft box unfocused", kind: "agy", focused: "false", screen: "garbage\n", offset: 3, recent: agyScreen("> please hold"), wantRecent: 1, reason: adapter.HoldDraft},
+		{name: "agy scrolled empty box focused", kind: "agy", focused: "true", screen: "garbage\n", offset: 3, recent: agyScreen(">"), wantRecent: 1, reason: adapter.HoldScrolled},
+		{name: "agy scrolled placeholder box unfocused", kind: "agy", focused: "false", screen: "garbage\n", offset: 3, recent: agyScreen("> Once fixed, resend your message"), wantRecent: 1, empty: true},
+		{name: "agy old box in scrollback, viewport at bottom", kind: "agy", focused: "false", screen: "garbage\n", recent: agyScreen(">"), reason: adapter.HoldDraftUnknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -572,4 +591,95 @@ func TestProcessInfo(t *testing.T) {
 	if _, err := ad.ProcessInfo(context.Background(), "w9:pE"); err == nil {
 		t.Fatal("ProcessInfo(no process_info) = nil error")
 	}
+}
+
+func TestAgyComposerInfoAndProbe(t *testing.T) {
+	const handle = "herdr:local/default/w2:p3"
+	const agyAgentList = `{"result":{"agents":[{"pane_id":"w2:p3","tab_id":"w2:t1","agent":"agy","agent_status":"idle","focused":false,"agent_session":{"value":"default"}}]}}`
+
+	t.Run("ComposerInfo visible and scrolled", func(t *testing.T) {
+		for _, tt := range []struct {
+			name     string
+			screen   string
+			offset   int
+			recent   string
+			wantText string
+			wantOK   bool
+		}{
+			{"box on screen", agyScreen("\x1b[0m\x1b[38;5;12m> \x1b[0mtyped here"), 0, "", "typed here", true},
+			{"scrolled up, draft at bottom", "garbage\n", 3, agyScreen("> typed below"), "typed below", true},
+			{"dim extra placeholder treated as empty", agyScreen("\x1b[0m\x1b[38;5;12m> \x1b[0m\x1b[2mType a message...\x1b[0m"), 0, "", "", true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				ad := &Adapter{
+					Placeholders: []string{"Type a message..."},
+					Run: func(_ context.Context, args []string) (string, string, int, error) {
+						switch strings.Join(args, " ") {
+						case "agent list":
+							return agyAgentList, "", 0, nil
+						case "tab list":
+							return `{"result":{"tabs":[{"tab_id":"w2:t1","label":"build"}]}}`, "", 0, nil
+						case "agent read w2:p3 --source visible --format ansi":
+							return tt.screen, "", 0, nil
+						case "pane get w2:p3":
+							return paneGet(tt.offset, false, false)
+						case "agent read w2:p3 --source recent":
+							return tt.recent, "", 0, nil
+						default:
+							t.Fatalf("unexpected command %q", args)
+							return "", "", 1, nil
+						}
+					},
+				}
+				text, label, ok, err := ad.ComposerInfo(context.Background(), handle)
+				if err != nil || ok != tt.wantOK || text != tt.wantText || label != "build" {
+					t.Fatalf("ComposerInfo = %q, %q, %v, %v; want %q, build, %v", text, label, ok, err, tt.wantText, tt.wantOK)
+				}
+			})
+		}
+	})
+
+	t.Run("Probe visible and scrolled", func(t *testing.T) {
+		recent := "[agentbus m-1 from ops/inbox → eng/reviewer · 09:00]\n"
+		for _, tt := range []struct {
+			name       string
+			visible    string
+			offset     int
+			scrolled   string
+			wantText   string
+			unreadable bool
+		}{
+			{"draft on screen", agyScreen("> [agentbus m-1 from ops/inbox → eng/reviewer]"), 0, "", "[agentbus m-1 from ops/inbox → eng/reviewer]", false},
+			{"placeholder treated as empty", agyScreen("> Type a message..."), 0, "", "", false},
+			{"scrolled empty box at bottom", "garbage\n", 3, agyScreen(">"), "", false},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				ad := &Adapter{
+					Placeholders: []string{"Type a message..."},
+					Run: func(_ context.Context, args []string) (string, string, int, error) {
+						switch strings.Join(args, " ") {
+						case "agent list":
+							return agyAgentList, "", 0, nil
+						case "agent read w2:p3 --source recent":
+							if tt.scrolled != "" {
+								return tt.scrolled, "", 0, nil
+							}
+							return recent, "", 0, nil
+						case "agent read w2:p3 --source visible":
+							return tt.visible, "", 0, nil
+						case "pane get w2:p3":
+							return paneGet(tt.offset, false, false)
+						default:
+							t.Fatalf("unexpected command %q", args)
+							return "", "", 1, nil
+						}
+					},
+				}
+				_, composer, unreadable, err := ad.Probe(context.Background(), handle, "[agentbus m-1")
+				if err != nil || unreadable != tt.unreadable || strings.TrimSpace(composer) != tt.wantText {
+					t.Fatalf("Probe = composer %q, unreadable %v, err %v; want %q, unreadable %v", composer, unreadable, err, tt.wantText, tt.unreadable)
+				}
+			})
+		}
+	})
 }

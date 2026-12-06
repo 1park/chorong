@@ -227,6 +227,7 @@ func (a *Adapter) State(ctx context.Context, raw string) (adapter.State, error) 
 // kind. ok is false when the screen does not parse.
 var composerMatchers = map[string]func(screen string) (empty, ok bool){
 	"claude": claudeComposerEmpty,
+	"agy":    agyComposerEmpty,
 }
 
 // ComposerEmpty reads the pane's visible screen and parses the composer.
@@ -287,7 +288,7 @@ func (a *Adapter) ComposerInfo(ctx context.Context, raw string) (string, string,
 		if item.PaneID != pane {
 			continue
 		}
-		if item.Agent != "claude" {
+		if _, ok := composerMatchers[item.Agent]; !ok {
 			return "", "", false, nil
 		}
 		tabLabel := item.TabID
@@ -301,12 +302,12 @@ func (a *Adapter) ComposerInfo(ctx context.Context, raw string) (string, string,
 		if code != 0 {
 			return "", tabLabel, false, fmt.Errorf("herdr agent read: exit %d: %s", code, firstText(stderr, stdout))
 		}
-		text, ok := claudeComposerDraftText(stdout, a.placeholders())
+		text, ok := a.draftText(item.Agent, stdout)
 		if !ok {
 			// ComposerEmpty judges a scrolled pane by the box at the
 			// bottom of the buffer, so the draft is read from there too.
 			if recent, scrolled := a.scrolledRecent(ctx, machine, pane); scrolled {
-				text, ok = claudeComposerDraftText(recent, a.placeholders())
+				text, ok = a.draftText(item.Agent, recent)
 			}
 		}
 		if !ok {
@@ -359,13 +360,17 @@ func (a *Adapter) PostErrorResend(ctx context.Context, raw string) (bool, error)
 	return false, nil
 }
 
-// parseComposer parses the input box of screen. Claude's placeholder
+// parseComposer parses the input box of screen. Known placeholder
 // text counts as empty.
 func (a *Adapter) parseComposer(kind string, match func(string) (bool, bool), screen string) (empty, parsed bool) {
-	if kind == "claude" {
+	switch kind {
+	case "claude":
 		return claudeComposerEmptyWithPlaceholders(screen, a.placeholders())
+	case "agy":
+		return agyComposerEmptyWithPlaceholders(screen, a.placeholders())
+	default:
+		return match(screen)
 	}
-	return match(screen)
 }
 
 // scrolledOrUnknown reads the bottom of the buffer when the visible
@@ -504,10 +509,18 @@ func (a *Adapter) readPane(ctx context.Context, machine, pane, source string) (s
 }
 
 func (a *Adapter) probeComposerText(kind, screen string) (string, bool) {
-	if kind != "claude" {
+	return a.draftText(kind, screen)
+}
+
+func (a *Adapter) draftText(kind, screen string) (string, bool) {
+	switch kind {
+	case "claude":
+		return dialog.ClaudeComposerDraftText(screen, a.placeholders())
+	case "agy":
+		return dialog.AgyComposerDraftText(screen, a.placeholders())
+	default:
 		return "", false
 	}
-	return claudeComposerDraftText(screen, a.placeholders())
 }
 
 func claudeComposerEmpty(screen string) (empty, ok bool) {
@@ -518,8 +531,12 @@ func claudeComposerEmptyWithPlaceholders(screen string, placeholders []string) (
 	return dialog.ClaudeComposerEmpty(screen, placeholders)
 }
 
-func claudeComposerDraftText(screen string, placeholders []string) (string, bool) {
-	return dialog.ClaudeComposerDraftText(screen, placeholders)
+func agyComposerEmpty(screen string) (empty, ok bool) {
+	return dialog.AgyComposerEmpty(screen, DefaultComposerPlaceholders)
+}
+
+func agyComposerEmptyWithPlaceholders(screen string, placeholders []string) (empty, ok bool) {
+	return dialog.AgyComposerEmpty(screen, placeholders)
 }
 
 func stripANSI(s string) string {
