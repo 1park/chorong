@@ -337,6 +337,29 @@ func (s Source) EffectiveMaxAge(top time.Duration) time.Duration {
 	return top
 }
 
+// EffectiveMinStartInterval returns this source's min_start_interval when it
+// is set, otherwise top.
+func (s Source) EffectiveMinStartInterval(top time.Duration) time.Duration {
+	if s.MinStartInterval != nil {
+		return *s.MinStartInterval
+	}
+	return top
+}
+
+// MinStartIntervalFor returns the effective min_start_interval for sourceKey,
+// falling back to Defaults.MinStartInterval when unset or unknown.
+func (c *Config) MinStartIntervalFor(sourceKey string) time.Duration {
+	if c == nil {
+		return 0
+	}
+	for i := range c.Sources {
+		if c.Sources[i].Kind+":"+c.Sources[i].Name == sourceKey {
+			return c.Sources[i].EffectiveMinStartInterval(c.Defaults.MinStartInterval)
+		}
+	}
+	return c.Defaults.MinStartInterval
+}
+
 // Defaults are the built-in values, overridden by the [defaults] table.
 // A source inherits ExcludeLabels, HumanLabels, and SkipTypes when it does not set them.
 // Lists replace; they are not merged.
@@ -497,6 +520,10 @@ type Source struct {
 	// MaxAge overrides Sync.MaxAge for this source.
 	// Nil uses the top-level value. A pointer to zero disables auto-sync here only.
 	MaxAge *time.Duration `toml:"-"`
+
+	// MinStartInterval overrides Defaults.MinStartInterval for this source.
+	// Nil uses the top-level value. A pointer to zero disables the cooldown here only.
+	MinStartInterval *time.Duration `toml:"-"`
 
 	// Worker is the resolved worker configuration for this source: [source.worker]
 	// over the top-level [worker]. Load resolves it. A lane may override it.
@@ -1056,18 +1083,19 @@ type rawSource struct {
 	CreateIssueType        *string  `toml:"create_issue_type"`
 	CreateSubtaskIssueType *string  `toml:"create_subtask_issue_type"`
 
-	Repo            *string           `toml:"repo"`
-	ClaimLabel      *string           `toml:"claim_label"`
-	PriorityLabels  map[string]int    `toml:"priority_labels"`
-	EffortLabels    map[string]string `toml:"effort_labels"`
-	PriorityRanks   map[string]int    `toml:"priority_ranks"`
-	KnownPriorities []string          `toml:"known_priorities"`
-	MaxAge          *string           `toml:"max_age"`
-	Worker          *rawWorker        `toml:"worker"`
-	Lease           *rawLeasePrompt   `toml:"lease"`
-	Output          *rawOutput        `toml:"output"`
-	Claim           *rawSourceClaim   `toml:"claim"`
-	Trust           *rawTrust         `toml:"trust"`
+	Repo             *string           `toml:"repo"`
+	ClaimLabel       *string           `toml:"claim_label"`
+	PriorityLabels   map[string]int    `toml:"priority_labels"`
+	EffortLabels     map[string]string `toml:"effort_labels"`
+	PriorityRanks    map[string]int    `toml:"priority_ranks"`
+	KnownPriorities  []string          `toml:"known_priorities"`
+	MaxAge           *string           `toml:"max_age"`
+	MinStartInterval *string           `toml:"min_start_interval"`
+	Worker           *rawWorker        `toml:"worker"`
+	Lease            *rawLeasePrompt   `toml:"lease"`
+	Output           *rawOutput        `toml:"output"`
+	Claim            *rawSourceClaim   `toml:"claim"`
+	Trust            *rawTrust         `toml:"trust"`
 }
 
 func decodeRaw(data []byte) (rawConfig, error) {
@@ -1560,21 +1588,26 @@ func (raw rawSource) toSource(defaults Defaults) (Source, error) {
 	if err := resolveSourceTrust(&src, raw.Trust); err != nil {
 		return Source{}, err
 	}
-	maxAge, err := parseSourceMaxAge(src.Name, raw.MaxAge)
+	maxAge, err := parseSourceDuration(src.Name, "max_age", raw.MaxAge)
 	if err != nil {
 		return Source{}, err
 	}
 	src.MaxAge = maxAge
+	minStart, err := parseSourceDuration(src.Name, "min_start_interval", raw.MinStartInterval)
+	if err != nil {
+		return Source{}, err
+	}
+	src.MinStartInterval = minStart
 	return src, nil
 }
 
-func parseSourceMaxAge(name string, raw *string) (*time.Duration, error) {
+func parseSourceDuration(name, field string, raw *string) (*time.Duration, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	parsed, err := time.ParseDuration(*raw)
 	if err != nil {
-		return nil, fmt.Errorf("source %q field \"max_age\": expected a duration, found %q: %w", name, *raw, err)
+		return nil, fmt.Errorf("source %q field %q: expected a duration, found %q: %w", name, field, *raw, err)
 	}
 	return &parsed, nil
 }

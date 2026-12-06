@@ -51,12 +51,12 @@ func CheckGlobal(in Inputs, d config.Defaults) Result {
 	reasons := holdFileReasons(in)
 	reasons = append(reasons, holdTabReasons(in)...)
 	reasons, flight, counted := applyFlight(reasons, in, d)
-	if elapsed := in.Now.Sub(in.LastStartedAt); elapsed < d.MinStartInterval {
-		reasons = append(reasons, fmt.Sprintf("last start %s ago (min %s)", elapsed, d.MinStartInterval))
-	}
+	minReasons, minNotes := minStartCheck(in, d)
+	reasons = append(reasons, minReasons...)
 	return finishFlight(Result{
 		OK:      len(reasons) == 0,
 		Reasons: reasons,
+		Notes:   minNotes,
 	}, flight, counted, d.MaxInFlight)
 }
 

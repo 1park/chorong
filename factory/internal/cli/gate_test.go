@@ -914,3 +914,89 @@ func gateBranchMock(t *testing.T, cwd, branch, ahead string) *executor.MockExecu
 	useExec(t, mock)
 	return mock
 }
+
+func TestGateCrossRepoMinStartIntervalDoesNotBlock(t *testing.T) {
+	cfgPath, cwds := writeGateConfig(t, `
+[defaults]
+max_in_flight = 3
+min_start_interval = "10m"
+`, gateSrc{name: "acme"}, gateSrc{name: "cub"})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedDB(t, dbPath, func(st *store.Store) {
+		if err := st.InsertClaim(context.Background(), store.Claim{
+			Source: "jira:acme", ID: "ACME-1", ClaimedAt: recent,
+			Machine: "laptop", State: store.Started, UpdatedAt: recent,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// Starting in jira:acme does not block jira:cub.
+	mock := gateMock(t, emptyTabs, "", "", nil)
+	stdout, stderr, code := runCmd(t, "gate", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" || stdout != "OK: 1 in flight (max 3)\n" {
+		t.Fatalf("cub gate: exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	assertGateCalls(t, mock, cwds["jira:cub"])
+
+	// jira:acme itself is still gated by min_start_interval.
+	mock = gateMock(t, emptyTabs, "", "", nil)
+	stdout, stderr, code = runCmd(t, "gate", "--source", "jira:acme", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("acme gate: exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, "last start ") || !strings.Contains(stdout, "(min 10m0s)") {
+		t.Fatalf("acme gate stdout = %q, want last start refusal", stdout)
+	}
+	assertGateCalls(t, mock, cwds["jira:acme"])
+}
+
+func TestGateAllMultiSourceMinStartInterval(t *testing.T) {
+	shared := t.TempDir()
+	cfgPath, _ := writeGateConfig(t, `
+[defaults]
+max_in_flight = 5
+min_start_interval = "10m"
+`, gateSrc{name: "acme", cwd: shared}, gateSrc{name: "cub", cwd: shared})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedDB(t, dbPath, func(st *store.Store) {
+		if err := st.InsertClaim(context.Background(), store.Claim{
+			Source: "jira:acme", ID: "ACME-1", ClaimedAt: recent,
+			Machine: "laptop", State: store.Started, UpdatedAt: recent,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// Only acme is in cooldown: unscoped gate passes with a note naming acme.
+	mock := gateMock(t, emptyTabs, "", "", nil)
+	stdout, stderr, code := runCmd(t, "gate", "--all", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("partial cooldown exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, "OK: 1 in flight (max 5)\nnote: jira:acme: last start ") {
+		t.Fatalf("partial cooldown stdout = %q", stdout)
+	}
+	assertGateCalls(t, mock, shared)
+
+	// Once cub also starts recently, all configured sources are in cooldown and gate refuses.
+	seedDB(t, dbPath, func(st *store.Store) {
+		if err := st.InsertClaim(context.Background(), store.Claim{
+			Source: "jira:cub", ID: "CUB-1", ClaimedAt: recent,
+			Machine: "laptop", State: store.Started, UpdatedAt: recent,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	mock = gateMock(t, emptyTabs, "", "", nil)
+	stdout, stderr, code = runCmd(t, "gate", "--all", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("all cooldown exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "jira:acme: last start ") || !strings.Contains(stdout, "jira:cub: last start ") {
+		t.Fatalf("all cooldown stdout = %q", stdout)
+	}
+	assertGateCalls(t, mock, shared)
+}

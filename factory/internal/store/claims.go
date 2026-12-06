@@ -343,12 +343,37 @@ func (s *Store) Claims(ctx context.Context) ([]Claim, error) {
 }
 
 // LastStartedAt returns the latest claimed_at among claims that were not
-// released. claimed_at is the start-attempt time and does not move when the
-// row later changes state. No such claim returns the zero time and a nil error.
-func (s *Store) LastStartedAt(ctx context.Context) (time.Time, error) {
+// released. When sources are given, only claims matching those sources are
+// considered; with no sources, all claims are considered. No matching claim
+// returns the zero time and a nil error.
+func (s *Store) LastStartedAt(ctx context.Context, sources ...string) (time.Time, error) {
+	if err := validateSourceFilter("last started at", sources); err != nil {
+		return time.Time{}, err
+	}
+	if len(sources) > 1 {
+		bySource, err := s.LastStartedAtBySource(ctx, sources...)
+		if err != nil {
+			return time.Time{}, err
+		}
+		var latest time.Time
+		for _, started := range bySource {
+			if started.After(latest) {
+				latest = started
+			}
+		}
+		return latest, nil
+	}
 	var raw sql.NullString
-	err := s.db.QueryRowContext(ctx, `
-		SELECT MAX(claimed_at) FROM claims WHERE state <> ?`, string(Released)).Scan(&raw)
+	var err error
+	if len(sources) == 1 {
+		err = s.db.QueryRowContext(ctx,
+			`SELECT MAX(claimed_at) FROM claims WHERE state <> ? AND source = ?`,
+			string(Released), sources[0]).Scan(&raw)
+	} else {
+		err = s.db.QueryRowContext(ctx,
+			`SELECT MAX(claimed_at) FROM claims WHERE state <> ?`,
+			string(Released)).Scan(&raw)
+	}
 	if err != nil {
 		return time.Time{}, fmt.Errorf("last started at: %w", err)
 	}
@@ -360,6 +385,63 @@ func (s *Store) LastStartedAt(ctx context.Context) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("last started at: %w", err)
 	}
 	return started, nil
+}
+
+// LastStartedAtBySource returns the latest claimed_at per source among
+// non-released claims for the given sources, or all sources when none are
+// given. Sources with no non-released claims are omitted from the map.
+func (s *Store) LastStartedAtBySource(ctx context.Context, sources ...string) (out map[string]time.Time, err error) {
+	if err := validateSourceFilter("last started at by source", sources); err != nil {
+		return nil, err
+	}
+	var wanted map[string]struct{}
+	if len(sources) > 0 {
+		wanted = make(map[string]struct{}, len(sources))
+		for _, src := range sources {
+			wanted[src] = struct{}{}
+		}
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT source, MAX(claimed_at) FROM claims WHERE state <> ? GROUP BY source`,
+		string(Released))
+	if err != nil {
+		return nil, fmt.Errorf("last started at by source: %w", err)
+	}
+	defer func() { err = closeRows(rows, err) }()
+	out = make(map[string]time.Time)
+	for rows.Next() {
+		var src string
+		var raw sql.NullString
+		if err := rows.Scan(&src, &raw); err != nil {
+			return nil, fmt.Errorf("last started at by source: %w", err)
+		}
+		if wanted != nil {
+			if _, ok := wanted[src]; !ok {
+				continue
+			}
+		}
+		if !raw.Valid || raw.String == "" {
+			continue
+		}
+		started, err := parseTime("claims.claimed_at", raw.String)
+		if err != nil {
+			return nil, fmt.Errorf("last started at by source: %w", err)
+		}
+		out[src] = started
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("last started at by source: %w", err)
+	}
+	return out, nil
+}
+
+func validateSourceFilter(op string, sources []string) error {
+	for _, src := range sources {
+		if src == "" {
+			return fmt.Errorf("%s: expected a non-empty source, found empty", op)
+		}
+	}
+	return nil
 }
 
 // Active reports whether the claim still counts as in-flight work.

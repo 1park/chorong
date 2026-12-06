@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	executor "github.com/jaeyeom/go-cmdexec"
 
@@ -1108,6 +1109,81 @@ func TestStartCrossRepoWorkingAgentDoesNotBlock(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "claim    CUB-1") {
 		t.Fatalf("stdout = %q", stdout)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartCrossRepoMinStartIntervalDoesNotBlock(t *testing.T) {
+	cfgPath, cwds := writeGateConfig(t, `
+[defaults]
+max_in_flight = 3
+min_start_interval = "10m"
+`, gateSrc{name: "acme"}, gateSrc{name: "cub"})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedDB(t, dbPath, func(st *store.Store) {
+		ctx := context.Background()
+		if err := st.InsertClaim(ctx, store.Claim{
+			Source: "jira:acme", ID: "ACME-1", ClaimedAt: recent,
+			Machine: "laptop", State: store.Started, UpdatedAt: recent,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		it := source.Item{
+			Source: "jira:cub", ID: "CUB-1", Title: "Fix cub",
+			URL: "https://example.test/browse/CUB-1", Type: "Task", State: "To Do",
+		}
+		if err := st.UpsertItems(ctx, "jira:cub", []source.Item{it}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetSyncState(ctx, "jira:cub", day1, day1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetMe(ctx, "jira:cub", "ada"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	cubSrc := &fake.Source{
+		SourceName: "jira:cub",
+		Account:    "ada",
+		Items: map[string]source.Item{
+			"CUB-1": {Source: "jira:cub", ID: "CUB-1", Title: "Fix cub", State: "To Do"},
+		},
+	}
+	useSources(t, map[string]*fake.Source{"acme": startFake(), "cub": cubSrc})
+
+	// Recent start in jira:acme does not block starting CUB-1 in jira:cub.
+	mock := startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwds["jira:cub"], nil)
+	stdout, stderr, code := runCmd(t, "start", "CUB-1", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("cross-repo start exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "claim    CUB-1") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A recent start in jira:cub still blocks subsequent starts in jira:cub.
+	seedDB(t, dbPath, func(st *store.Store) {
+		ctx := context.Background()
+		if err := st.InsertClaim(ctx, store.Claim{
+			Source: "jira:cub", ID: "CUB-0", ClaimedAt: recent,
+			Machine: "laptop", State: store.Started, UpdatedAt: recent,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	mock = startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwds["jira:cub"], nil)
+	stdout, stderr, code = runCmd(t, "start", "CUB-1", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitStartRefused {
+		t.Fatalf("same-source cooldown exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "blocked  yes") || !strings.Contains(stderr, "last start ") {
+		t.Fatalf("same-source cooldown stdout = %q stderr = %q", stdout, stderr)
 	}
 	if err := mock.AssertExpectationsMet(); err != nil {
 		t.Fatal(err)

@@ -156,7 +156,7 @@ func startLocal(ctx context.Context, cmd *cobra.Command, in laneStartInput, opts
 	if err != nil {
 		return err //nolint:wrapcheck // internal factory error already carries context
 	}
-	gateRes, err := startGate(ctx, st, snap, srcCfg.Cwd, cfg, owner)
+	gateRes, err := startGate(ctx, st, snap, srcCfg, cfg, owner)
 	if err != nil {
 		return err
 	}
@@ -203,18 +203,24 @@ func startLocal(ctx context.Context, cmd *cobra.Command, in laneStartInput, opts
 // startGate checks the tabs already loaded into snap.
 // It lists panes once so the caller's pane can be left out.
 // A checkout lease held by owner is usable.
-func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, cwd string, cfg *config.Config, owner agentbus.Owner) (gate.Result, error) {
+func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, src config.Source, cfg *config.Config, owner agentbus.Owner) (gate.Result, error) {
 	if cfg == nil {
 		return gate.Result{}, errors.New("start: expected a config, found nil")
+	}
+	srcKey, err := sourceKey(src.Kind, src.Name)
+	if err != nil {
+		return gate.Result{}, err
 	}
 	claims, err := st.ActiveClaims(ctx)
 	if err != nil {
 		return gate.Result{}, err //nolint:wrapcheck // propagate context cancellation
 	}
-	started, err := st.LastStartedAt(ctx)
+	started, err := st.LastStartedAt(ctx, srcKey)
 	if err != nil {
 		return gate.Result{}, err //nolint:wrapcheck // propagate context cancellation
 	}
+	defaults := cfg.Defaults
+	defaults.MinStartInterval = src.EffectiveMinStartInterval(cfg.Defaults.MinStartInterval)
 	exec := newCommandExec()
 	if exec == nil {
 		return gate.Result{}, errors.New("start: expected an executor, found nil")
@@ -247,7 +253,7 @@ func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, cwd st
 		LeaseOwner:     owner,
 		MaxWorkers:     cfg.Worker.MaxWorkers,
 		Worktree:       cfg.Worker.Worktree,
-	}, cwd, cfg.Defaults), nil
+	}, src.Cwd, defaults), nil
 }
 
 func oneSource(cfg *config.Config, key string) (source.Source, error) {

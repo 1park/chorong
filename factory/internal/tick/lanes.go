@@ -85,9 +85,24 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 	if err != nil {
 		return err //nolint:wrapcheck // propagate context cancellation
 	}
-	started, err := e.Store.LastStartedAt(ctx)
+	var started time.Time
+	defaults := e.Config.Defaults
+	var lastBySource map[string]time.Time
+	singleSource, err := e.singleSourceKey()
 	if err != nil {
-		return err //nolint:wrapcheck // propagate context cancellation
+		return err
+	}
+	if singleSource != "" {
+		started, err = e.Store.LastStartedAt(ctx, singleSource)
+		if err != nil {
+			return err //nolint:wrapcheck // propagate context cancellation
+		}
+		defaults.MinStartInterval = e.Config.MinStartIntervalFor(singleSource)
+	} else {
+		lastBySource, err = e.Store.LastStartedAtBySource(ctx)
+		if err != nil {
+			return err //nolint:wrapcheck // propagate context cancellation
+		}
 	}
 	global := gate.CheckGlobal(gate.Inputs{
 		Tabs:           tabs,
@@ -99,7 +114,7 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 		PRTitlePattern: e.Config.PRTitlePattern,
 		LastStartedAt:  started,
 		Now:            at,
-	}, e.Config.Defaults)
+	}, defaults)
 	if !global.OK {
 		e.checkStuck(ctx, at, tabs, workspaces, nil, nil)
 		if len(global.Reasons) == 0 {
@@ -119,7 +134,7 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 			}
 			continue
 		}
-		didStart, obs, err := e.tickLane(ctx, at, lane, ranked, claims, tabs, panes, global, taken, snaps)
+		didStart, obs, err := e.tickLane(ctx, at, lane, ranked, claims, tabs, panes, global, taken, snaps, lastBySource)
 		if obs != nil {
 			observations = append(observations, *obs)
 		}
@@ -135,10 +150,20 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 	return nil
 }
 
+func (e *Engine) singleSourceKey() (string, error) {
+	if e.Only != "" {
+		return e.Only, nil
+	}
+	if len(e.Config.Sources) == 1 {
+		return sourceKey(e.Config.Sources[0].Kind, e.Config.Sources[0].Name)
+	}
+	return "", nil
+}
+
 // tickLane checks one lane and starts the top ready item routed to it.
 // It reports whether an item was started (or would be, in a dry run).
 func (e *Engine) tickLane(ctx context.Context, at time.Time, lane config.Lane, ranked []candidate, claims []store.Claim,
-	tabs []herdr.Tab, panes []herdr.Pane, global gate.Result, taken map[string]struct{}, snaps machineSnaps,
+	tabs []herdr.Tab, panes []herdr.Pane, global gate.Result, taken map[string]struct{}, snaps machineSnaps, lastBySource map[string]time.Time,
 ) (bool, *checkoutObservation, error) {
 	view, err := e.checkLane(ctx, lane, claims, tabs, panes)
 	if err != nil {
@@ -173,8 +198,31 @@ func (e *Engine) tickLane(ctx context.Context, at time.Time, lane config.Lane, r
 	if len(cands) == 0 {
 		return false, obs, e.finish(ctx, at, outcomeIdle, fmt.Sprintf("lane %s: no ready items", lane.Name))
 	}
+	if lastBySource != nil {
+		var cooldownReason string
+		cands, cooldownReason = filterCooldownCandidates(at, cands, lastBySource, e.Config)
+		if len(cands) == 0 {
+			return false, obs, e.finish(ctx, at, outcomeGated, fmt.Sprintf("lane %s: gate: %s", lane.Name, cooldownReason))
+		}
+	}
 	started, err := e.startOnLane(ctx, at, view, cands, global, taken)
 	return started, obs, err
+}
+
+func filterCooldownCandidates(at time.Time, cands []candidate, lastBySource map[string]time.Time, cfg *config.Config) ([]candidate, string) {
+	eligible := make([]candidate, 0, len(cands))
+	firstReason := ""
+	for _, cand := range cands {
+		reason, blocked := gate.MinStartReason(at, lastBySource[cand.key], cfg.MinStartIntervalFor(cand.key))
+		if blocked {
+			if firstReason == "" {
+				firstReason = reason
+			}
+			continue
+		}
+		eligible = append(eligible, cand)
+	}
+	return eligible, firstReason
 }
 
 // routedTo returns the ranked candidates that may start on lane and that

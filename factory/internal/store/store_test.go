@@ -1427,3 +1427,57 @@ INSERT INTO items(source, id, title, url, type, state, done, parent, labels_json
 		t.Fatalf("Item after effort update = (%#v, %v)", updated, err)
 	}
 }
+
+func TestLastStartedAtScopedBySource(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+
+	claims := []store.Claim{
+		{Source: "github:repoA", ID: "A-1", ClaimedAt: base.Add(5 * time.Minute), Machine: "m", State: store.Started, UpdatedAt: base},
+		{Source: "github:repoA", ID: "A-2", ClaimedAt: base.Add(20 * time.Minute), Machine: "m", State: store.Released, UpdatedAt: base},
+		{Source: "github:repoB", ID: "B-1", ClaimedAt: base.Add(2 * time.Minute), Machine: "m", State: store.Done, UpdatedAt: base},
+		{Source: "github:repoC", ID: "C-1", ClaimedAt: base.Add(30 * time.Minute), Machine: "m", State: store.Claimed, UpdatedAt: base},
+	}
+	for _, c := range claims {
+		if err := s.InsertClaim(ctx, c); err != nil {
+			t.Fatalf("InsertClaim %s/%s: %v", c.Source, c.ID, err)
+		}
+	}
+
+	gotA, err := s.LastStartedAt(ctx, "github:repoA")
+	if err != nil || gotA != claims[0].ClaimedAt {
+		t.Fatalf("LastStartedAt(repoA) = (%s, %v), want %s", gotA, err, claims[0].ClaimedAt)
+	}
+	gotB, err := s.LastStartedAt(ctx, "github:repoB")
+	if err != nil || gotB != claims[2].ClaimedAt {
+		t.Fatalf("LastStartedAt(repoB) = (%s, %v), want %s", gotB, err, claims[2].ClaimedAt)
+	}
+	gotNone, err := s.LastStartedAt(ctx, "github:repoD")
+	if err != nil || !gotNone.IsZero() {
+		t.Fatalf("LastStartedAt(repoD) = (%s, %v), want zero", gotNone, err)
+	}
+	gotAB, err := s.LastStartedAt(ctx, "github:repoA", "github:repoB")
+	if err != nil || gotAB != claims[0].ClaimedAt {
+		t.Fatalf("LastStartedAt(repoA, repoB) = (%s, %v), want %s", gotAB, err, claims[0].ClaimedAt)
+	}
+	gotAll, err := s.LastStartedAt(ctx)
+	if err != nil || gotAll != claims[3].ClaimedAt {
+		t.Fatalf("LastStartedAt() = (%s, %v), want %s", gotAll, err, claims[3].ClaimedAt)
+	}
+	if _, err := s.LastStartedAt(ctx, ""); err == nil || !strings.Contains(err.Error(), "non-empty source") {
+		t.Fatalf("LastStartedAt(\"\") err = %v", err)
+	}
+
+	bySrc, err := s.LastStartedAtBySource(ctx, "github:repoA", "github:repoB", "github:repoD")
+	if err != nil {
+		t.Fatalf("LastStartedAtBySource: %v", err)
+	}
+	wantMap := map[string]time.Time{
+		"github:repoA": claims[0].ClaimedAt,
+		"github:repoB": claims[2].ClaimedAt,
+	}
+	if !reflect.DeepEqual(bySrc, wantMap) {
+		t.Fatalf("LastStartedAtBySource = %#v, want %#v", bySrc, wantMap)
+	}
+}

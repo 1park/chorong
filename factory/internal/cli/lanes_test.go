@@ -454,3 +454,32 @@ func TestTickLanesDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStartLaneCrossRepoMinStartInterval(t *testing.T) {
+	setup := writeLaneConfig(t, laneSetup{defaults: "[defaults]\nmin_start_interval = \"10m\"\n"})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedDB(t, dbPath, func(st *store.Store) {
+		if err := st.InsertClaim(context.Background(), store.Claim{
+			Source: "jira:other", ID: "OTH-1", ClaimedAt: recent,
+			Machine: "laptop", State: store.Started, UpdatedAt: recent,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	seedStartItem(t, dbPath, "Fix it", true)
+	useSources(t, map[string]*fake.Source{"acme": startFake()})
+	mock := laneMock(t)
+	expectSnapshot(mock)
+	expectLinuxLane(mock, setup.linux)
+	stdout, stderr, code := runCmd(t, "start", "PRJ-1", "--config", setup.cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if want := lanePlan(setup.linux, "linux (local herdr)"); stdout != want {
+		t.Fatalf("stdout =\n%s\nwant =\n%s", stdout, want)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}

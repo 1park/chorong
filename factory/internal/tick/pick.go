@@ -60,10 +60,12 @@ func (e *Engine) gate(ctx context.Context, at time.Time, first candidate, panes 
 	if err != nil {
 		return gate.Result{}, err //nolint:wrapcheck // propagate context cancellation
 	}
-	started, err := e.Store.LastStartedAt(ctx)
+	started, err := e.Store.LastStartedAt(ctx, first.key)
 	if err != nil {
 		return gate.Result{}, err //nolint:wrapcheck // propagate context cancellation
 	}
+	defaults := e.Config.Defaults
+	defaults.MinStartInterval = first.cfg.EffectiveMinStartInterval(e.Config.Defaults.MinStartInterval)
 	res := gate.Check(ctx, gate.Inputs{
 		Tabs:           first.snap.Tabs,
 		Panes:          panes,
@@ -89,7 +91,7 @@ func (e *Engine) gate(ctx context.Context, at time.Time, first candidate, panes 
 		Lease:      e.Lease,
 		MaxWorkers: first.cfg.Worker.MaxWorkers,
 		Worktree:   first.cfg.Worker.Worktree,
-	}, first.cfg.Cwd, e.Config.Defaults)
+	}, first.cfg.Cwd, defaults)
 	for _, note := range res.Notes {
 		slog.Info("gate note", "note", note)
 	}

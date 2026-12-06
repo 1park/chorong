@@ -70,6 +70,9 @@ type Inputs struct {
 	// LastStartedAt is the time of the latest start attempt.
 	// Zero means nothing has started.
 	LastStartedAt time.Time
+	// SourceLastStarts, when non-empty, checks min_start_interval per source
+	// instead of using LastStartedAt and Defaults.MinStartInterval.
+	SourceLastStarts []SourceLastStart
 	// Now is the clock Check compares to LastStartedAt.
 	Now time.Time
 	// LeaseGate is config.LeaseGateAuto, LeaseGateOff, LeaseGateRequired,
@@ -92,6 +95,14 @@ type Inputs struct {
 	MaxWorkers int
 	// Worktree is true when each worker runs in its own git worktree.
 	Worktree bool
+}
+
+// SourceLastStart records the latest start time and cooldown for one source,
+// used when evaluating multiple sources without a single target source.
+type SourceLastStart struct {
+	Source           string
+	LastStartedAt    time.Time
+	MinStartInterval time.Duration
 }
 
 // Result is every start check.
@@ -158,9 +169,9 @@ func Check(ctx context.Context, in Inputs, cwd string, d config.Defaults) Result
 		}
 	}
 	reasons, flight, counted := applyFlight(reasons, in, d)
-	if elapsed := in.Now.Sub(in.LastStartedAt); elapsed < d.MinStartInterval {
-		reasons = append(reasons, fmt.Sprintf("last start %s ago (min %s)", elapsed, d.MinStartInterval))
-	}
+	minReasons, minNotes := minStartCheck(in, d)
+	reasons = append(reasons, minReasons...)
+	notes = append(notes, minNotes...)
 	return finishFlight(Result{
 		OK:              len(reasons) == 0,
 		Reasons:         reasons,
@@ -169,6 +180,47 @@ func Check(ctx context.Context, in Inputs, cwd string, d config.Defaults) Result
 		CheckoutReasons: ckReasons,
 		HasWorkingAgent: hasWorking,
 	}, flight, counted, d.MaxInFlight)
+}
+
+// MinStartReason reports whether now is within minInterval of started,
+// returning the gate refusal reason when in cooldown.
+func MinStartReason(now, started time.Time, minInterval time.Duration) (string, bool) {
+	if started.IsZero() {
+		return "", false
+	}
+	if elapsed := now.Sub(started); elapsed < minInterval {
+		return fmt.Sprintf("last start %s ago (min %s)", elapsed, minInterval), true
+	}
+	return "", false
+}
+
+func minStartCheck(in Inputs, d config.Defaults) ([]string, []string) {
+	if len(in.SourceLastStarts) == 0 {
+		if reason, blocked := MinStartReason(in.Now, in.LastStartedAt, d.MinStartInterval); blocked {
+			return []string{reason}, nil
+		}
+		return nil, nil
+	}
+	if len(in.SourceLastStarts) == 1 {
+		s := in.SourceLastStarts[0]
+		if reason, blocked := MinStartReason(in.Now, s.LastStartedAt, s.MinStartInterval); blocked {
+			return []string{reason}, nil
+		}
+		return nil, nil
+	}
+	var blocked []string
+	for _, s := range in.SourceLastStarts {
+		if reason, ok := MinStartReason(in.Now, s.LastStartedAt, s.MinStartInterval); ok {
+			blocked = append(blocked, s.Source+": "+reason)
+		}
+	}
+	if len(blocked) == 0 {
+		return nil, nil
+	}
+	if len(blocked) == len(in.SourceLastStarts) {
+		return blocked, nil
+	}
+	return nil, blocked
 }
 
 func applyFlight(reasons []string, in Inputs, d config.Defaults) ([]string, Flight, bool) {

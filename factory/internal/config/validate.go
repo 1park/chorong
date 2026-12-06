@@ -37,7 +37,10 @@ func validate(cfg *Config, env Env) error {
 	}
 	seen := make(map[string]struct{}, len(cfg.Sources))
 	for i := range cfg.Sources {
-		if err := validateSourceMaxAge(&cfg.Sources[i]); err != nil {
+		if err := validateSourceDuration(&cfg.Sources[i], "max_age", cfg.Sources[i].MaxAge); err != nil {
+			return err
+		}
+		if err := validateSourceDuration(&cfg.Sources[i], "min_start_interval", cfg.Sources[i].MinStartInterval); err != nil {
 			return err
 		}
 		if err := validateSource(&cfg.Sources[i], seen, env); err != nil {
@@ -53,6 +56,9 @@ func validate(cfg *Config, env Env) error {
 func validateTop(cfg *Config) error {
 	if cfg.Sync.MaxAge < 0 {
 		return fmt.Errorf("sync.max_age: expected a non-negative duration, found %s", cfg.Sync.MaxAge)
+	}
+	if cfg.Defaults.MinStartInterval < 0 {
+		return fmt.Errorf("defaults.min_start_interval: expected a non-negative duration, found %s", cfg.Defaults.MinStartInterval)
 	}
 	if cfg.Defaults.StuckAfter < 0 {
 		return fmt.Errorf("defaults.stuck_after: expected a non-negative duration, found %s", cfg.Defaults.StuckAfter)
@@ -129,9 +135,9 @@ func validateLaneLease(cfg *Config, lane Lane) error {
 	return nil
 }
 
-func validateSourceMaxAge(src *Source) error {
-	if src.MaxAge != nil && *src.MaxAge < 0 {
-		return fmt.Errorf("source %q field \"max_age\": expected a non-negative duration, found %s", src.Name, *src.MaxAge)
+func validateSourceDuration(src *Source, field string, val *time.Duration) error {
+	if val != nil && *val < 0 {
+		return fmt.Errorf("source %q field %q: expected a non-negative duration, found %s", src.Name, field, *val)
 	}
 	return nil
 }

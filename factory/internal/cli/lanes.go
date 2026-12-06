@@ -43,17 +43,18 @@ type laneEnv struct {
 
 // globalInputs are the gate inputs that do not depend on a lane.
 // tabs are the local herdr server's tabs, read by the hold-tab check.
-func globalInputs(cfg *config.Config, tabs []herdr.Tab, claims []store.Claim, pulls []gh.PR, started time.Time) gate.Inputs {
+func globalInputs(cfg *config.Config, tabs []herdr.Tab, claims []store.Claim, pulls []gh.PR, started time.Time, sourceStarts []gate.SourceLastStart) gate.Inputs {
 	return gate.Inputs{
-		Tabs:           tabs,
-		HoldFiles:      cfg.Gate.ActiveHoldFiles(),
-		HoldTabs:       cfg.Gate.HoldTabs,
-		HoldTTL:        cfg.Gate.HoldTTL,
-		ActiveClaims:   claims,
-		Pulls:          pulls,
-		PRTitlePattern: cfg.PRTitlePattern,
-		LastStartedAt:  started,
-		Now:            time.Now().UTC(),
+		Tabs:             tabs,
+		HoldFiles:        cfg.Gate.ActiveHoldFiles(),
+		HoldTabs:         cfg.Gate.HoldTabs,
+		HoldTTL:          cfg.Gate.HoldTTL,
+		ActiveClaims:     claims,
+		Pulls:            pulls,
+		PRTitlePattern:   cfg.PRTitlePattern,
+		LastStartedAt:    started,
+		SourceLastStarts: sourceStarts,
+		Now:              time.Now().UTC(),
 	}
 }
 

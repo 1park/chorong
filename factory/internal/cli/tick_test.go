@@ -116,6 +116,58 @@ func TestTickSyncErrorExit(t *testing.T) {
 	}
 }
 
+func TestTickCrossRepoMinStartIntervalDoesNotBlock(t *testing.T) {
+	cfgPath, cwds := writeGateConfig(t, `
+[defaults]
+max_in_flight = 3
+min_start_interval = "10m"
+`, gateSrc{name: "acme"}, gateSrc{name: "cub"})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	recent := time.Now().UTC().Add(-time.Minute)
+	seedDB(t, dbPath, func(st *store.Store) {
+		ctx := context.Background()
+		if err := st.InsertClaim(ctx, store.Claim{
+			Source: "jira:acme", ID: "ACME-1", ClaimedAt: recent,
+			Machine: "laptop", State: store.Done, UpdatedAt: recent,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetSyncState(ctx, "jira:cub", day1, day1); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetMe(ctx, "jira:cub", "ada"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	cubItem := rankItem("jira:cub", "CUB-1", "Ship cub", "Task", "To Do", "", "ada", 2, false, day1, nil)
+	cubSrc := &fake.Source{
+		SourceName: "jira:cub",
+		Account:    "ada",
+		Items:      map[string]source.Item{"CUB-1": cubItem},
+	}
+	useSources(t, map[string]*fake.Source{"acme": startFake(), "cub": cubSrc})
+
+	mock := executor.NewMockExecutor()
+	mock.SetDefaultBehavior(nil, errors.New("unexpected command"))
+	mock.ExpectCommandWithArgs("herdr", "workspace", "list").WillSucceed(rankWorkspaces, 0).Once().Build()
+	mock.ExpectCommandWithArgs("herdr", "tab", "list").WillSucceed(emptyTabs, 0).Once().Build()
+	mock.ExpectCommandWithArgs("herdr", "pane", "list").WillSucceed(emptyPanes, 0).Once().Build()
+	mock.ExpectCommand("gh").WillSucceed(emptyPRs, 0).Times(2).Build()
+	mock.ExpectCommandWithArgs("git", "-C", cwds["jira:cub"], "status", "--porcelain").WillSucceed("", 0).Once().Build()
+	useExec(t, mock)
+
+	stdout, stderr, code := runCmd(t, "tick", "--source", "jira:cub", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, "blocked  yes") || !strings.Contains(stdout, "claim    CUB-1") {
+		t.Fatalf("stdout =\n%s", stdout)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSettleUsage(t *testing.T) {
 	stdout, stderr, code := runCmd(t, "settle", "PRJ-1", "PRJ-1")
 	if code != ExitUsage {

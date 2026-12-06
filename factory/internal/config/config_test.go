@@ -1335,6 +1335,49 @@ func TestLoadSyncMaxAge(t *testing.T) {
 	}
 }
 
+func TestLoadSourceMinStartInterval(t *testing.T) {
+	cfg, err := newFake(t).load("[defaults]\nmin_start_interval = \"5m\"\n" + tomlDoc(githubLines()))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Sources[0].MinStartInterval != nil {
+		t.Fatalf("source MinStartInterval = %v, want nil", cfg.Sources[0].MinStartInterval)
+	}
+	if got := cfg.MinStartIntervalFor("github:experimental"); got != 5*time.Minute {
+		t.Fatalf("MinStartIntervalFor = %s, want 5m", got)
+	}
+
+	doc := "[defaults]\nmin_start_interval = \"5m\"\n" + tomlDoc(append(githubLines(), `min_start_interval = "0s"`))
+	cfg, err = newFake(t).load(doc)
+	if err != nil {
+		t.Fatalf("override Load() error = %v", err)
+	}
+	if cfg.Sources[0].MinStartInterval == nil || *cfg.Sources[0].MinStartInterval != 0 {
+		t.Fatalf("override MinStartInterval = %v", cfg.Sources[0].MinStartInterval)
+	}
+	if got := cfg.MinStartIntervalFor("github:experimental"); got != 0 {
+		t.Fatalf("MinStartIntervalFor override = %s, want 0s", got)
+	}
+
+	bad := []struct {
+		name string
+		doc  string
+		want string
+	}{
+		{name: "negative default", doc: "[defaults]\nmin_start_interval = \"-1s\"\n" + tomlDoc(githubLines()), want: "defaults.min_start_interval: expected a non-negative duration, found -1s"},
+		{name: "invalid source", doc: tomlDoc(append(githubLines(), `min_start_interval = "soon"`)), want: `source "experimental" field "min_start_interval": expected a duration, found "soon"`},
+		{name: "negative source", doc: tomlDoc(append(githubLines(), `min_start_interval = "-2m"`)), want: `source "experimental" field "min_start_interval": expected a non-negative duration, found -2m0s`},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := newFake(t).load(tc.doc)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadBuiltinDefaults(t *testing.T) {
 	doc := tomlDoc(append(githubLines(), jiraLines()...))
 	doc = strings.Replace(doc, `claim_status = "In Progress"`, "claim_status = \"In Progress\"\nclaim_assign = false", 1)

@@ -242,6 +242,57 @@ func TestSettleLanesUnknownLaneIsAnError(t *testing.T) {
 	}
 }
 
+func TestTickLanesCrossRepoMinStartInterval(t *testing.T) {
+	env := newLaneEnv(t, []source.Item{labeled("PRJ-1", "needs-linux")}, true, 2)
+	cubCwd := t.TempDir()
+	cubItem := labeled("CUB-1", "needs-linux")
+	cubItem.Source = "jira:cub"
+	cubSrc := newMemSource(cubItem)
+	cubSrc.name = "jira:cub"
+	env.eng.Sources["jira:cub"] = cubSrc
+	env.eng.Config.Sources = append(env.eng.Config.Sources, config.Source{
+		Name:              "cub",
+		Kind:              "jira",
+		Cwd:               cubCwd,
+		Workspace:         "factory",
+		StartPrompt:       "Implement {id}",
+		AssigneeOK:        "me",
+		ParentBlocksChild: config.ParentBlocksIgnore,
+		ClaimStatus:       "In Progress",
+		PRTitlePattern:    `\[{id}\]`,
+		Base:              "main",
+	})
+	// acme started 1m ago (in cooldown), cub has never started.
+	recent := env.now.Add(-time.Minute)
+	acmeDone := readyItem("ACME-0", "Ship acme 0")
+	acmeDone.State = "Done"
+	env.src.items["ACME-0"] = acmeDone
+	if err := env.st.InsertClaim(context.Background(), store.Claim{
+		Source: "jira:acme", ID: "ACME-0", ClaimedAt: recent,
+		Machine: "test-host", State: store.Done, UpdatedAt: recent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unscoped lane tick skips cooled-down jira:acme candidate and starts CUB-1.
+	if err := env.eng.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env.out.String(), "started CUB-1 in factory/CUB-1 (lane linux)\n") {
+		t.Fatalf("unscoped lane tick stdout = %q", env.out.String())
+	}
+
+	// Scoped to jira:acme still enforces acme's cooldown globally.
+	env.out.Reset()
+	env.eng.Only = "jira:acme"
+	if err := env.eng.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env.out.String(), "gate: last start 1m0s ago (min 10m0s)") {
+		t.Fatalf("scoped lane tick stdout = %q", env.out.String())
+	}
+}
+
 // assertLaneRuns checks that each summary has a tick run with that outcome.
 func assertLaneRuns(t *testing.T, env *laneEnv, want map[string]string) {
 	t.Helper()

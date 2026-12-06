@@ -114,4 +114,13 @@ func TestCheckGlobal(t *testing.T) {
 	if !res.OK || res.Reasons != nil {
 		t.Fatalf("CheckGlobal() = %#v", res)
 	}
+
+	in.SourceLastStarts = []SourceLastStart{
+		{Source: "github:repoA", LastStartedAt: now.Add(-2 * time.Minute), MinStartInterval: 10 * time.Minute},
+		{Source: "github:repoB", MinStartInterval: 10 * time.Minute},
+	}
+	res = CheckGlobal(in, d)
+	if !res.OK || res.Reasons != nil || !slices.Equal(res.Notes, []string{"github:repoA: last start 2m0s ago (min 10m0s)"}) {
+		t.Fatalf("CheckGlobal(partial SourceLastStarts) = %#v", res)
+	}
 }

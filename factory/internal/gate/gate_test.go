@@ -1064,3 +1064,55 @@ func TestCheckCarriesInFlight(t *testing.T) {
 		t.Fatalf("Check() = %+v, want OK with InFlight 3 and MaxInFlight 5", got)
 	}
 }
+
+func TestCheckSourceLastStarts(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	base := Inputs{
+		Tabs:      []herdr.Tab{{ID: "w1:t1", Label: "PRJ-1", AgentStatus: herdr.AgentStatusIdle}},
+		Now:       now,
+		GitStatus: func(context.Context, string) (string, error) { return "", nil },
+	}
+	d := config.Defaults{MaxInFlight: 3, MinStartInterval: 10 * time.Minute}
+
+	t.Run("single source in cooldown refuses", func(t *testing.T) {
+		in := base
+		in.SourceLastStarts = []SourceLastStart{{
+			Source: "github:repoA", LastStartedAt: now.Add(-2 * time.Minute), MinStartInterval: 10 * time.Minute,
+		}}
+		got := Check(context.Background(), in, "/src", d)
+		if got.OK || !slices.Equal(got.Reasons, []string{"last start 2m0s ago (min 10m0s)"}) {
+			t.Fatalf("Check() = %+v", got)
+		}
+	})
+
+	t.Run("partial cooldown across sources notes without refusing", func(t *testing.T) {
+		in := base
+		in.SourceLastStarts = []SourceLastStart{
+			{Source: "github:repoA", LastStartedAt: now.Add(-2 * time.Minute), MinStartInterval: 10 * time.Minute},
+			{Source: "github:repoB", LastStartedAt: now.Add(-20 * time.Minute), MinStartInterval: 10 * time.Minute},
+		}
+		got := Check(context.Background(), in, "/src", d)
+		if !got.OK || got.Reasons != nil {
+			t.Fatalf("Check() = %+v, want OK", got)
+		}
+		if !slices.Equal(got.Notes, []string{"github:repoA: last start 2m0s ago (min 10m0s)"}) {
+			t.Fatalf("Notes = %#v", got.Notes)
+		}
+	})
+
+	t.Run("all sources in cooldown refuses listing each", func(t *testing.T) {
+		in := base
+		in.SourceLastStarts = []SourceLastStart{
+			{Source: "github:repoA", LastStartedAt: now.Add(-2 * time.Minute), MinStartInterval: 10 * time.Minute},
+			{Source: "github:repoB", LastStartedAt: now.Add(-5 * time.Minute), MinStartInterval: 15 * time.Minute},
+		}
+		got := Check(context.Background(), in, "/src", d)
+		want := []string{
+			"github:repoA: last start 2m0s ago (min 10m0s)",
+			"github:repoB: last start 5m0s ago (min 15m0s)",
+		}
+		if got.OK || !slices.Equal(got.Reasons, want) {
+			t.Fatalf("Check() = %+v, want reasons %v", got, want)
+		}
+	})
+}

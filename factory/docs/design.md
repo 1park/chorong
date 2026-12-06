@@ -272,8 +272,8 @@ debugging tool.
    `max_in_flight` (default 3). At the limit, the gate prints
    `in flight: N (claims C, PRs P, overlap O) of max M`. Your review time is
    the real limit, not the number of agents.
-4. **No start in the last `min_start_interval`** (default 10m), so a quick
-   failure can't cause a burst of starts.
+4. **No start for the target source in the last `min_start_interval`** (default 10m; scoped per source and overridable per `[[source]]`), so a quick
+   failure can't cause a burst of starts in that repository without stalling unrelated repositories.
 5. **No hold is active.** While any `gate.hold_files` path exists, the gate
    refuses and names that path. An empty file still holds. A line `owner: NAME`
    is the owner. Every other non-empty line is the reason. Both go into the

@@ -1312,3 +1312,57 @@ func TestTickCrossRepoWorkingAgentDoesNotBlock(t *testing.T) {
 		t.Fatalf("cub claims = %v, want [CUB-1]", got)
 	}
 }
+
+func TestTickCrossRepoMinStartInterval(t *testing.T) {
+	env := newTickEnv(t, nil, true, false)
+	cubCwd := t.TempDir()
+	cubItem := readyItem("CUB-1", "Ship cub")
+	cubItem.Source = "jira:cub"
+	cubSrc := newMemSource(cubItem)
+	cubSrc.name = "jira:cub"
+	env.eng.Sources["jira:cub"] = cubSrc
+	override := 20 * time.Minute
+	env.eng.Config.Sources = append(env.eng.Config.Sources, config.Source{
+		Name:              "cub",
+		Kind:              "jira",
+		Cwd:               cubCwd,
+		Workspace:         "factory",
+		StartPrompt:       "Implement {id}",
+		AssigneeOK:        "me",
+		ParentBlocksChild: config.ParentBlocksIgnore,
+		ClaimStatus:       "In Progress",
+		PRTitlePattern:    `\[{id}\]`,
+		Base:              "main",
+		MinStartInterval:  &override,
+	})
+	recent := env.now.Add(-time.Minute)
+	if err := env.st.InsertClaim(context.Background(), store.Claim{
+		Source: "jira:acme", ID: "ACME-1", ClaimedAt: recent,
+		Machine: "test-host", State: store.Done, UpdatedAt: recent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start in jira:acme 1m ago does not block jira:cub.
+	env.eng.Only = "jira:cub"
+	if err := env.eng.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env.out.String(), "started CUB-1 in factory/CUB-1\n") {
+		t.Fatalf("cub tick stdout = %q", env.out.String())
+	}
+
+	// Subsequent start in jira:cub respects its 20m min_start_interval override.
+	env.out.Reset()
+	cubItem2 := readyItem("CUB-2", "Ship cub 2")
+	cubItem2.Source = "jira:cub"
+	cubSrc.items["CUB-2"] = cubItem2
+	later := env.now.Add(15 * time.Minute)
+	env.eng.Now = func() time.Time { return later }
+	if err := env.eng.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env.out.String(), "gate: last start 15m0s ago (min 20m0s)") {
+		t.Fatalf("cub cooldown stdout = %q", env.out.String())
+	}
+}

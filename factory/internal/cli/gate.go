@@ -55,14 +55,16 @@ func runGate(ctx context.Context, cmd *cobra.Command, scope scopeFlags, asJSON b
 	}
 	if cfg.HasLanes() {
 		if scope.only != "" {
-			return runLaneGate(ctx, cmd, cfg, scope.only, asJSON)
+			return usageError{err: fmt.Errorf("gate --source: expected no --source with [[lane]] config, found %q; each lane has its own checkout", scope.only)}
 		}
+		var resolved string
 		if !scope.all {
-			if _, err := scope.resolve(cmd, cfg); err != nil {
+			var err error
+			if resolved, err = scope.resolve(cmd, cfg); err != nil {
 				return err
 			}
 		}
-		return runLaneGate(ctx, cmd, cfg, "", asJSON)
+		return runLaneGate(ctx, cmd, cfg, resolved, asJSON)
 	}
 	only, err := scope.resolve(cmd, cfg)
 	if err != nil {
@@ -81,80 +83,135 @@ func runGate(ctx context.Context, cmd *cobra.Command, scope scopeFlags, asJSON b
 			err = errors.Join(err, fmt.Errorf("close store: %w", cerr))
 		}
 	}()
-	in, err := gateInputs(ctx, st, cfg)
+	in, defaults, err := gateInputs(ctx, st, cfg, only)
 	if err != nil {
 		return err
 	}
-	return printGate(cmd.OutOrStdout(), gate.Check(ctx, in, cwd, cfg.Defaults), asJSON)
+	return printGate(cmd.OutOrStdout(), gate.Check(ctx, in, cwd, defaults), asJSON)
 }
 
-// gateInputs loads the global claims, the last start, and every herdr tab and pane.
+// gateInputs loads the global claims, source-scoped last start, and every herdr tab and pane.
 // Check scopes working-agent checks to the target checkout cwd.
-func gateInputs(ctx context.Context, st *store.Store, cfg *config.Config) (gate.Inputs, error) {
+func gateInputs(ctx context.Context, st *store.Store, cfg *config.Config, only string) (gate.Inputs, config.Defaults, error) {
 	if cfg == nil {
-		return gate.Inputs{}, errors.New("gate: expected a config, found nil")
+		return gate.Inputs{}, config.Defaults{}, errors.New("gate: expected a config, found nil")
 	}
 	claims, err := st.ActiveClaims(ctx)
 	if err != nil {
-		return gate.Inputs{}, err //nolint:wrapcheck // propagate context cancellation
+		return gate.Inputs{}, config.Defaults{}, err //nolint:wrapcheck // propagate context cancellation
 	}
-	started, err := st.LastStartedAt(ctx)
+	started, minInterval, sourceStarts, err := gateStartCheck(ctx, st, cfg, only)
 	if err != nil {
-		return gate.Inputs{}, err //nolint:wrapcheck // propagate context cancellation
+		return gate.Inputs{}, config.Defaults{}, err //nolint:wrapcheck // propagate context cancellation
 	}
+	defaults := cfg.Defaults
+	defaults.MinStartInterval = minInterval
 	exec := newCommandExec()
 	if exec == nil {
-		return gate.Inputs{}, errors.New("gate: expected an executor, found nil")
+		return gate.Inputs{}, config.Defaults{}, errors.New("gate: expected an executor, found nil")
 	}
 	client := herdr.NewClient(exec, "herdr")
 	tabs, err := client.Tabs(ctx)
 	if err != nil {
-		return gate.Inputs{}, err //nolint:wrapcheck // propagate context cancellation
+		return gate.Inputs{}, config.Defaults{}, err //nolint:wrapcheck // propagate context cancellation
 	}
 	panes, err := client.Panes(ctx)
 	if err != nil {
-		return gate.Inputs{}, err //nolint:wrapcheck // propagate context cancellation
+		return gate.Inputs{}, config.Defaults{}, err //nolint:wrapcheck // propagate context cancellation
 	}
 	pulls, err := ghClient(exec, cfg.GHBin)
 	if err != nil {
-		return gate.Inputs{}, err
+		return gate.Inputs{}, config.Defaults{}, err
 	}
 	prs, err := pulls.OpenByMe(ctx)
 	if err != nil {
-		return gate.Inputs{}, fmt.Errorf("gh open prs: %w", err)
+		return gate.Inputs{}, config.Defaults{}, fmt.Errorf("gh open prs: %w", err)
 	}
 	return gate.Inputs{
-		Tabs:           tabs,
-		Panes:          panes,
-		CallerPaneID:   cfg.CallerPaneID,
-		IgnorePanes:    cfg.Gate.IgnorePanes,
-		IgnoreTabs:     cfg.Gate.IgnoreTabs,
-		HoldFiles:      cfg.Gate.ActiveHoldFiles(),
-		HoldTabs:       cfg.Gate.HoldTabs,
-		HoldTTL:        cfg.Gate.HoldTTL,
-		GitStatus:      gate.GitStatus(exec),
-		BaseBranch:     cfg.Gate.BaseBranch,
-		Require:        cfg.Gate.Require,
-		GitBranch:      gate.GitBranch(exec),
-		GitAhead:       gate.GitAhead(exec),
-		ActiveClaims:   claims,
-		Pulls:          prs,
-		PRTitlePattern: cfg.PRTitlePattern,
-		LastStartedAt:  started,
-		Now:            time.Now().UTC(),
-		LeaseGate:      cfg.Lease.Gate,
-		Lease:          gate.LeaseReader(agentbus.NewClient(exec, "agentbus")),
-		MaxWorkers:     cfg.Worker.MaxWorkers,
-		Worktree:       cfg.Worker.Worktree,
-	}, nil
+		Tabs:             tabs,
+		Panes:            panes,
+		CallerPaneID:     cfg.CallerPaneID,
+		IgnorePanes:      cfg.Gate.IgnorePanes,
+		IgnoreTabs:       cfg.Gate.IgnoreTabs,
+		HoldFiles:        cfg.Gate.ActiveHoldFiles(),
+		HoldTabs:         cfg.Gate.HoldTabs,
+		HoldTTL:          cfg.Gate.HoldTTL,
+		GitStatus:        gate.GitStatus(exec),
+		BaseBranch:       cfg.Gate.BaseBranch,
+		Require:          cfg.Gate.Require,
+		GitBranch:        gate.GitBranch(exec),
+		GitAhead:         gate.GitAhead(exec),
+		ActiveClaims:     claims,
+		Pulls:            prs,
+		PRTitlePattern:   cfg.PRTitlePattern,
+		LastStartedAt:    started,
+		SourceLastStarts: sourceStarts,
+		Now:              time.Now().UTC(),
+		LeaseGate:        cfg.Lease.Gate,
+		Lease:            gate.LeaseReader(agentbus.NewClient(exec, "agentbus")),
+		MaxWorkers:       cfg.Worker.MaxWorkers,
+		Worktree:         cfg.Worker.Worktree,
+	}, defaults, nil
+}
+
+// gateStartCheck resolves the last-start timestamp(s) and min_start_interval for
+// a target source key, or across all configured sources when only is empty.
+func gateStartCheck(ctx context.Context, st *store.Store, cfg *config.Config, only string) (time.Time, time.Duration, []gate.SourceLastStart, error) {
+	if only != "" {
+		started, err := st.LastStartedAt(ctx, only)
+		if err != nil {
+			return time.Time{}, 0, nil, err
+		}
+		return started, cfg.MinStartIntervalFor(only), nil, nil
+	}
+	srcs, err := sourcesFor(cfg, "")
+	if err != nil {
+		return time.Time{}, 0, nil, err
+	}
+	if len(srcs) == 0 {
+		started, err := st.LastStartedAt(ctx)
+		if err != nil {
+			return time.Time{}, 0, nil, err
+		}
+		return started, cfg.Defaults.MinStartInterval, nil, nil
+	}
+	if len(srcs) == 1 {
+		key, err := sourceKey(srcs[0].Kind, srcs[0].Name)
+		if err != nil {
+			return time.Time{}, 0, nil, err
+		}
+		started, err := st.LastStartedAt(ctx, key)
+		if err != nil {
+			return time.Time{}, 0, nil, err
+		}
+		return started, srcs[0].EffectiveMinStartInterval(cfg.Defaults.MinStartInterval), nil, nil
+	}
+	keys := make([]string, len(srcs))
+	for i := range srcs {
+		key, err := sourceKey(srcs[i].Kind, srcs[i].Name)
+		if err != nil {
+			return time.Time{}, 0, nil, err
+		}
+		keys[i] = key
+	}
+	bySource, err := st.LastStartedAtBySource(ctx, keys...)
+	if err != nil {
+		return time.Time{}, 0, nil, err
+	}
+	starts := make([]gate.SourceLastStart, len(srcs))
+	for i := range srcs {
+		starts[i] = gate.SourceLastStart{
+			Source:           keys[i],
+			LastStartedAt:    bySource[keys[i]],
+			MinStartInterval: srcs[i].EffectiveMinStartInterval(cfg.Defaults.MinStartInterval),
+		}
+	}
+	return time.Time{}, cfg.Defaults.MinStartInterval, starts, nil
 }
 
 // runLaneGate checks the global conditions once and then every lane.
 // It prints the global result as gate does without lanes, then one line per lane.
 func runLaneGate(ctx context.Context, cmd *cobra.Command, cfg *config.Config, only string, asJSON bool) (err error) {
-	if only != "" {
-		return usageError{err: fmt.Errorf("gate --source: expected no --source with [[lane]] config, found %q; each lane has its own checkout", only)}
-	}
 	st, err := openDB(ctx, cmd)
 	if err != nil {
 		return err
@@ -168,10 +225,12 @@ func runLaneGate(ctx context.Context, cmd *cobra.Command, cfg *config.Config, on
 	if err != nil {
 		return err //nolint:wrapcheck // propagate context cancellation
 	}
-	started, err := st.LastStartedAt(ctx)
+	started, minInterval, sourceStarts, err := gateStartCheck(ctx, st, cfg, only)
 	if err != nil {
 		return err //nolint:wrapcheck // propagate context cancellation
 	}
+	defaults := cfg.Defaults
+	defaults.MinStartInterval = minInterval
 	exec := newCommandExec()
 	if exec == nil {
 		return errors.New("gate: expected an executor, found nil")
@@ -192,7 +251,7 @@ func runLaneGate(ctx context.Context, cmd *cobra.Command, cfg *config.Config, on
 	if err != nil {
 		return fmt.Errorf("gh open prs: %w", err)
 	}
-	global := gate.CheckGlobal(globalInputs(cfg, env.localTabs, claims, prs, started), cfg.Defaults)
+	global := gate.CheckGlobal(globalInputs(cfg, env.localTabs, claims, prs, started, sourceStarts), defaults)
 	results := make([]gate.LaneResult, 0, len(cfg.Lanes))
 	for _, lane := range cfg.Lanes {
 		view, err := env.check(ctx, lane)

@@ -130,12 +130,14 @@ func chooseLane(ctx context.Context, env laneEnv, in laneStartInput, routed []co
 	if err != nil {
 		return laneChoice{}, err //nolint:wrapcheck // propagate context cancellation
 	}
-	started, err := in.st.LastStartedAt(ctx)
+	started, err := in.st.LastStartedAt(ctx, in.it.Source)
 	if err != nil {
 		return laneChoice{}, err //nolint:wrapcheck // propagate context cancellation
 	}
+	defaults := in.cfg.Defaults
+	defaults.MinStartInterval = in.src.EffectiveMinStartInterval(in.cfg.Defaults.MinStartInterval)
 	env.claims = claims
-	global := gate.CheckGlobal(globalInputs(in.cfg, env.localTabs, claims, pulls, started), in.cfg.Defaults)
+	global := gate.CheckGlobal(globalInputs(in.cfg, env.localTabs, claims, pulls, started, nil), defaults)
 	var lines []string
 	var shown *laneView
 	for _, lane := range routed {
