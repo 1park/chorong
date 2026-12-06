@@ -32,31 +32,30 @@ const (
 	// promptHookScriptName is the UserPromptSubmit guard against a bus
 	// message merged into a user draft.
 	promptHookScriptName = "agentbus-userpromptsubmit.sh"
+	// agySendHookScriptName is the Antigravity PreToolUse observer script.
+	agySendHookScriptName = hookScriptName
+	// agyPromptHookScriptName is the Antigravity PreInvocation guard script.
+	agyPromptHookScriptName = "agentbus-preinvocation.sh"
+
+	hookAgentClaude      = "claude"
+	hookAgentAntigravity = "antigravity"
+	hookAgentAll         = "all"
 )
+
+func hookWrapperScript(comment, cmd string) string {
+	return "#!/bin/sh\n# " + comment + "\nset -eu\nif ! command -v agentbus >/dev/null 2>&1; then\n  exit 0\nfi\n" + cmd + " || exit 0\nexit 0\n"
+}
 
 // hookScript is the PreToolUse command. It stays a thin POSIX wrapper so a
 // missing agentbus exits 0 before the tool call is affected. JSON stays in Go.
-const hookScript = `#!/bin/sh
-# Observe a Claude Code SendMessage call. Fail open: never block the tool.
-set -eu
-if ! command -v agentbus >/dev/null 2>&1; then
-  exit 0
-fi
-agentbus hook || exit 0
-exit 0
-`
+var hookScript = hookWrapperScript("Observe a SendMessage or send_message call. Fail open: never block the tool.", "agentbus hook")
 
 // promptHookScript is the UserPromptSubmit command. Without agentbus the
 // prompt goes through. agentbus prompt-hook prints the block decision.
-const promptHookScript = `#!/bin/sh
-# Block a Claude Code prompt where a bus message was pasted after a user draft.
-set -eu
-if ! command -v agentbus >/dev/null 2>&1; then
-  exit 0
-fi
-agentbus prompt-hook || exit 0
-exit 0
-`
+var promptHookScript = hookWrapperScript("Block a Claude Code prompt where a bus message was pasted after a user draft.", "agentbus prompt-hook")
+
+// agyPromptHookScript is the Antigravity PreInvocation command.
+var agyPromptHookScript = hookWrapperScript("Block an Antigravity prompt where a bus message was pasted after a user draft.", "agentbus prompt-hook")
 
 // executable is os.Executable. Tests point it at a directory they can write,
 // since the test binary's own directory is read-only under Bazel.
@@ -215,8 +214,22 @@ func printInstallOutcome(stdout io.Writer, res pkgservice.InstallResult) {
 }
 
 func cmdInstallHooks(_ context.Context, args, env []string, stdout, stderr io.Writer) int {
-	if len(args) != 0 {
+	fs := flag.NewFlagSet("install-hooks", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	agent := fs.String("agent", hookAgentClaude, "target agent: claude, antigravity, or all")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
 		fmt.Fprintf(stderr, "agentbus install-hooks: unexpected arguments\n")
+		return 2
+	}
+	claude, agy, err := parseHookAgent(*agent)
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
 		return 2
 	}
 	home, err := homeFrom(env)
@@ -224,23 +237,71 @@ func cmdInstallHooks(_ context.Context, args, env []string, stdout, stderr io.Wr
 		fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
 		return 1
 	}
-	scriptPath, err := writeHookScript(home, hookScriptName, hookScript)
-	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
-		return 1
+	if claude {
+		scriptPath, err := writeHookScript(home, hookScriptName, hookScript)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
+			return 1
+		}
+		promptPath, err := writeHookScript(home, promptHookScriptName, promptHookScript)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
+			return 1
+		}
+		settingsPath := filepath.Join(home, ".claude", "settings.json")
+		if err := mergeUserSettings(settingsPath, scriptPath, promptPath); err != nil {
+			fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "installed hook %s\ninstalled hook %s\n", scriptPath, promptPath)
 	}
-	promptPath, err := writeHookScript(home, promptHookScriptName, promptHookScript)
-	if err != nil {
-		fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
-		return 1
+	if agy {
+		scriptPath, err := writeAgyHookScript(home, agySendHookScriptName, hookScript)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
+			return 1
+		}
+		promptPath, err := writeAgyHookScript(home, agyPromptHookScriptName, agyPromptHookScript)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
+			return 1
+		}
+		if err := mergeAgyAgentbusHooks(agyHooksPath(home), scriptPath, promptPath); err != nil {
+			fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "installed hook %s\ninstalled hook %s\n", scriptPath, promptPath)
 	}
-	settingsPath := filepath.Join(home, ".claude", "settings.json")
-	if err := mergeUserSettings(settingsPath, scriptPath, promptPath); err != nil {
-		fmt.Fprintf(stderr, "agentbus install-hooks: %s\n", err)
-		return 1
-	}
-	fmt.Fprintf(stdout, "installed hook %s\ninstalled hook %s\n", scriptPath, promptPath)
 	return 0
+}
+
+func parseHookAgent(raw string) (claude, antigravity bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case hookAgentClaude:
+		return true, false, nil
+	case hookAgentAntigravity, "agy":
+		return false, true, nil
+	case hookAgentAll:
+		return true, true, nil
+	default:
+		return false, false, fmt.Errorf("--agent %q is not supported (want claude, antigravity, or all)", raw)
+	}
+}
+
+func isAgyHookDoc(doc map[string]any) bool {
+	if event, _ := doc["hookEventName"].(string); event != "" {
+		return true
+	}
+	if _, ok := doc["toolCall"].(map[string]any); ok {
+		return true
+	}
+	_, hasLastUserInput := doc["lastUserInput"].(string)
+	_, hasPrompt := doc["prompt"].(string)
+	return hasLastUserInput && !hasPrompt
+}
+
+func writeAgyEmpty(stdout io.Writer) {
+	fmt.Fprintln(stdout, "{}")
 }
 
 type sliceServiceEnv struct {
@@ -435,11 +496,45 @@ func supervisorEnv(env []string) [][2]string {
 }
 
 func writeHookScript(home, name, body string) (string, error) {
-	path := filepath.Join(home, ".claude", "hooks", name)
+	return writeHookScriptTo(filepath.Join(home, ".claude", "hooks"), name, body)
+}
+
+func writeAgyHookScript(home, name, body string) (string, error) {
+	return writeHookScriptTo(filepath.Join(home, ".gemini", "config", "hooks"), name, body)
+}
+
+func writeHookScriptTo(dir, name, body string) (string, error) {
+	path := filepath.Join(dir, name)
 	if err := writeAtomic(path, []byte(body), 0o755); err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+func agyHooksPath(home string) string {
+	return filepath.Join(home, ".gemini", "config", "hooks.json")
+}
+
+func mergeAgyAgentbusHooks(path, sendCommand, promptCommand string) error {
+	doc, err := readSettings(path)
+	if err != nil {
+		return err
+	}
+	spec, err := ensureObject(doc, "agentbus")
+	if err != nil {
+		return err
+	}
+	if err := upsertPreToolUseHook(spec, "send_message", sendCommand, agySendHookScriptName); err != nil {
+		return err
+	}
+	if err := upsertFlatHookHandler(spec, "PreInvocation", promptCommand, agyPromptHookScriptName); err != nil {
+		return err
+	}
+	data, err := encodeSettings(doc)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, data, 0o600)
 }
 
 func mergeUserSettings(path, sendCommand, promptCommand string) error {
@@ -497,7 +592,11 @@ func addSendMessageHook(doc map[string]any, command string) error {
 	if err != nil {
 		return err
 	}
-	pre, err := ensureList(hooks, "PreToolUse")
+	return upsertPreToolUseHook(hooks, "SendMessage", command, hookScriptName)
+}
+
+func upsertPreToolUseHook(container map[string]any, matcher, command, script string) error {
+	pre, err := ensureList(container, "PreToolUse")
 	if err != nil {
 		return err
 	}
@@ -506,20 +605,46 @@ func addSendMessageHook(doc map[string]any, command string) error {
 		if !ok {
 			continue
 		}
-		matcher, _ := entry["matcher"].(string)
-		if matcher != "SendMessage" {
-			continue
+		curMatcher, _ := entry["matcher"].(string)
+		if updateCommand(entry, command, script) || curMatcher == matcher {
+			upsertCommand(entry, command, script)
+			entry["matcher"] = matcher
+			pre[i] = entry
+			container["PreToolUse"] = pre
+			return nil
 		}
-		upsertCommand(entry, command, hookScriptName)
-		pre[i] = entry
-		hooks["PreToolUse"] = pre
-		return nil
 	}
-	hooks["PreToolUse"] = append(pre, map[string]any{
-		"matcher": "SendMessage",
+	container["PreToolUse"] = append(pre, map[string]any{
+		"matcher": matcher,
 		"hooks": []any{
 			map[string]any{"type": "command", "command": command},
 		},
+	})
+	return nil
+}
+
+// upsertFlatHookHandler adds or updates a command handler in a flat hook
+// event array (such as Antigravity PreInvocation).
+func upsertFlatHookHandler(container map[string]any, eventKey, command, script string) error {
+	entries, err := ensureList(container, eventKey)
+	if err != nil {
+		return err
+	}
+	for _, item := range entries {
+		handler, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		current, _ := handler["command"].(string)
+		if current == command || strings.HasSuffix(current, "/"+script) {
+			handler["type"] = "command"
+			handler["command"] = command
+			return nil
+		}
+	}
+	container[eventKey] = append(entries, map[string]any{
+		"type":    "command",
+		"command": command,
 	})
 	return nil
 }

@@ -93,9 +93,9 @@ state: delivered
 waited: 1s
 ```
 
-`agentbus install-hooks` is optional. It records Claude Code
-`SendMessage` calls and blocks a prompt that pastes a bus message into
-a draft. See [delivery](docs/delivery.md).
+`agentbus install-hooks [--agent <claude|antigravity|all>]` is optional.
+It records `SendMessage` / `send_message` calls and blocks a prompt that
+pastes a bus message into a draft. See [delivery](docs/delivery.md).
 
 ## Everyday use
 
@@ -277,8 +277,8 @@ handle: herdr:local/default/w1:p1
 | `asks [flags]`                    | List unanswered asks (`--unanswered`, `--from`, `--to`, `--json`). Exit 0/1/2.                 |
 | `dialogs [--machine M] [--timeout D] [--json]` | List panes showing a pending dialog or input prompt. Exit 0/1/2/3.             |
 | `report-failure [flags] [-- cmd]` | Bundle a bus failure into one issue-ready Markdown block on stdout (works with daemon down; bodies redacted unless `--bodies`). |
-| `install-hooks`                   | Install the observe-only `SendMessage` hook and the prompt guard.                              |
-| `hook`                            | Internal. `install-hooks` runs it to record one `SendMessage` call.                            |
+| `install-hooks [--agent <claude\|antigravity\|all>]` | Install the observe-only `SendMessage`/`send_message` hook and the prompt guard. |
+| `hook`                            | Internal. `install-hooks` runs it to record one `SendMessage`/`send_message` call. |
 | `prompt-hook`                     | Guard merged drafts; `prompt-hook off [--session <id>]` disables it until `on`.                  |
 
 `agentbus --help` (or `-h`, or `help`) lists these commands.
@@ -397,10 +397,11 @@ are internal: only `install-hooks` should run them. ~prompt-hook off
 
 #### Prompt-hook recovery
 
-The installed Claude Code `UserPromptSubmit` hook lets prompts through when
-they contain only agentbus deliveries, including surrounding whitespace. If a
-delivery was pasted after your own draft, the hook blocks it once, re-queues
-the bus message, and tells you to press `Ctrl+U` to clear the input box. The
+The installed prompt guard (`UserPromptSubmit` in Claude Code,
+`PreInvocation` in Antigravity) lets prompts through when they contain
+only agentbus deliveries, including surrounding whitespace. If a delivery
+was pasted after your own draft, the hook blocks it once, re-queues the
+bus message, and tells you to press `Ctrl+U` to clear the input box. The
 bus keeps the message and redelivers it only after the composer is confirmed
 empty. If re-queueing fails, the hook says the copy in the box is the only
 one; save it before clearing.

@@ -397,3 +397,183 @@ func TestLeaseInstallHookWriteMergesUserSettings(t *testing.T) {
 		t.Fatalf("settings = %#v", doc)
 	}
 }
+
+func (w *leaseWorld) agyHook(t *testing.T, env []string, tool string, args map[string]any, cwd string) (string, string, string) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"conversationId": "conv-1",
+		"hookEventName":  "PreToolUse",
+		"cwd":            cwd,
+		"toolCall": map[string]any{
+			"id":   "toolu_01",
+			"name": tool,
+			"args": args,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runCmdInCtx(withCmdHooks(context.Background(), w.hooks), []string{"lease", "hook"}, env, strings.NewReader(string(raw)))
+	if code != 0 {
+		t.Fatalf("lease hook = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+	}
+	if stdout == "" {
+		return "", "", stderr
+	}
+	var out struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("agy hook stdout %q: %v", stdout, err)
+	}
+	return out.Decision, out.Reason, stderr
+}
+
+func TestLeaseHookAgy(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	file := filepath.Join(w.repo, "a.txt")
+	outside := t.TempDir()
+	elsewhere := t.TempDir()
+
+	// Outside guarded checkout and read-only tools make no daemon call.
+	calls := w.countChecks()
+	decision, reason, stderr := w.agyHook(t, w.as("p2"), "write_file", map[string]any{"Path": filepath.Join(outside, "f.go")}, outside)
+	assertAllowed(t, "agy unguarded write_file", decision, reason)
+	decision, reason, _ = w.agyHook(t, w.as("p2"), "read_file", map[string]any{"Path": file}, w.repo)
+	assertAllowed(t, "agy read_file in checkout", decision, reason)
+	for _, command := range []string{"git status", "git log --oneline", "ls && git diff", "make test"} {
+		decision, reason, _ = w.agyHook(t, w.as("p2"), "run_command", map[string]any{"CommandLine": command}, w.repo)
+		assertAllowed(t, "agy "+command, decision, reason)
+	}
+	if n := calls.Load(); n != 0 || stderr != "" {
+		t.Fatalf("daemon calls = %d, stderr %q", n, stderr)
+	}
+
+	// Free checkout denies mutating tools.
+	decision, reason, _ = w.agyHook(t, w.as("p2"), "write_file", map[string]any{"Path": file, "Content": "x"}, w.repo)
+	assertDenied(t, "agy write_file on free checkout", decision, reason)
+
+	// Holder allowed, non-holder denied.
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		cwd  string
+	}{
+		{"write_file", map[string]any{"Path": filepath.Join(w.repo, "new.txt"), "Content": "x"}, w.repo},
+		{"edit_file", map[string]any{"Path": "a.txt", "Target": "a", "Replacement": "b"}, w.repo},
+		{"run_command", map[string]any{"CommandLine": "git commit -m x"}, w.repo},
+		{"run_command", map[string]any{"CommandLine": "cd " + w.repo + " && git rebase main"}, elsewhere},
+		{"run_command", map[string]any{"CommandLine": "git -C " + w.repo + " reset --hard"}, elsewhere},
+	} {
+		decision, reason, _ = w.agyHook(t, w.as("p2"), tc.name, tc.args, tc.cwd)
+		assertDenied(t, "agy non-holder "+tc.name, decision, reason)
+		if !strings.Contains(reason, "held by "+leaseAlice) {
+			t.Fatalf("agy %s reason = %q", tc.name, reason)
+		}
+	}
+
+	decision, reason, stderr = w.agyHook(t, w.as("p1"), "edit_file", map[string]any{"Path": file}, w.repo)
+	assertAllowed(t, "agy holder edit_file", decision, reason)
+	if stderr != "" {
+		t.Fatalf("agy holder edit stderr = %q", stderr)
+	}
+	decision, reason, _ = w.agyHook(t, w.as("p1"), "run_command", map[string]any{"CommandLine": "git commit -m x"}, w.repo)
+	assertAllowed(t, "agy holder run_command", decision, reason)
+}
+
+func TestLeaseHookAgyFailsOpenOnError(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	w.hooks.leaseHookTimeout = 50 * time.Millisecond
+	w.hooks.dialDaemon = func(ctx context.Context, _ string, _ daemon.Request) (daemon.Response, error) {
+		<-ctx.Done()
+		return daemon.Response{}, errors.New("read response: i/o timeout")
+	}
+	decision, reason, stderr := w.agyHook(t, w.as("p2"), "write_file", map[string]any{"Path": filepath.Join(w.repo, "a.txt")}, w.repo)
+	assertAllowed(t, "agy write_file on timeout", decision, reason)
+	if !strings.Contains(stderr, "agentbus lease hook:") || !strings.Contains(stderr, "allowing") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+func TestLeaseInstallHookAntigravityAndAll(t *testing.T) {
+	noDaemon(t)
+	home := t.TempDir()
+	project := t.TempDir()
+	projHooks := []byte(`{"custom":{"PreToolUse":[]}}` + "\n")
+	writeFile(t, filepath.Join(project, ".agents", "hooks.json"), projHooks)
+	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	writeFile(t, hooksPath, []byte(`{
+  "lint-checker": {
+    "PostToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "/tmp/lint.sh"}]}]
+  },
+  "agentbus": {
+    "PreInvocation": [{"type": "command", "command": "/tmp/preinv.sh"}]
+  }
+}
+`))
+	t.Chdir(project)
+	env := []string{"HOME=" + home}
+
+	// Preview writes nothing.
+	code, stdout, stderr := runCmd([]string{"lease", "install-hook", "--agent", "antigravity"}, env)
+	if code != 0 {
+		t.Fatalf("preview = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+	}
+	for _, want := range []string{agyLeaseHookScriptName, "hooks.json", "agentbus-lease", agyLeaseHookMatcher, "--write"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("preview stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "hooks", agyLeaseHookScriptName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview wrote script: %v", err)
+	}
+
+	// Write twice to verify idempotency and preservation of unrelated hooks.
+	for range 2 {
+		code, stdout, stderr = runCmd([]string{"lease", "install-hook", "--agent", "antigravity", "--write"}, env)
+		if code != 0 {
+			t.Fatalf("install-hook --agent antigravity --write = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+		}
+	}
+	script := filepath.Join(home, ".gemini", "config", "hooks", agyLeaseHookScriptName)
+	assertMode(t, script, 0o755)
+	assertBytes(t, filepath.Join(project, ".agents", "hooks.json"), projHooks)
+	doc := readJSON(t, hooksPath)
+	if _, ok := doc["lint-checker"]; !ok {
+		t.Fatalf("lint-checker clobbered: %#v", doc)
+	}
+	if _, ok := doc["agentbus"]; !ok {
+		t.Fatalf("agentbus clobbered: %#v", doc)
+	}
+	leaseSpec, _ := doc["agentbus-lease"].(map[string]any)
+	pre, _ := leaseSpec["PreToolUse"].([]any)
+	if len(pre) != 1 {
+		t.Fatalf("agentbus-lease PreToolUse = %#v, want 1 entry", pre)
+	}
+	entry, _ := pre[0].(map[string]any)
+	if entry["matcher"] != agyLeaseHookMatcher {
+		t.Fatalf("matcher = %#v, want %q", entry["matcher"], agyLeaseHookMatcher)
+	}
+
+	// --agent all installs Claude hooks as well.
+	code, stdout, stderr = runCmd([]string{"lease", "install-hook", "--agent", "all", "--write"}, env)
+	if code != 0 {
+		t.Fatalf("install-hook --agent all --write = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+	}
+	claudeDoc := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
+	if countMatchers(t, claudeDoc, leaseHookMatcher) != 1 {
+		t.Fatalf("claude settings = %#v", claudeDoc)
+	}
+
+	for _, bad := range []string{"bogus", ""} {
+		if code, _, _ := runCmd([]string{"lease", "install-hook", "--agent", bad}, env); code != 2 {
+			t.Errorf("--agent %q exited %d, want 2", bad, code)
+		}
+	}
+}

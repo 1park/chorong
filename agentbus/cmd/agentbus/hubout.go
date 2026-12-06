@@ -1100,8 +1100,12 @@ func hubRecordHook(ctx context.Context, cfg config.Config, args, env []string, s
 }
 
 func hookViaTunnel(ctx context.Context, _ []string, id string, raw []byte, stdout io.Writer) bool {
-	session, target, body, ok := parseHook(raw)
+	h, ok := parseHook(raw)
 	if !ok {
+		return true
+	}
+	if h.agy && !isSendMessageTool(h.toolName) {
+		writeAgyEmpty(stdout)
 		return true
 	}
 	t, ok := tunnelFrom(ctx)
@@ -1111,10 +1115,14 @@ func hookViaTunnel(ctx context.Context, _ []string, id string, raw []byte, stdou
 	callCtx, cancel := context.WithTimeout(ctx, hookTimeout)
 	defer cancel()
 	resp, err := dialDaemonFn(ctx)(callCtx, t.socket, t.stamp(daemon.Request{
-		Op: "bypass", Name: target, Body: body, Session: session, ClientID: id,
+		Op: "bypass", Name: h.target, Body: h.body, Session: h.session, ClientID: id,
 	}))
 	if err != nil {
 		return false
+	}
+	if h.agy {
+		writeAgyEmpty(stdout)
+		return true
 	}
 	if resp.OK && resp.Name != "" {
 		out, err := json.Marshal(busHint(resp.Name))
@@ -1126,8 +1134,8 @@ func hookViaTunnel(ctx context.Context, _ []string, id string, raw []byte, stdou
 }
 
 func spoolBypass(ctx context.Context, cfg config.Config, env []string, id string, raw []byte) {
-	session, target, body, ok := parseHook(raw)
-	if !ok || strings.TrimSpace(body) == "" {
+	h, ok := parseHook(raw)
+	if !ok || (h.agy && !isSendMessageTool(h.toolName)) || strings.TrimSpace(h.body) == "" {
 		return
 	}
 	handle, err := outboxHandle(ctx, cfg, env)
@@ -1139,14 +1147,14 @@ func spoolBypass(ctx context.Context, cfg config.Config, env []string, id string
 		return
 	}
 	e := outbox.Entry{
-		Kind: outbox.KindBypass, ClientID: id, Handle: handle, Target: target,
-		Body: body, Session: session, EnqueuedAt: outboxNowFn(ctx)().UTC(), State: outbox.StatePending,
+		Kind: outbox.KindBypass, ClientID: id, Handle: handle, Target: h.target,
+		Body: h.body, Session: h.session, EnqueuedAt: outboxNowFn(ctx)().UTC(), State: outbox.StatePending,
 	}
 	if _, err := box.Enqueue(e); err != nil {
 		return
 	}
 	_ = box.Spool(outbox.LogEvent{
 		Time: e.EnqueuedAt, Event: eventlog.EventQueued, Actor: logActor(handle),
-		Name: target, MsgID: id, Detail: "hub unreachable",
+		Name: h.target, MsgID: id, Detail: "hub unreachable",
 	})
 }

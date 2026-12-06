@@ -149,13 +149,12 @@ hook     the Claude Code PreToolUse hook; reads the hook input on stdin
          resume, unshare and takeover; a denial is never cached. Not
          covered: sed -i, shell redirects, and editors you run
          yourself.
-install-hook [--write]
+install-hook [--write] [--agent <claude|antigravity|all>]
          print the hook script and the settings entry that runs it
-         (matcher Edit|Write|MultiEdit|NotebookEdit|Bash) and write
-         nothing; --write saves the script as
-         ~/.claude/hooks/agentbus-lease.sh and adds the entry to
-         ~/.claude/settings.json (default: false). No other command
-         edits your settings.
+         and write nothing; --write saves the script and adds the
+         entry to ~/.claude/settings.json (claude, default) or
+         ~/.gemini/config/hooks.json (antigravity), or both (all).
+         No other command edits your settings.
 
 Every subcommand but hook and install-hook:
 --path <path>  the checkout (default: the current directory), resolved to

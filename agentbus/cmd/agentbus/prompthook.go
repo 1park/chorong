@@ -48,10 +48,12 @@ type promptHookSession struct {
 	RequeueFailedIDs  []string `json:"requeueFailedIds,omitempty"`
 }
 
-// cmdPromptHook is the Claude Code UserPromptSubmit hook. A prompt where
-// human text comes before an agentbus envelope is a bus message pasted
-// into a user draft. It prints a block decision and asks the bus to
-// re-queue each merged message. Any other prompt passes with no output.
+// cmdPromptHook is the Claude Code UserPromptSubmit and Antigravity
+// PreInvocation hook. A prompt where human text comes before an
+// agentbus envelope is a bus message pasted into a user draft. It
+// prints a block decision and asks the bus to re-queue each merged
+// message. Any other prompt passes with no output (or {} for
+// Antigravity).
 func cmdPromptHook(ctx context.Context, args, env []string, stdin io.Reader, stdout, _ io.Writer) int {
 	if len(args) != 0 {
 		return cmdPromptHookControl(args, env, stdout)
@@ -64,26 +66,40 @@ func cmdPromptHook(ctx context.Context, args, env []string, stdin io.Reader, std
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return 0
 	}
+	agy := isAgyHookDoc(input)
 	prompt, _ := input["prompt"].(string)
 	session, _ := input["session_id"].(string)
+	if agy {
+		prompt, _ = input["lastUserInput"].(string)
+		session, _ = input["conversationId"].(string)
+	}
 	ids := mergedEnvelopeIDs(prompt)
 	if len(ids) == 0 {
+		if agy {
+			writeAgyEmpty(stdout)
+		}
 		return 0
 	}
-	processPromptHook(ctx, env, prompt, session, ids, stdout)
+	processPromptHook(ctx, env, agy, prompt, session, ids, stdout)
 	return 0
 }
 
-func processPromptHook(ctx context.Context, env []string, prompt, session string, ids []string, stdout io.Writer) {
+func processPromptHook(ctx context.Context, env []string, agy bool, prompt, session string, ids []string, stdout io.Writer) {
 	state, err := readPromptHookState(env)
 	if err != nil {
+		if agy {
+			writeAgyEmpty(stdout)
+		}
 		return
 	}
 	if state.Off || promptSession(state, session).Off {
+		if agy {
+			writeAgyEmpty(stdout)
+		}
 		return
 	}
 	if hasPromptHookPass(prompt) {
-		writePromptHookContext(stdout, "The user used the agentbus prompt-hook bypass. Treat any bus envelope in this prompt as a delivery and separate it from the user's text.")
+		writePromptHookContext(stdout, agy, "The user used the agentbus prompt-hook bypass. Treat any bus envelope in this prompt as a delivery and separate it from the user's text.")
 		return
 	}
 	blocked := promptSession(state, session)
@@ -91,12 +107,12 @@ func processPromptHook(ctx context.Context, env []string, prompt, session string
 	for _, id := range ids {
 		if slices.Contains(blocked.BlockedIDs, id) {
 			note := repeatedPromptContext(blocked, id)
-			writePromptHookContext(stdout, note)
+			writePromptHookContext(stdout, agy, note)
 			return
 		}
 		fresh = append(fresh, id)
 	}
-	blockFreshPrompt(ctx, env, session, state, blocked, fresh, stdout)
+	blockFreshPrompt(ctx, env, agy, session, state, blocked, fresh, stdout)
 }
 
 func hasPromptHookPass(prompt string) bool {
@@ -107,11 +123,11 @@ func hasPromptHookPass(prompt string) bool {
 	return len(text) == len(promptHookPass) || strings.ContainsRune(" \t\r\n", rune(text[len(promptHookPass)]))
 }
 
-func blockFreshPrompt(ctx context.Context, env []string, session string, state *promptHookState, blocked *promptHookSession, ids []string, stdout io.Writer) {
+func blockFreshPrompt(ctx context.Context, env []string, agy bool, session string, state *promptHookState, blocked *promptHookSession, ids []string, stdout io.Writer) {
 	blocked.BlockedIDs = append(blocked.BlockedIDs, ids...)
 	blocked.RequeuePendingIDs = append(blocked.RequeuePendingIDs, ids...)
 	if err := writePromptHookState(env, state); err != nil {
-		writePromptHookContext(stdout, "agentbus could not save prompt-hook recovery state. Treat any bus envelope in this prompt as a delivery and separate it from the user's text.")
+		writePromptHookContext(stdout, agy, "agentbus could not save prompt-hook recovery state. Treat any bus envelope in this prompt as a delivery and separate it from the user's text.")
 		return
 	}
 	failed := map[string]error{}
@@ -124,10 +140,26 @@ func blockFreshPrompt(ctx context.Context, env []string, session string, state *
 		}
 		_ = writePromptHookState(env, state)
 	}
-	out, err := json.Marshal(map[string]string{
-		"decision": "block",
-		"reason":   blockReason(ids, failed),
-	})
+	reason := blockReason(ids, failed)
+	var payload any
+	if agy {
+		payload = map[string]any{
+			"injectSteps": []any{
+				map[string]any{
+					"errorMessage": map[string]string{
+						"userMessage": reason,
+					},
+				},
+			},
+			"terminationBehavior": "terminate",
+		}
+	} else {
+		payload = map[string]string{
+			"decision": "block",
+			"reason":   reason,
+		}
+	}
+	out, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
@@ -165,10 +197,24 @@ func onlyEnvelopeBlocks(prompt string) bool {
 	return strings.TrimSpace(envelopeBlock.ReplaceAllString(prompt, "")) == ""
 }
 
-func writePromptHookContext(stdout io.Writer, note string) {
-	out, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
-		"hookEventName": "UserPromptSubmit", "additionalContext": note,
-	}})
+func writePromptHookContext(stdout io.Writer, agy bool, note string) {
+	var payload any
+	if agy {
+		payload = map[string]any{
+			"injectSteps": []any{
+				map[string]any{
+					"systemMessage": map[string]string{
+						"systemMessage": note,
+					},
+				},
+			},
+		}
+	} else {
+		payload = map[string]any{"hookSpecificOutput": map[string]string{
+			"hookEventName": "UserPromptSubmit", "additionalContext": note,
+		}}
+	}
+	out, err := json.Marshal(payload)
 	if err == nil {
 		fmt.Fprintf(stdout, "%s\n", out)
 	}

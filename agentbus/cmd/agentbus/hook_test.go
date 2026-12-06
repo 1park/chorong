@@ -145,3 +145,38 @@ func assertHint(t *testing.T, stdout, name string) {
 		t.Fatalf("additionalContext = %q, want %q", out["additionalContext"], want)
 	}
 }
+
+func TestHookAgySendMessage(t *testing.T) {
+	_, env := hookEnv(t)
+	var got daemon.Request
+	var calls int
+	fakeHookDial(t, func(_ context.Context, req daemon.Request) (daemon.Response, error) {
+		calls++
+		got = req
+		return daemon.Response{OK: true, Name: "coord/primary"}, nil
+	})
+	agyIn := `{"conversationId":"conv-agy","hookEventName":"PreToolUse","cwd":"/tmp","toolCall":{"id":"toolu_01","name":"send_message","args":{"Recipient":"researcher","Message":"hi from agy"}}}`
+	code, stdout := runHook(t, env, agyIn)
+	if code != 0 || strings.TrimSpace(stdout) != "{}" {
+		t.Fatalf("agy send_message = %d %q", code, stdout)
+	}
+	if calls != 1 || got.Op != "bypass" || got.Name != "researcher" || got.Body != "hi from agy" || got.Session != "conv-agy" {
+		t.Fatalf("calls=%d req=%+v", calls, got)
+	}
+
+	// Non-send_message tools do not dial the daemon and emit {}.
+	otherIn := `{"conversationId":"conv-agy","hookEventName":"PreToolUse","cwd":"/tmp","toolCall":{"id":"toolu_02","name":"read_file","args":{"Path":"/tmp/a"}}}`
+	code, stdout = runHook(t, env, otherIn)
+	if code != 0 || strings.TrimSpace(stdout) != "{}" || calls != 1 {
+		t.Fatalf("agy read_file = %d %q calls=%d", code, stdout, calls)
+	}
+
+	// Fails open when the daemon is unreachable.
+	fakeHookDial(t, func(context.Context, daemon.Request) (daemon.Response, error) {
+		return daemon.Response{}, errors.New("connection refused")
+	})
+	code, stdout = runHook(t, env, agyIn)
+	if code != 0 || strings.TrimSpace(stdout) != "{}" {
+		t.Fatalf("agy daemon down = %d %q", code, stdout)
+	}
+}

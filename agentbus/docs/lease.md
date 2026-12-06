@@ -46,8 +46,8 @@ agentbus lease install-hook
 | `pause [--with <pane or name>]...` | The user only. Take the checkout, or go to the front of the queue and ask the holder to release. See [User pause and resume](#user-pause-and-resume). |
 | `unshare <pane or name>...` | The user only. Take panes off the pause's `--with` list. |
 | `resume [--as-is]` | The user only. Release for the user. |
-| `hook` | The Claude Code `PreToolUse` hook. See [Enforcement hook](#enforcement-hook). |
-| `install-hook [--write]` | Print the hook and its settings entry; `--write` installs them. |
+| `hook` | The `PreToolUse` hook (Claude Code and Antigravity). See [Enforcement hook](#enforcement-hook). |
+| `install-hook [--write] [--agent <claude\|antigravity\|all>]` | Print the hook and its settings entry; `--write` installs them. |
 
 The queue puts the user first, then `--urgent` claims, then the rest,
 each in arrival order. Claiming again as the holder or a waiter keeps
@@ -386,24 +386,39 @@ list is kept in `leases.json`.
 
 ## Enforcement hook
 
-`agentbus lease hook` is a Claude Code `PreToolUse` hook that refuses
-changes to a guarded checkout from a pane that does not hold its lease.
-You install it; no command edits your Claude Code settings on its own.
-`agentbus lease install-hook` prints the script and the settings entry
-and writes nothing. `agentbus lease install-hook --write` saves the
-script as ~~/.claude/hooks/agentbus-lease.sh~ and adds this entry to
-`hooks.PreToolUse` in ~~/.claude/settings.json~, once:
+`agentbus lease hook` is a `PreToolUse` hook for Claude Code and
+Antigravity (`agy`) that refuses changes to a guarded checkout from a
+pane that does not hold its lease. You install it; no command edits your
+settings on its own. `agentbus lease install-hook [--agent
+<claude|antigravity|all>]` prints the script and the settings entry and
+writes nothing (default `--agent claude`). `agentbus lease install-hook
+--write` saves the script and adds the entry once:
+
+- **Claude Code** (`--agent claude`, default): saves
+  `~/.claude/hooks/agentbus-lease.sh` and adds this entry to
+  `hooks.PreToolUse` in `~/.claude/settings.json`:
 
 ```json
 {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
  "hooks": [{"type": "command", "command": "/home/u/.claude/hooks/agentbus-lease.sh"}]}
 ```
 
+- **Antigravity** (`--agent antigravity`): saves
+  `~/.gemini/config/hooks/agentbus-lease.sh` and merges an
+  `"agentbus-lease"` entry into `~/.gemini/config/hooks.json` with a
+  `PreToolUse` matcher covering `write_file`, `edit_file`,
+  `write_to_file`, `replace_file_content`, `multi_replace_file_content`,
+  and `run_command`. When blocked, `agentbus lease hook` emits
+  `{"decision":"deny","reason":"..."}`.
+
 What it checks:
 
-- `Edit`, `Write`, `MultiEdit`, and `NotebookEdit` on a file inside a
-  guarded checkout.
-- `Bash` that runs a git command that changes a checkout: `checkout`,
+- Claude Code `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, and
+  Antigravity `write_file`, `edit_file`, `write_to_file`,
+  `replace_file_content`, and `multi_replace_file_content`, on a file
+  inside a guarded checkout.
+- Claude Code `Bash` and Antigravity `run_command` that run a git command
+  that changes a checkout: `checkout`,
   `switch`, `commit`, `merge`, `rebase`, `reset`, `stash` (not ~stash
   list~ or `show`), `pull`, `cherry-pick`, `revert`, `am`, `apply`,
   `clean`, `restore`, `rm`, `mv`, `add`, `tag` (not a bare or `-l`
@@ -450,4 +465,4 @@ It is fast and fails open:
 
 Not covered, by design: `sed -i` and other in-place edits by programs,
 shell redirects (`>`, `>>`, `tee`), and editors you run yourself. The
-hook guards Claude Code's edit tools and git, not every write.
+hook guards the agent's edit tools and git, not every write.

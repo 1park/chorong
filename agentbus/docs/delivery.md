@@ -82,15 +82,17 @@ notified; the daemon logs `hold_notice_skipped`. Each message is told
 at most once, and a restart does not send the notice again.
 
 The prompt guard from `agentbus install-hooks` catches what the race
-lets through. A Claude Code prompt with an envelope header
-(`[agentbus m-`) after other text is a bus message pasted into a user
-draft. The guard blocks that submit. Claude Code keeps the whole text in
-the input box, and the block reason tells the user to delete the
-`[agentbus m-…]` part and submit again. The bus re-queues the message by
-its id, logs a `requeued` event, and holds it as ~held: user draft in
-composer~ until the box is empty. If the bus cannot re-queue it, the
-reason says so, and the copy in the input box is the only one. A prompt
-that starts with the envelope is a clean delivery and passes.
+lets through. A prompt with an envelope header (`[agentbus m-`) after
+other text is a bus message pasted into a user draft. The guard blocks
+that submit (via `UserPromptSubmit` in Claude Code or `PreInvocation`
+with `terminationBehavior: "terminate"` in Antigravity). The client
+keeps the whole text in the input box, and the block reason tells the
+user to delete the `[agentbus m-…]` part and submit again. The bus
+re-queues the message by its id, logs a `requeued` event, and holds it
+as `held: user draft in composer` until the box is empty. If the bus
+cannot re-queue it, the reason says so, and the copy in the input box is
+the only one. A prompt that starts with the envelope is a clean delivery
+and passes.
 
 # Retry keys (`--client-id`)
 
@@ -114,17 +116,30 @@ original timestamps; those lines are marked `origin: client`.
 
 # SendMessage hook and prompt guard
 
-`agentbus install-hooks` writes a Claude Code `PreToolUse` hook on
-`SendMessage` to the user settings only, `$HOME/.claude/settings.json`,
-and the script `$HOME/.claude/hooks/agentbus-sendmessage.sh`. It does not write
-a project's `.claude/settings.json` or `settings.local.json`. The hook
-lets the tool call proceed. It records a bypass event and exits 0. If
-`agentbus` is not on `PATH`, or the bus is down, the hook exits 0 and
-the tool call is unchanged.
+`agentbus install-hooks [--agent <claude|antigravity|all>]` installs
+hooks into the target agent's user-level config (defaulting to
+`claude`). It never writes a project's `.claude/` or `.agents/` files:
 
-When the `SendMessage` target is a registered name, or the handle or
-pane id of an agent that holds one, the hook also prints a hint. It
-uses `hookSpecificOutput.additionalContext` with no permission
+- **`claude`** (default): writes a `PreToolUse` hook on `SendMessage`
+  (`$HOME/.claude/hooks/agentbus-sendmessage.sh`) and a
+  `UserPromptSubmit` hook
+  (`$HOME/.claude/hooks/agentbus-userpromptsubmit.sh`) into
+  `$HOME/.claude/settings.json`.
+- **`antigravity`**: writes a `PreToolUse` hook on `send_message`
+  (`$HOME/.gemini/config/hooks/agentbus-sendmessage.sh`) and a
+  `PreInvocation` hook
+  (`$HOME/.gemini/config/hooks/agentbus-preinvocation.sh`) under the
+  `"agentbus"` entry in `$HOME/.gemini/config/hooks.json`.
+- **`all`**: installs both Claude Code and Antigravity hooks.
+
+The `SendMessage` / `send_message` hook lets the tool call proceed,
+records a bypass event, and exits 0. If `agentbus` is not on `PATH`, or
+the bus is down, the hook exits 0 and the tool call is unchanged (for
+Antigravity `PreToolUse`, `agentbus hook` emits `{}`).
+
+In Claude Code, when the `SendMessage` target is a registered name, or
+the handle or pane id of an agent that holds one, the hook also prints a
+hint using `hookSpecificOutput.additionalContext` with no permission
 decision, so Claude Code adds the hint to the agent's context and still
 runs the call:
 
@@ -137,12 +152,15 @@ id held in two sessions, or any other target, gives no hint. The bypass
 event keeps the raw target in `name` and the bus name in `resolved`, so
 `agentbus log --event bypass` shows who should have been addressed. The
 lookup reads only the registry. If the daemon is down, fails, or takes
-longer than one second, the hook prints nothing and exits 0.
+longer than one second, the hook prints nothing (or `{}` for
+Antigravity) and exits 0.
 
-The same command writes a `UserPromptSubmit` hook, the script
-`$HOME/.claude/hooks/agentbus-userpromptsubmit.sh`, which runs
-`agentbus prompt-hook`. It blocks a prompt only when an agentbus
-envelope follows other text, as described under "Delivery and user
-drafts". If `agentbus` is not on `PATH`, the prompt goes through.
-Running `install-hooks` again updates both entries in place. Other
-hooks and settings are kept.
+`agentbus prompt-hook` auto-detects Claude Code (`UserPromptSubmit`) and
+Antigravity (`PreInvocation` with `lastUserInput` and `conversationId`).
+It blocks a prompt only when an agentbus envelope follows other text, as
+described under "Delivery and user drafts". On a fresh block in
+Antigravity it emits `injectSteps` with an `errorMessage` and
+`terminationBehavior: "terminate"`, and on retry or `!agentbus-pass` it
+injects a `systemMessage` step. If `agentbus` is not on `PATH`, the
+prompt goes through. Running `install-hooks` again updates the entries
+in place. Other hooks and settings are kept.

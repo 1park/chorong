@@ -123,6 +123,88 @@ func TestInstallHooksLeavesProjectSettings(t *testing.T) {
 	}
 }
 
+func TestInstallHooksAntigravityAndAll(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	projHooks := []byte("{\"project\":true}\n")
+	writeFile(t, filepath.Join(project, ".agents", "hooks.json"), projHooks)
+	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	writeFile(t, hooksPath, []byte(`{
+  "lint-checker": {
+    "PostToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "/tmp/lint.sh"}]}]
+  },
+  "agentbus-lease": {
+    "PreToolUse": [{"matcher": "write_file", "hooks": [{"type": "command", "command": "/tmp/lease.sh"}]}]
+  }
+}
+`))
+	t.Chdir(project)
+	env := []string{"HOME=" + home}
+
+	for range 2 {
+		code, stdout, stderr := runCmd([]string{"install-hooks", "--agent", "antigravity"}, env)
+		if code != 0 {
+			t.Fatalf("install-hooks --agent antigravity = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+		}
+		agySend := filepath.Join(home, ".gemini", "config", "hooks", agySendHookScriptName)
+		agyPrompt := filepath.Join(home, ".gemini", "config", "hooks", agyPromptHookScriptName)
+		if !strings.Contains(stdout, "installed hook "+agySend) || !strings.Contains(stdout, "installed hook "+agyPrompt) {
+			t.Fatalf("stdout = %q", stdout)
+		}
+	}
+
+	assertBytes(t, filepath.Join(project, ".agents", "hooks.json"), projHooks)
+	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("claude settings unexpectedly created: %v", err)
+	}
+
+	agySend := filepath.Join(home, ".gemini", "config", "hooks", agySendHookScriptName)
+	agyPrompt := filepath.Join(home, ".gemini", "config", "hooks", agyPromptHookScriptName)
+	assertMode(t, agySend, 0o755)
+	assertMode(t, agyPrompt, 0o755)
+
+	doc := readJSON(t, hooksPath)
+	if _, ok := doc["lint-checker"]; !ok {
+		t.Fatalf("lint-checker clobbered: %#v", doc)
+	}
+	if _, ok := doc["agentbus-lease"]; !ok {
+		t.Fatalf("agentbus-lease clobbered: %#v", doc)
+	}
+	ab, _ := doc["agentbus"].(map[string]any)
+	preTool, _ := ab["PreToolUse"].([]any)
+	if len(preTool) != 1 {
+		t.Fatalf("agentbus PreToolUse = %#v", preTool)
+	}
+	entry, _ := preTool[0].(map[string]any)
+	if entry["matcher"] != "send_message" {
+		t.Fatalf("matcher = %#v", entry["matcher"])
+	}
+	preInv, _ := ab["PreInvocation"].([]any)
+	if len(preInv) != 1 {
+		t.Fatalf("agentbus PreInvocation = %#v", preInv)
+	}
+	handler, _ := preInv[0].(map[string]any)
+	if handler["command"] != agyPrompt || handler["type"] != "command" {
+		t.Fatalf("PreInvocation handler = %#v", handler)
+	}
+
+	// --agent all installs Claude hooks alongside Antigravity hooks.
+	code, _, stderr := runCmd([]string{"install-hooks", "--agent", "all"}, env)
+	if code != 0 {
+		t.Fatalf("install-hooks --agent all = %d, stderr %s", code, stderr)
+	}
+	claudeDoc := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
+	if sendMessageCommands(t, claudeDoc) != 1 || len(promptCommands(t, claudeDoc)) != 1 {
+		t.Fatalf("claude settings = %#v", claudeDoc)
+	}
+
+	for _, bad := range []string{"bogus", ""} {
+		if code, _, _ := runCmd([]string{"install-hooks", "--agent", bad}, env); code != 2 {
+			t.Errorf("--agent %q exited %d, want 2", bad, code)
+		}
+	}
+}
+
 func TestHookLogsBypassAndExitsZero(t *testing.T) {
 	dirs, env := hookEnv(t)
 	project := t.TempDir()

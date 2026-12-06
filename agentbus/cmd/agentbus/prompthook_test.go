@@ -227,3 +227,156 @@ func TestPromptHookBlocksWhenBusIsDown(t *testing.T) {
 		t.Fatalf("missing agentbus = %d %q", code, stdout)
 	}
 }
+
+func TestPromptHookAgyPreInvocation(t *testing.T) {
+	dirs, env := hookEnv(t)
+	if code, _, stderr := runCmd([]string{"install-hooks", "--agent", "antigravity"}, env); code != 0 {
+		t.Fatalf("install-hooks --agent antigravity = %d, stderr %s", code, stderr)
+	}
+	script := filepath.Join(homeOf(t, env), ".gemini", "config", "hooks", agyPromptHookScriptName)
+
+	sender := "herdr:local/default/w1:p1"
+	target := "herdr:local/default/w1:p2"
+	var mu sync.Mutex
+	draft := false
+	ad := &fake.Adapter{
+		AdapterName: "herdr",
+		Reach:       map[string]adapter.State{sender: adapter.StateIdle, target: adapter.StateIdle},
+		Result:      map[string]adapter.Result{sender: adapter.ResultAccepted, target: adapter.ResultAccepted},
+		PaneHandles: map[string]string{"p1": sender, "p2": target},
+		InventoryAgents: []adapter.Agent{
+			{Handle: sender, PaneID: "p1", SessionID: "default", Status: "idle"},
+			{Handle: target, PaneID: "p2", SessionID: "default", Status: "idle"},
+		},
+		Composer: func(string) (bool, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if draft {
+				return false, adapter.HoldDraft, nil
+			}
+			return true, "", nil
+		},
+	}
+	stop := startDaemon(t, dirs, daemon.Config{Adapters: []adapter.Adapter{ad}, PollInterval: time.Hour})
+	defer stop()
+	paneEnv := func(pane string) []string {
+		return append(append([]string{}, env...), "HERDR_PANE_ID="+pane)
+	}
+	mustCmd(t, []string{"register", "eng/reviewer", "--when", "reviews"}, paneEnv("p2"))
+	sent, _ := mustCmd(t, []string{"send", "eng/reviewer", "merged-body"}, paneEnv("p1"))
+	id, _, _ := strings.Cut(strings.TrimSpace(sent), " ")
+	awaitDelivered(t, env, id)
+	envelope := ad.Texts[0]
+
+	wrapper := t.TempDir()
+	writeAgentbusWrapper(t, wrapper)
+	childEnv := commandEnv(env, wrapper)
+	hookInput := func(prompt string) string {
+		data, err := json.Marshal(map[string]any{
+			"conversationId": "conv-agy-1",
+			"hookEventName":  "PreInvocation",
+			"lastUserInput":  prompt,
+			"invocationNum":  1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	type agyStep struct {
+		ErrorMessage *struct {
+			UserMessage string `json:"userMessage"`
+		} `json:"errorMessage"`
+		SystemMessage *struct {
+			SystemMessage string `json:"systemMessage"`
+		} `json:"systemMessage"`
+	}
+	type agyOut struct {
+		InjectSteps         []agyStep `json:"injectSteps"`
+		TerminationBehavior string    `json:"terminationBehavior"`
+	}
+	decodeAgy := func(stdout string) agyOut {
+		t.Helper()
+		var out agyOut
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("decode agy stdout %q: %v", stdout, err)
+		}
+		return out
+	}
+
+	// Normal prompt and pure bus envelope pass with {} and no requeue.
+	for _, prompt := range []string{"just a question", envelope} {
+		code, stdout, stderr := runScript(t, script, hookInput(prompt), childEnv)
+		if code != 0 {
+			t.Fatalf("prompt %q = %d\nstdout %q\nstderr %q", prompt, code, stdout, stderr)
+		}
+		out := decodeAgy(stdout)
+		if out.TerminationBehavior != "" || len(out.InjectSteps) != 0 {
+			t.Fatalf("prompt %q unexpected output: %+v", prompt, out)
+		}
+	}
+	if logHas(t, dirs, eventlog.EventRequeued, id) {
+		t.Fatal("clean prompt re-queued the message")
+	}
+
+	// Merged draft + envelope terminates and re-queues.
+	mu.Lock()
+	draft = true
+	mu.Unlock()
+	code, stdout, stderr := runScript(t, script, hookInput("! git pull --ff-only"+envelope), childEnv)
+	if code != 0 {
+		t.Fatalf("merged prompt = %d\nstdout %q\nstderr %q", code, stdout, stderr)
+	}
+	out := decodeAgy(stdout)
+	if out.TerminationBehavior != "terminate" || len(out.InjectSteps) != 1 || out.InjectSteps[0].ErrorMessage == nil {
+		t.Fatalf("fresh block = %+v (raw %q)", out, stdout)
+	}
+	msg := out.InjectSteps[0].ErrorMessage.UserMessage
+	for _, want := range []string{"draft", "merged", "[agentbus " + id, "re-queued"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("userMessage %q lacks %q", msg, want)
+		}
+	}
+	if !logHas(t, dirs, eventlog.EventRequeued, id) {
+		t.Fatal("requeue was not logged")
+	}
+
+	// Repeated submit injects systemMessage without terminating.
+	code, stdout, stderr = runScript(t, script, hookInput("! git pull --ff-only"+envelope), childEnv)
+	if code != 0 {
+		t.Fatalf("repeated = %d\nstdout %q\nstderr %q", code, stdout, stderr)
+	}
+	out = decodeAgy(stdout)
+	if out.TerminationBehavior != "" || len(out.InjectSteps) != 1 || out.InjectSteps[0].SystemMessage == nil {
+		t.Fatalf("repeated = %+v (raw %q)", out, stdout)
+	}
+	if !strings.Contains(out.InjectSteps[0].SystemMessage.SystemMessage, "already re-queued") {
+		t.Fatalf("systemMessage = %q", out.InjectSteps[0].SystemMessage.SystemMessage)
+	}
+
+	// !agentbus-pass bypasses termination and injects systemMessage.
+	code, stdout, stderr = runScript(t, script, hookInput("!agentbus-pass draft [agentbus m-xyz from a → b · 10:00]\nhi\n"), childEnv)
+	if code != 0 {
+		t.Fatalf("bypass = %d\nstdout %q\nstderr %q", code, stdout, stderr)
+	}
+	out = decodeAgy(stdout)
+	if out.TerminationBehavior != "" || len(out.InjectSteps) != 1 || out.InjectSteps[0].SystemMessage == nil {
+		t.Fatalf("bypass = %+v (raw %q)", out, stdout)
+	}
+	if !strings.Contains(out.InjectSteps[0].SystemMessage.SystemMessage, "bypass") {
+		t.Fatalf("bypass systemMessage = %q", out.InjectSteps[0].SystemMessage.SystemMessage)
+	}
+
+	// prompt-hook off --session <conversationId> disables blocking for that conversation.
+	if got := cmdPromptHookControl([]string{"off", "--session", "conv-agy-1"}, env, io.Discard); got != 0 {
+		t.Fatalf("session off = %d", got)
+	}
+	code, stdout, stderr = runScript(t, script, hookInput("draft [agentbus m-off from a → b · 10:00]\nhi\n"), childEnv)
+	if code != 0 {
+		t.Fatalf("session off prompt = %d\nstdout %q\nstderr %q", code, stdout, stderr)
+	}
+	out = decodeAgy(stdout)
+	if out.TerminationBehavior != "" || len(out.InjectSteps) != 0 {
+		t.Fatalf("session off = %+v", out)
+	}
+}

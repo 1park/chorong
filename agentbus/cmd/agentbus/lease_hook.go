@@ -27,24 +27,29 @@ var leaseHookTimeout = 3 * time.Second //nolint:pkgvar // tests assign it
 
 const (
 	leaseHookScriptName = "agentbus-lease.sh"
-	// leaseHookMatcher is the PreToolUse matcher of the lease hook.
+	// leaseHookMatcher is the PreToolUse matcher of the Claude Code lease hook.
 	leaseHookMatcher = "Edit|Write|MultiEdit|NotebookEdit|Bash"
+	// agyLeaseHookScriptName is the Antigravity lease hook script name.
+	agyLeaseHookScriptName = leaseHookScriptName
+	// agyLeaseHookMatcher is the PreToolUse matcher of the Antigravity lease hook.
+	agyLeaseHookMatcher = "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command"
+)
+
+type hookFormat int
+
+const (
+	hookFormatClaude hookFormat = iota
+	hookFormatAgy
 )
 
 // leaseHookScript is the lease PreToolUse command. Like the other hook
 // scripts it lets the call through when agentbus is missing or fails.
-const leaseHookScript = `#!/bin/sh
-# Refuse Claude Code edits and state-changing git commands in a guarded
-# checkout unless this pane holds the agentbus lease. Fail open.
-set -eu
-if ! command -v agentbus >/dev/null 2>&1; then
-  exit 0
-fi
-agentbus lease hook || exit 0
-exit 0
-`
+var leaseHookScript = hookWrapperScript(
+	"Refuse edits and state-changing git commands in a guarded checkout unless this pane holds the agentbus lease. Fail open.",
+	"agentbus lease hook",
+)
 
-// leaseHook is the Claude Code PreToolUse hook. It always exits 0. When
+// leaseHook is the Claude Code and Antigravity PreToolUse hook. It always exits 0. When
 // the tool call would change a guarded checkout this pane does not hold,
 // it prints a deny decision with the reason and the claim hint. A path
 // outside every guarded checkout is decided from the config alone. In
@@ -63,7 +68,7 @@ func leaseHook(ctx context.Context, args, env []string, stdin io.Reader, stdout,
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return 0
 	}
-	tool, targets := hookTargets(raw, env)
+	format, tool, targets := hookTargets(raw, env)
 	if len(targets) == 0 {
 		return 0
 	}
@@ -97,7 +102,7 @@ func leaseHook(ctx context.Context, args, env []string, stdin io.Reader, stdout,
 		}
 	}
 	if reason, denied := hookDecide(ctx, env, checks, route, warn); denied {
-		printDeny(stdout, reason)
+		printDeny(stdout, format, reason)
 	}
 	return 0
 }
@@ -220,69 +225,97 @@ func cachePane(env []string) string {
 	return envGet(env, "HERDR_SOCKET_PATH") + "#" + pane
 }
 
-func printDeny(stdout io.Writer, reason string) {
-	out, err := json.Marshal(map[string]any{
-		"hookSpecificOutput": map[string]string{
-			"hookEventName":            "PreToolUse",
-			"permissionDecision":       "deny",
-			"permissionDecisionReason": "agentbus lease: " + reason,
-		},
-	})
+func printDeny(stdout io.Writer, format hookFormat, reason string) {
+	var payload any
+	if format == hookFormatAgy {
+		payload = map[string]string{
+			"decision": "deny",
+			"reason":   "agentbus lease: " + reason,
+		}
+	} else {
+		payload = map[string]any{
+			"hookSpecificOutput": map[string]string{
+				"hookEventName":            "PreToolUse",
+				"permissionDecision":       "deny",
+				"permissionDecisionReason": "agentbus lease: " + reason,
+			},
+		}
+	}
+	out, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
 	fmt.Fprintf(stdout, "%s\n", out)
 }
 
-// hookTargets reads a PreToolUse input and returns the paths the call
-// would change: the file of Edit, Write, MultiEdit and NotebookEdit, and
-// where Bash runs a state-changing git command. Relative paths are taken
-// from the input's cwd. It also returns the tool name.
-func hookTargets(raw []byte, env []string) (string, []hookTarget) {
+// hookTargets reads a PreToolUse input (Claude Code or Antigravity) and
+// returns its format, tool name, and the paths the call would change.
+func hookTargets(raw []byte, env []string) (hookFormat, string, []hookTarget) {
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return "", nil
+		return hookFormatClaude, "", nil
 	}
-	tool, _ := doc["tool_name"].(string)
-	input, _ := doc["tool_input"].(map[string]any)
+	format := hookFormatClaude
+	if isAgyHookDoc(doc) {
+		format = hookFormatAgy
+	}
 	cwd, _ := doc["cwd"].(string)
 	if cwd == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			return tool, nil
+			return format, "", nil
 		}
 		cwd = wd
 	}
+	if format == hookFormatAgy {
+		toolCall, _ := doc["toolCall"].(map[string]any)
+		tool, _ := toolCall["name"].(string)
+		args, _ := toolCall["args"].(map[string]any)
+		switch tool {
+		case "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
+			return format, tool, toolPathFirst(cwd, args, "Path", "path", "TargetFile", "file_path")
+		case "run_command":
+			return format, tool, gitTargets(firstString(args, "CommandLine", "command", "commandLine"), cwd, env)
+		}
+		return format, tool, nil
+	}
+	tool, _ := doc["tool_name"].(string)
+	input, _ := doc["tool_input"].(map[string]any)
 	switch tool {
 	case "Edit", "Write", "MultiEdit":
-		return tool, toolPath(cwd, input, "file_path")
+		return format, tool, toolPathFirst(cwd, input, "file_path")
 	case "NotebookEdit":
-		return tool, toolPath(cwd, input, "notebook_path")
+		return format, tool, toolPathFirst(cwd, input, "notebook_path")
 	case "Bash":
 		command, _ := input["command"].(string)
-		var targets []hookTarget
-		for _, c := range gitChangeList(command, cwd, envGet(env, "HOME")) {
-			targets = append(targets, hookTarget{path: c.dir, git: "git " + c.sub})
-		}
-		return tool, targets
+		return format, tool, gitTargets(command, cwd, env)
 	}
-	return tool, nil
+	return format, tool, nil
 }
 
-func toolPath(cwd string, input map[string]any, key string) []hookTarget {
-	path, _ := input[key].(string)
-	if strings.TrimSpace(path) == "" {
+func gitTargets(command, cwd string, env []string) []hookTarget {
+	var targets []hookTarget
+	for _, c := range gitChangeList(command, cwd, envGet(env, "HOME")) {
+		targets = append(targets, hookTarget{path: c.dir, git: "git " + c.sub})
+	}
+	return targets
+}
+
+func toolPathFirst(cwd string, input map[string]any, keys ...string) []hookTarget {
+	path := firstString(input, keys...)
+	if path == "" {
 		return nil
 	}
 	return []hookTarget{{path: joinDir(cwd, path)}}
 }
 
 // leaseInstallHook prints the lease hook script and settings entry, and
-// with --write installs them in the user's Claude Code settings.
+// with --write installs them in the target agent's settings.
 func leaseInstallHook(args, env []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("lease install-hook", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	write := fs.Bool("write", false, "write the script and add it to the user's Claude Code settings")
+	write := fs.Bool("write", false, "write the script and add it to the agent's settings")
+	agent := fs.String("agent", hookAgentClaude, "target agent: claude, antigravity, or all")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -293,47 +326,101 @@ func leaseInstallHook(args, env []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agentbus lease install-hook: unexpected arguments")
 		return 2
 	}
+	claude, agy, err := parseHookAgent(*agent)
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
+		return 2
+	}
 	home, err := homeFrom(env)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
 		return 1
 	}
-	scriptPath := filepath.Join(home, ".claude", "hooks", leaseHookScriptName)
-	settingsPath := filepath.Join(home, ".claude", "settings.json")
 	if !*write {
-		entry, err := json.MarshalIndent(leaseHookEntry(scriptPath), "      ", "  ")
+		return printLeaseInstallPreview(stdout, stderr, home, claude, agy, *agent)
+	}
+	if claude {
+		scriptPath, err := writeHookScript(home, leaseHookScriptName, leaseHookScript)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
+			return 1
+		}
+		settingsPath := filepath.Join(home, ".claude", "settings.json")
+		if err := mergeLeaseHook(settingsPath, scriptPath); err != nil {
+			fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "installed hook %s in %s\n", scriptPath, settingsPath)
+	}
+	if agy {
+		scriptPath, err := writeAgyHookScript(home, agyLeaseHookScriptName, leaseHookScript)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
+			return 1
+		}
+		hooksPath := agyHooksPath(home)
+		if err := mergeAgyLeaseHook(hooksPath, scriptPath); err != nil {
+			fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "installed hook %s in %s\n", scriptPath, hooksPath)
+	}
+	return 0
+}
+
+func printLeaseInstallPreview(stdout, stderr io.Writer, home string, claude, agy bool, agentFlag string) int {
+	if claude {
+		scriptPath := filepath.Join(home, ".claude", "hooks", leaseHookScriptName)
+		settingsPath := filepath.Join(home, ".claude", "settings.json")
+		entry, err := json.MarshalIndent(leaseHookEntry(leaseHookMatcher, scriptPath), "      ", "  ")
 		if err != nil {
 			fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
 			return 1
 		}
 		fmt.Fprintf(stdout, "Nothing was written. To install the lease hook, save this as %s (mode 0755):\n\n%s\n", scriptPath, indent(strings.TrimSuffix(leaseHookScript, "\n")))
 		fmt.Fprintf(stdout, "\nand add this entry to hooks.PreToolUse in %s:\n\n      %s\n", settingsPath, entry)
-		fmt.Fprintln(stdout, "\nOr run 'agentbus lease install-hook --write' to do both.")
-		return 0
 	}
-	if _, err := writeHookScript(home, leaseHookScriptName, leaseHookScript); err != nil {
-		fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
-		return 1
+	if agy {
+		if claude {
+			fmt.Fprintln(stdout)
+		}
+		scriptPath := filepath.Join(home, ".gemini", "config", "hooks", agyLeaseHookScriptName)
+		hooksPath := agyHooksPath(home)
+		entry, err := json.MarshalIndent(map[string]any{
+			"agentbus-lease": map[string]any{
+				"PreToolUse": []any{leaseHookEntry(agyLeaseHookMatcher, scriptPath)},
+			},
+		}, "      ", "  ")
+		if err != nil {
+			fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
+			return 1
+		}
+		if !claude {
+			fmt.Fprintf(stdout, "Nothing was written. To install the Antigravity lease hook, save this as %s (mode 0755):\n\n%s\n", scriptPath, indent(strings.TrimSuffix(leaseHookScript, "\n")))
+		} else {
+			fmt.Fprintf(stdout, "For Antigravity, also save that script as %s (mode 0755)\n", scriptPath)
+		}
+		fmt.Fprintf(stdout, "\nand merge this entry into %s:\n\n      %s\n", hooksPath, entry)
 	}
-	if err := mergeLeaseHook(settingsPath, scriptPath); err != nil {
-		fmt.Fprintf(stderr, "agentbus lease install-hook: %s\n", err)
-		return 1
+	writeCmd := "agentbus lease install-hook --write"
+	if agentFlag != "" && agentFlag != hookAgentClaude {
+		writeCmd = fmt.Sprintf("agentbus lease install-hook --agent %s --write", agentFlag)
 	}
-	fmt.Fprintf(stdout, "installed hook %s in %s\n", scriptPath, settingsPath)
+	fmt.Fprintf(stdout, "\nOr run '%s' to do both.\n", writeCmd)
 	return 0
 }
 
-func leaseHookEntry(command string) map[string]any {
+func leaseHookEntry(matcher, command string) map[string]any {
 	return map[string]any{
-		"matcher": leaseHookMatcher,
+		"matcher": matcher,
 		"hooks": []any{
 			map[string]any{"type": "command", "command": command},
 		},
 	}
 }
 
-// mergeLeaseHook adds the lease hook to the settings at path once. An
-// entry that already runs the script gets the current matcher and
+// mergeLeaseHook adds the lease hook to the Claude Code settings at path once.
+// An entry that already runs the script gets the current matcher and
 // command; other entries are left alone.
 func mergeLeaseHook(path, command string) error {
 	doc, err := readSettings(path)
@@ -344,20 +431,27 @@ func mergeLeaseHook(path, command string) error {
 	if err != nil {
 		return err
 	}
-	pre, err := ensureList(hooks, "PreToolUse")
+	if err := upsertPreToolUseHook(hooks, leaseHookMatcher, command, leaseHookScriptName); err != nil {
+		return err
+	}
+	data, err := encodeSettings(doc)
 	if err != nil {
 		return err
 	}
-	found := false
-	for _, item := range pre {
-		if entry, ok := item.(map[string]any); ok && updateCommand(entry, command, leaseHookScriptName) {
-			entry["matcher"] = leaseHookMatcher
-			found = true
-			break
-		}
+	return writeAtomic(path, data, 0o600)
+}
+
+func mergeAgyLeaseHook(path, command string) error {
+	doc, err := readSettings(path)
+	if err != nil {
+		return err
 	}
-	if !found {
-		hooks["PreToolUse"] = append(pre, leaseHookEntry(command))
+	spec, err := ensureObject(doc, "agentbus-lease")
+	if err != nil {
+		return err
+	}
+	if err := upsertPreToolUseHook(spec, agyLeaseHookMatcher, command, agyLeaseHookScriptName); err != nil {
+		return err
 	}
 	data, err := encodeSettings(doc)
 	if err != nil {
