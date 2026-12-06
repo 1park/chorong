@@ -106,3 +106,99 @@ func TestFreshCommandAndArgv(t *testing.T) {
 		}
 	}
 }
+
+func TestFreshCommandAndArgvAgy(t *testing.T) {
+	rec := Record{
+		Kind: "agy",
+		Cwd:  "/src/repo",
+		Argv: []string{
+			"agy",
+			"--resume", "s1",
+			"-r", "s0",
+			"--conversation=s2",
+			"--continue",
+			"-c",
+			"--model", "gemini-3-pro",
+			"--prompt-interactive", "old prompt",
+			"-i", "older prompt",
+			"--prompt-interactive=eq-prompt",
+			"-i=short-eq-prompt",
+			"--print",
+			"-p",
+			"--prompt",
+			"--settings", "/old.json",
+			"--dangerously-skip-permissions",
+			"--new-project",
+			"--remote-agent",
+			"--remote-control",
+			"--sandbox",
+			"--disable-slash-commands",
+			"--effort", "high",
+			"bare positional",
+		},
+	}
+	flags := []string{"--settings", "~/.config/agents/team-a.json"}
+	prompt := FormatRestartPrompt("", "team-a/bot")
+	argv, err := FreshArgv(rec.Kind, rec.Argv, flags, "gemini-3-flash", prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArgv := []string{
+		"agy",
+		"--dangerously-skip-permissions",
+		"--new-project",
+		"--remote-agent",
+		"--remote-control",
+		"--sandbox",
+		"--disable-slash-commands",
+		"--effort", "high",
+		"--settings", "~/.config/agents/team-a.json",
+		"--model", "gemini-3-flash",
+		"--prompt-interactive", "read your brief and handoff note, then agentbus register team-a/bot",
+	}
+	if !slices.Equal(argv, wantArgv) {
+		t.Fatalf("argv = %q, want %q", argv, wantArgv)
+	}
+
+	// Also test with empty prompt (no --prompt-interactive flag added) and --model keep.
+	noPromptArgv, err := FreshArgv("agy", []string{"agy", "--sandbox", "--model=gemini-3-pro"}, nil, WakeModelKeep, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNoPrompt := []string{"agy", "--sandbox"}
+	if !slices.Equal(noPromptArgv, wantNoPrompt) {
+		t.Fatalf("no-prompt argv = %q, want %q", noPromptArgv, wantNoPrompt)
+	}
+
+	cmd, err := FreshCommand(rec, flags, "gemini-3-flash", prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{
+		"cd '/src/repo' && ",
+		"'agy'",
+		"'--dangerously-skip-permissions'",
+		"'--effort' 'high'",
+		"'--settings' ~/.config/agents/team-a.json",
+		"'--model' 'gemini-3-flash'",
+		"'--prompt-interactive' 'read your brief and handoff note, then agentbus register team-a/bot'",
+	} {
+		if !strings.Contains(cmd, sub) {
+			t.Errorf("FreshCommand = %q, missing %q", cmd, sub)
+		}
+	}
+}
+
+func TestResolveFreshModelPrecedenceAgy(t *testing.T) {
+	rec := Record{Kind: "agy", Argv: []string{"agy", "--model", "gemini-3-pro"}}
+	rules := []config.WakeModelRule{
+		{Pattern: "team-a/*", Model: "gemini-3-flash"},
+		{Pattern: "ops/*", Model: WakeModelKeep},
+	}
+	if got := ResolveFreshModel("", rules, rec, "team-a/bot"); got != "gemini-3-flash" {
+		t.Fatalf("by_name = %q, want gemini-3-flash", got)
+	}
+	if got := ResolveFreshModel("", rules, rec, "ops/bot"); got != "gemini-3-pro" {
+		t.Fatalf("by_name keep = %q, want gemini-3-pro", got)
+	}
+}

@@ -91,7 +91,7 @@ check that failed:
 | Dialog | The screen shows a permission or question prompt. |
 | Background job | A long-lived child of the agent runs, by the rule of [Memory per agent](#memory-per-agent). |
 | Build tool | A build-tool client (`bazel`, `make`, `go`, `cargo`, and the rest of prsync's list, shared in `devtools/pkg/procinfo`) runs with its cwd inside the agent's cwd and in the agent's own process tree: a descendant of the pane's shell or foreground (`own build tool pid N ...`). Another pane's build in a shared checkout counts only when the agent holds or is queued for a lease (`checkout build pid N ... (agent holds the lease)`). |
-| Composer | The input box holds unsent text, or cannot be read. Only Claude Code's is read; any other kind is refused. |
+| Composer | The input box holds unsent text, or cannot be read. Only Claude Code and Antigravity (`agy`) composers are read; any other kind is refused. |
 | Lease | The agent holds a lease or is queued for one. The daemon checks again when it writes the record. |
 | Exempt | A name or the handle matches `hibernate_exempt = ["ops/*", ...]` in the config: names, handles, or globs. |
 
@@ -99,11 +99,11 @@ Then hibernate writes a record to the daemon's state, keyed by handle:
 the agent kind, herdr's session id, the cwd and argv of the agent's
 foreground process, the time, the names on the handle, and the RSS of
 its process tree. It types the kind's exit input (`/exit` and Enter for
-Claude Code, through `herdr pane send-text` and `send-keys`) and waits
-up to 20s for the agent process to leave the pane's foreground. On
-success it prints ~agentbus: hibernated <name>; wakes on the next
-message or 'agentbus wake <name>'~ in the pane's shell and marks the
-record `hibernated`. When the agent does not exit in time, the record
+Claude Code and Antigravity (`agy`), through `herdr pane send-text` and
+`send-keys`) and waits up to 20s for the agent process to leave the pane's
+foreground. On success it prints ~agentbus: hibernated <name>; wakes on
+the next message or 'agentbus wake <name>'~ in the pane's shell and marks
+the record `hibernated`. When the agent does not exit in time, the record
 stays as `stop-failed` and the agent is not killed.
 
 A hibernated handle keeps its names. `list` and `search` show it as
@@ -206,11 +206,11 @@ record is not hibernated.
    in place (execing the resume command in the recorded cwd) while the
    daemon waits for readiness (step 3) and clears the record once the
    agent is up. Otherwise it runs `cd <cwd> && <argv>` from the record
-   through `herdr pane run`, in resume form. For Claude Code that is
-   `--resume <session id>` right after the program, in place of any
-   `--resume [id]`, `-r [id]`, `--continue`, or `-c`; every other
-   argument is kept. Other agent kinds have no resume form and fail to
-   wake.
+   through `herdr pane run`, in resume form. For Claude Code and
+   Antigravity (`agy`), that is `--resume <session id>` right after the
+   program, in place of any `--resume [id]`, `-r [id]`, `--conversation
+   [id]` (for `agy`), `--continue`, or `-c`; every other argument is
+   kept. Other agent kinds have no resume form and fail to wake.
 3. It waits until herdr reports an agent in the pane `idle` or `done`,
    with the recorded session id when herdr reports one, and the agent
    process owns the pane's foreground again. `wake_timeout` in the
@@ -224,9 +224,10 @@ wake_timeout = "60s"   # how long a relaunched agent has to get ready
 # wake_model_by_name = {"ops/*" = "keep", "routine/*" = "haiku"}
 ```
 
-For Claude Code agents, `wake_model` and `wake_model_by_name` override
-`--model` in the resume command (the hibernation record keeps the
-original `argv`). `wake_model_by_name` matches names, handles, or globs
+For Claude Code and Antigravity (`agy`) agents, `wake_model` and
+`wake_model_by_name` override `--model` in the resume command (the
+hibernation record keeps the original `argv`). `wake_model_by_name`
+matches names, handles, or globs
 in file order (first match wins), then `wake_model`, then `keep`. The
 value `keep` preserves the original model. `agentbus wake --model <m>`
 overrides the config for a manual wake (`--model keep` forces the
@@ -287,7 +288,9 @@ message:
    - `--fresh` starts a new session using flags from `restart_launch`
      (exact name or glob prefix table), the model from `--model`, then
      `wake_model_by_name`, then the record, and the start prompt from
-     `restart_prompt` (default `"read your brief and handoff note, then agentbus register <name>"`).
+     `restart_prompt` (default `"read your brief and handoff note, then agentbus register <name>"`,
+     passed positionally for Claude Code or with `--prompt-interactive`
+     for Antigravity (`agy`)).
 4. **Wait.** Waits up to `wake_timeout` until `<name>` is held by the new
    handle and reports the old and new handles.
 5. **Account for messages.** Flushes parked messages to the new holder,

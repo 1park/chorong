@@ -118,6 +118,11 @@ func claudeScreen(box string) string {
 	return "⏺ Done.\n" + rule + "\n" + box + "\n" + rule + "\n  [Opus] repo\n"
 }
 
+func agyScreen(box string) string {
+	const rule = "──────────────────────────────"
+	return "● Done.\n" + rule + "\n" + box + "\n" + rule + "\n🤖 Gemini 4 Hydrogen (High)\n"
+}
+
 func info(pid int, cwd string, argv ...string) herdr.ProcessInfo {
 	return herdr.ProcessInfo{ShellPID: 1, ForegroundProcessGroupID: pid, ForegroundProcesses: []herdr.ForegroundProcess{{PID: pid, Name: "2.1.319", Argv: argv, Cwd: cwd}}}
 }
@@ -459,5 +464,27 @@ func TestPlainHibernateAndTheIdlePolicyNeverHold(t *testing.T) {
 		if rec.Hold {
 			t.Fatalf("idle-over held %+v", rec)
 		}
+	}
+}
+
+func TestHibernatesAnIdleAgyAgent(t *testing.T) {
+	w := newWorld()
+	w.panes.agents[0].Kind = "agy"
+	w.panes.infos["w1:p1"] = info(100, "/src/repo", "agy", "--model", "gemini-3-pro")
+	w.panes.screens["w1:p1"] = agyScreen("> ")
+	results := w.run(t, Request{Targets: []string{"ops/x"}})
+	if len(results) != 1 || results[0].Outcome != OutcomeHibernated {
+		t.Fatalf("results = %+v", results)
+	}
+	if len(w.bus.begun) != 1 || w.bus.begun[0].Kind != "agy" {
+		t.Fatalf("begun = %+v", w.bus.begun)
+	}
+	wantInputs := []string{
+		"send-text w1:p1 /exit",
+		"send-keys w1:p1 enter",
+		`run w1:p1 printf '%s\n' 'agentbus: hibernated ops/x; wakes on the next message or '\''agentbus wake ops/x'\'''`,
+	}
+	if got := w.panes.inputs(); !slices.Equal(got, wantInputs) {
+		t.Fatalf("inputs = %q, want %q", got, wantInputs)
 	}
 }

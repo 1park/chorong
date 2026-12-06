@@ -454,7 +454,7 @@ lease_notify_repeat = "1h"        # least time between repeat lease_notify alert
 lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", "agy", "emacs", "vim", "nvim", "less", "agentbus"]
 
 wake_timeout = "60s"              # how long a relaunched agent has to get ready
-# wake_model = "sonnet"           # model a woken Claude Code agent resumes on ("keep" keeps original)
+# wake_model = "sonnet"           # model a woken Claude Code or agy agent resumes on ("keep" keeps original)
 # wake_model_by_name = {"ops/*" = "keep", "routine/*" = "haiku"}  # first match wins
 # restart_launch = {"team-a/*" = ["--settings", "~/.config/agents/team-a.json"]}
 # restart_prompt = "read your brief and handoff note, then agentbus register <name>"

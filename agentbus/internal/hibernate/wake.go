@@ -287,7 +287,7 @@ func WakeCommandWithModel(rec Record, model string) (string, error) {
 // SupportsWakeModel reports whether kind's resume form supports a
 // model flag.
 func SupportsWakeModel(kind string) bool {
-	return kind == "claude"
+	return kind == "claude" || kind == "agy"
 }
 
 // ArgvModel returns the model flag value in argv for kind, or "" if
@@ -311,14 +311,16 @@ func ArgvModel(kind string, argv []string) string {
 	return model
 }
 
-// ResumeArgv is argv in a kind's resume form. For Claude Code it is
-// --resume <session> right after the program, with any --resume [id],
-// -r [id], --continue, or -c dropped and every other argument kept.
-// When model is non-empty and not "keep", any --model X or --model=X is
-// replaced with --model <model> (or added when absent).
+// ResumeArgv is argv in a kind's resume form. For Claude Code and
+// Antigravity (agy) it is --resume <session> right after the program,
+// with any prior resume/continue session flag (--resume [id], -r [id],
+// --conversation [id] for agy, --continue, or -c) dropped and every
+// other argument kept. When model is non-empty and not "keep", any
+// --model X or --model=X is replaced with --model <model> (or added
+// when absent).
 func ResumeArgv(kind string, argv []string, session, model string) ([]string, error) {
 	switch {
-	case kind != "claude":
+	case kind != "claude" && kind != "agy":
 		return nil, fmt.Errorf("no resume form for a %s agent", kind)
 	case session == "":
 		return nil, errors.New("the record has no session id")
@@ -330,26 +332,35 @@ func ResumeArgv(kind string, argv []string, session, model string) ([]string, er
 	if replaceModel {
 		out = append(out, "--model", model)
 	}
-	return append(out, filterClaudeResumeArgs(argv[1:], replaceModel)...), nil
+	return append(out, filterResumeArgs(kind, argv[1:], replaceModel)...), nil
 }
 
-func filterClaudeResumeArgs(rest []string, dropModel bool) []string {
+func filterResumeArgs(kind string, rest []string, dropModel bool) []string {
 	var out []string
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
-		if arg == "--continue" || arg == "-c" || strings.HasPrefix(arg, "--resume=") || strings.HasPrefix(arg, "-r=") {
+		name, _, hasEq := strings.Cut(arg, "=")
+		if name == "--continue" || name == "-c" {
 			continue
 		}
-		if arg == "--resume" || arg == "-r" || (dropModel && arg == "--model") {
-			if i+1 < len(rest) && !strings.HasPrefix(rest[i+1], "-") {
+		if isResumeSessionFlag(kind, name) || (dropModel && name == "--model") {
+			if !hasEq && i+1 < len(rest) && !strings.HasPrefix(rest[i+1], "-") {
 				i++
 			}
-			continue
-		}
-		if dropModel && strings.HasPrefix(arg, "--model=") {
 			continue
 		}
 		out = append(out, arg)
 	}
 	return out
+}
+
+func isResumeSessionFlag(kind, name string) bool {
+	switch name {
+	case "--resume", "-r":
+		return true
+	case "--conversation":
+		return kind == "agy"
+	default:
+		return false
+	}
 }

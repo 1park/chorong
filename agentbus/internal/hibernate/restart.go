@@ -267,42 +267,92 @@ func FormatRestartPrompt(tmpl, name string) string {
 	return strings.ReplaceAll(tmpl, "<name>", name)
 }
 
-// knownClaudeBoolFlags are Claude Code CLI flags that take no value.
-var knownClaudeBoolFlags = map[string]bool{
-	"--dangerously-skip-permissions":       true,
-	"--allow-dangerously-skip-permissions": true,
-	"--verbose":                            true,
-	"--debug":                              true,
-	"--chrome":                             true,
-	"--no-chrome":                          true,
-	"--ide":                                true,
-	"--bare":                               true,
-	"--print":                              true,
-	"-p":                                   true,
-	"--continue":                           true,
-	"-c":                                   true,
-	"--strict-mcp-config":                  true,
-	"--no-session-persistence":             true,
+type freshArgSpec struct {
+	boolFlags    map[string]bool
+	droppedFlags map[string]bool
+	promptFlag   string
+}
+
+var freshSpecs = map[string]freshArgSpec{
+	"claude": {
+		boolFlags: map[string]bool{
+			"--dangerously-skip-permissions":       true,
+			"--allow-dangerously-skip-permissions": true,
+			"--verbose":                            true,
+			"--debug":                              true,
+			"--chrome":                             true,
+			"--no-chrome":                          true,
+			"--ide":                                true,
+			"--bare":                               true,
+			"--print":                              true,
+			"-p":                                   true,
+			"--continue":                           true,
+			"-c":                                   true,
+			"--strict-mcp-config":                  true,
+			"--no-session-persistence":             true,
+		},
+		droppedFlags: map[string]bool{
+			"--continue":   true,
+			"-c":           true,
+			"--resume":     true,
+			"-r":           true,
+			"--session-id": true,
+			"--model":      true,
+		},
+	},
+	"agy": {
+		boolFlags: map[string]bool{
+			"--dangerously-skip-permissions": true,
+			"--new-project":                  true,
+			"--remote-agent":                 true,
+			"--remote-control":               true,
+			"--sandbox":                      true,
+			"--disable-slash-commands":       true,
+			"--continue":                     true,
+			"-c":                             true,
+			"--print":                        true,
+			"-p":                             true,
+			"--prompt":                       true,
+		},
+		droppedFlags: map[string]bool{
+			"--continue":           true,
+			"-c":                   true,
+			"--resume":             true,
+			"-r":                   true,
+			"--conversation":       true,
+			"--model":              true,
+			"--prompt-interactive": true,
+			"-i":                   true,
+			"--print":              true,
+			"-p":                   true,
+			"--prompt":             true,
+		},
+		promptFlag: "--prompt-interactive",
+	},
 }
 
 // FreshArgv builds the argv to launch a new session for `agentbus restart
 // --fresh`. It starts from recArgv[0], keeps non-session, non-model,
 // non-overridden flags from recArgv, appends launchFlags, adds --model
-// when set and supported, and appends prompt when non-empty.
+// when set and supported, and passes prompt when non-empty.
 func FreshArgv(kind string, recArgv, launchFlags []string, model, prompt string) ([]string, error) {
 	if len(recArgv) == 0 || recArgv[0] == "" {
 		return nil, errors.New("the record has no argv")
 	}
 	overridden := flagNames(launchFlags)
 	out := []string{recArgv[0]}
-	if kind == "claude" {
-		out = append(out, filterClaudeFreshArgs(recArgv[1:], overridden)...)
+	spec, ok := freshSpecs[kind]
+	if ok {
+		out = append(out, filterFreshArgs(recArgv[1:], overridden, spec.boolFlags, spec.droppedFlags)...)
 	}
 	out = append(out, launchFlags...)
 	if model != "" && model != WakeModelKeep && SupportsWakeModel(kind) {
 		out = append(out, "--model", model)
 	}
 	if prompt != "" {
+		if spec.promptFlag != "" {
+			out = append(out, spec.promptFlag)
+		}
 		out = append(out, prompt)
 	}
 	return out, nil
@@ -320,7 +370,7 @@ func flagNames(flags []string) map[string]bool {
 	return out
 }
 
-func filterClaudeFreshArgs(rest []string, overridden map[string]bool) []string {
+func filterFreshArgs(rest []string, overridden, boolFlags, droppedFlags map[string]bool) []string {
 	var out []string
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
@@ -331,32 +381,20 @@ func filterClaudeFreshArgs(rest []string, overridden map[string]bool) []string {
 			// Drop positional arguments (such as an earlier start prompt).
 			continue
 		}
-		name, hasEq := arg, false
-		if cut, _, ok := strings.Cut(arg, "="); ok {
-			name, hasEq = cut, true
-		}
-		if isDroppedFreshFlag(name) || overridden[name] {
-			if !hasEq && !knownClaudeBoolFlags[name] && i+1 < len(rest) && !strings.HasPrefix(rest[i+1], "-") {
+		name, _, hasEq := strings.Cut(arg, "=")
+		if droppedFlags[name] || overridden[name] {
+			if !hasEq && !boolFlags[name] && i+1 < len(rest) && !strings.HasPrefix(rest[i+1], "-") {
 				i++
 			}
 			continue
 		}
 		out = append(out, arg)
-		if !hasEq && !knownClaudeBoolFlags[name] && i+1 < len(rest) && !strings.HasPrefix(rest[i+1], "-") {
+		if !hasEq && !boolFlags[name] && i+1 < len(rest) && !strings.HasPrefix(rest[i+1], "-") {
 			out = append(out, rest[i+1])
 			i++
 		}
 	}
 	return out
-}
-
-func isDroppedFreshFlag(name string) bool {
-	switch name {
-	case "--continue", "-c", "--resume", "-r", "--session-id", "--model":
-		return true
-	default:
-		return false
-	}
 }
 
 // FreshCommand builds the shell command that starts a fresh session in

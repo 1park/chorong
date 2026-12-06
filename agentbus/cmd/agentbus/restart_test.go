@@ -164,6 +164,10 @@ func emptyClaudeScreen() string {
 	return "⏺ Done.\n" + hibRule + "\n❯ \n" + hibRule + "\n  [Opus] repo\n"
 }
 
+func emptyAgyScreen() string {
+	return "● Done.\n" + hibRule + "\n> \n" + hibRule + "\n🤖 Gemini 4 Hydrogen (High)\n"
+}
+
 func newRestartEnv(t *testing.T, ad *fakeRestartAdapter, extra daemon.Config) ([]string, paths.Dirs) {
 	t.Helper()
 	env := []string{
@@ -245,6 +249,61 @@ func TestRestartDryRunPrintsResolvedLaunchCommandWithPrefixFlags(t *testing.T) {
 	listed, _ := mustCmd(t, []string{"list"}, env)
 	if strings.Contains(listed, "parked") || strings.Contains(listed, "hibernated") {
 		t.Fatalf("dry-run parked agent: %s", listed)
+	}
+}
+
+func TestRestartDryRunAgy(t *testing.T) {
+	t.Parallel()
+	const bot = "herdr:local/s1/w1:p1"
+	ad := &fakeRestartAdapter{
+		agents: map[string]adapter.Agent{
+			bot: {Handle: bot, PaneID: "w1:p1", Kind: "agy", Status: "idle", SessionID: "s1"},
+		},
+		paneHandles: map[string]string{"w1:p1": bot},
+		screens:     map[string]string{"w1:p1": emptyAgyScreen()},
+		procs: map[string]herdr.ProcessInfo{
+			"w1:p1": {
+				ShellPID:                 1,
+				ForegroundProcessGroupID: 100,
+				ForegroundProcesses: []herdr.ForegroundProcess{
+					{PID: 100, Name: "agy", Argv: []string{"agy", "--resume", "s1", "--model", "gemini-3-pro", "--sandbox"}, Cwd: "/src/repo"},
+				},
+			},
+		},
+	}
+	env, _ := newRestartEnv(t, ad, daemon.Config{
+		Waker:           &hibernate.Waker{Panes: ad, Clock: hibernate.RealClock{}},
+		WakeModelByName: []config.WakeModelRule{{Pattern: "team-a/*", Model: "gemini-3-flash"}},
+		RestartLaunch: []config.RestartLaunchRule{
+			{Pattern: "team-a/*", Flags: []string{"--settings", "~/.config/agents/team-a.json"}},
+		},
+	})
+	mustCmd(t, []string{"register", "team-a/bot", "--when", "working"}, append(append([]string{}, env...), "HERDR_PANE_ID=w1:p1"))
+
+	out, stderr := mustCmd(t, []string{"restart", "team-a/bot", "--fresh", "--dry-run"}, env)
+	if stderr != "" {
+		t.Fatalf("dry-run stderr = %q", stderr)
+	}
+	for _, want := range []string{
+		"launch: cd '/src/repo' && ",
+		"'agy'",
+		"'--sandbox'",
+		"'--settings' ~/.config/agents/team-a.json",
+		"'--model' 'gemini-3-flash'",
+		"'--prompt-interactive' 'read your brief and handoff note, then agentbus register team-a/bot'",
+		"dry-run: would restart team-a/bot (" + bot + ")",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry-run stdout missing %q:\n%s", want, out)
+		}
+	}
+
+	outResume, stderrResume := mustCmd(t, []string{"restart", "team-a/bot", "--resume", "--dry-run"}, env)
+	if stderrResume != "" {
+		t.Fatalf("resume dry-run stderr = %q", stderrResume)
+	}
+	if !strings.Contains(outResume, "launch: cd '/src/repo' && 'agy' '--resume' 's1' '--model' 'gemini-3-flash' '--sandbox'") {
+		t.Errorf("resume dry-run stdout = %q", outResume)
 	}
 }
 

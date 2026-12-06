@@ -112,9 +112,11 @@ func TestPendingDialog(t *testing.T) {
 }
 
 func TestExitInput(t *testing.T) {
-	text, keys, ok := ExitInput("claude")
-	if !ok || text != "/exit" || len(keys) != 1 || keys[0] != "enter" {
-		t.Fatalf("ExitInput(claude) = %q, %q, %v", text, keys, ok)
+	for _, kind := range []string{"claude", "agy"} {
+		text, keys, ok := ExitInput(kind)
+		if !ok || text != "/exit" || len(keys) != 1 || keys[0] != "enter" {
+			t.Fatalf("ExitInput(%s) = %q, %q, %v", kind, text, keys, ok)
+		}
 	}
 	if _, _, ok := ExitInput("codex"); ok {
 		t.Fatal("ExitInput(codex) is known")

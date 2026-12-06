@@ -166,6 +166,7 @@ var exitInputs = map[string]struct {
 	keys []string
 }{
 	"claude": {text: "/exit", keys: []string{"enter"}},
+	"agy":    {text: "/exit", keys: []string{"enter"}},
 }
 
 // ExitInput is the text to type and the keys to press that make a kind

@@ -39,16 +39,68 @@ func TestResumeArgv(t *testing.T) {
 		})
 	}
 	for _, tt := range []struct {
+		name  string
+		argv  []string
+		model string
+		want  []string
+	}{
+		{"adds resume, keeps flags", []string{"agy", "--model", "gemini-3-pro", "--dangerously-skip-permissions"}, "", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro", "--dangerously-skip-permissions"}},
+		{"replaces resume", []string{"agy", "--resume", "old", "--model", "gemini-3-pro"}, "", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro"}},
+		{"replaces resume=", []string{"agy", "--resume=old", "--model", "gemini-3-pro"}, "", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro"}},
+		{"replaces -r", []string{"/usr/local/bin/agy", "-r", "old", "--sandbox"}, "", []string{"/usr/local/bin/agy", "--resume", "s1", "--sandbox"}},
+		{"replaces -r=", []string{"agy", "-r=old", "--sandbox"}, "", []string{"agy", "--resume", "s1", "--sandbox"}},
+		{"replaces --conversation", []string{"agy", "--conversation", "old", "--model", "gemini-3-pro"}, "", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro"}},
+		{"replaces --conversation=", []string{"agy", "--conversation=old", "--model", "gemini-3-pro"}, "", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro"}},
+		{"replaces --continue", []string{"agy", "--continue", "--model", "gemini-3-pro"}, "", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro"}},
+		{"replaces -c", []string{"agy", "-c"}, "", []string{"agy", "--resume", "s1"}},
+		{"bare resume before a flag", []string{"agy", "--resume", "--model", "gemini-3-pro"}, "", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro"}},
+		{"replaces --model X", []string{"agy", "--model", "gemini-3-pro", "--dangerously-skip-permissions"}, "gemini-3-flash", []string{"agy", "--resume", "s1", "--model", "gemini-3-flash", "--dangerously-skip-permissions"}},
+		{"replaces --model=X", []string{"agy", "--model=gemini-3-pro", "--dangerously-skip-permissions"}, "gemini-3-flash", []string{"agy", "--resume", "s1", "--model", "gemini-3-flash", "--dangerously-skip-permissions"}},
+		{"adds --model when absent", []string{"agy", "--dangerously-skip-permissions"}, "gemini-3-flash", []string{"agy", "--resume", "s1", "--model", "gemini-3-flash", "--dangerously-skip-permissions"}},
+		{"keep leaves --model unchanged", []string{"agy", "--model", "gemini-3-pro", "--dangerously-skip-permissions"}, "keep", []string{"agy", "--resume", "s1", "--model", "gemini-3-pro", "--dangerously-skip-permissions"}},
+	} {
+		t.Run("agy/"+tt.name, func(t *testing.T) {
+			got, err := ResumeArgv("agy", tt.argv, "s1", tt.model)
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Fatalf("ResumeArgv(agy, %q, model=%q) = %q, %v; want %q", tt.argv, tt.model, got, err, tt.want)
+			}
+		})
+	}
+	for _, tt := range []struct {
 		name, kind, session string
 		argv                []string
 	}{
 		{"unknown kind", "codex", "s1", []string{"codex"}},
 		{"no session", "claude", "", []string{"claude"}},
 		{"no argv", "claude", "s1", nil},
+		{"agy no session", "agy", "", []string{"agy"}},
+		{"agy no argv", "agy", "s1", nil},
 	} {
 		if _, err := ResumeArgv(tt.kind, tt.argv, tt.session, ""); err == nil {
 			t.Errorf("%s: ResumeArgv succeeded", tt.name)
 		}
+	}
+}
+
+func TestArgvModel(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		kind string
+		argv []string
+		want string
+	}{
+		{"claude --model X", "claude", []string{"claude", "--model", "opus"}, "opus"},
+		{"claude --model=X", "claude", []string{"claude", "--model=sonnet"}, "sonnet"},
+		{"agy --model X", "agy", []string{"agy", "--model", "gemini-3-pro"}, "gemini-3-pro"},
+		{"agy --model=X", "agy", []string{"agy", "--model=gemini-3-flash"}, "gemini-3-flash"},
+		{"agy absent", "agy", []string{"agy", "--dangerously-skip-permissions"}, ""},
+		{"unknown kind", "codex", []string{"codex", "--model", "o3"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ArgvModel(tt.kind, tt.argv); got != tt.want {
+				t.Fatalf("ArgvModel(%q, %q) = %q, want %q", tt.kind, tt.argv, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -110,6 +162,23 @@ func TestWakeRelaunchesInTheCwdAndWaitsUntilReady(t *testing.T) {
 	}
 	if panes.reads != 3 {
 		t.Fatalf("read the agent %d times, want 3", panes.reads)
+	}
+}
+
+func TestWakeWithModelAgy(t *testing.T) {
+	panes := &wakePanes{info: shellInfo(), agent: adapter.Agent{Kind: "agy", Status: "idle", SessionID: "s1"}, listed: true, readyAfter: 1}
+	clock := &fakeClock{now: t0()}
+	w := &Waker{Panes: panes, Clock: clock, Timeout: time.Minute}
+	rec := Record{
+		Handle: alice, Pane: "w1:p1", Kind: "agy", Session: "s1", Cwd: "/src/repo",
+		Argv: []string{"agy", "--conversation", "old", "--model", "gemini-3-pro", "--dangerously-skip-permissions"}, Names: []string{"ops/x"}, Status: StatusHibernated,
+	}
+	if err := w.WakeWithModel(context.Background(), rec, "gemini-3-flash"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{alice + ` cd '/src/repo' && 'agy' '--resume' 's1' '--model' 'gemini-3-flash' '--dangerously-skip-permissions'`}
+	if !slices.Equal(panes.ran, want) {
+		t.Fatalf("ran %q, want %q", panes.ran, want)
 	}
 }
 
