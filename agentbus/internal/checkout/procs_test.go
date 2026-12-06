@@ -26,6 +26,7 @@ func TestBlockersIgnoresShellsAgentsEditorsAndTheAdoptersTree(t *testing.T) {
 		{PID: 25, PPID: 1, Name: "bazel", Cwd: "/home/u/src/repo2"}, // a sibling directory
 		{PID: 26, PPID: 1, Name: "python3", Cwd: "/tmp"},
 		{PID: 27, PPID: 1, Name: "less", Cwd: root},
+		{PID: 28, PPID: 1, Name: "agy", Cwd: root}, // Antigravity CLI
 	}
 	got := Blockers(root, procs, DefaultIgnoreProcs, 13)
 	var pids []int
@@ -45,7 +46,7 @@ func TestBlockersIgnoresShellsAgentsEditorsAndTheAdoptersTree(t *testing.T) {
 	for _, p := range got {
 		pids = append(pids, p.PID)
 	}
-	if want := []int{20, 21, 27}; !slices.Equal(pids, want) {
+	if want := []int{20, 21, 27, 28}; !slices.Equal(pids, want) {
 		t.Fatalf("blockers with a custom list = %v, want %v", pids, want)
 	}
 }

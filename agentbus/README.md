@@ -450,7 +450,7 @@ lease_idle_grace = "5m"           # idle and silent this long: take over
 lease_takeover = "log"            # "on" carries takeovers out; "log" only logs them
 # lease_notify = ["ops/coord"]    # bus names told on would-take-over or real takeover
 lease_notify_repeat = "1h"        # least time between repeat lease_notify alerts
-lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", "emacs", "vim", "nvim", "less", "agentbus"]
+lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", "agy", "emacs", "vim", "nvim", "less", "agentbus"]
 
 wake_timeout = "60s"              # how long a relaunched agent has to get ready
 # wake_model = "sonnet"           # model a woken Claude Code agent resumes on ("keep" keeps original)

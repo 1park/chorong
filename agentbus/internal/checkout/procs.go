@@ -39,7 +39,7 @@ func (p Proc) Label() string {
 // and pagers, and agentbus. lease_ignore_procs replaces it.
 var DefaultIgnoreProcs = []string{
 	"sh", "bash", "zsh", "fish",
-	"claude", "codex", "gemini",
+	"claude", "codex", "gemini", "agy",
 	"emacs", "vim", "nvim", "less",
 	"agentbus",
 }
