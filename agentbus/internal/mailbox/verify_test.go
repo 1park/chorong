@@ -3,6 +3,8 @@ package mailbox
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1018,5 +1020,99 @@ func TestPostErrorPlaceholderClearsAndHandlesFutureError(t *testing.T) {
 	w.flush(t, holdTo)
 	if got := textsWith(w.ad.Texts, "second-error"); got != 2 {
 		t.Fatalf("second-error deliveries = %d, want 2", got)
+	}
+}
+
+func TestVerifyDeliveryAgyTranscript(t *testing.T) {
+	w := newVerifyWorld(t)
+	w.ad.PaneHandles = map[string]string{"sender": holdFrom}
+	w.ad.InventoryAgents[1].Kind = "agy"
+	w.ad.InventoryAgents[1].SessionID = "agy-sess-1"
+
+	brainDir := t.TempDir()
+	transcriptPath := filepath.Join(brainDir, "agy-sess-1", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	appendTranscript := func(lines ...string) {
+		t.Helper()
+		f, err := os.OpenFile(transcriptPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		for _, line := range lines {
+			if _, err := f.WriteString(line + "\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	w.box.SetTranscript(lastturn.TranscriptForEnv([]string{"AGY_BRAIN_DIR=" + brainDir}))
+
+	// 1. Normal PLANNER_RESPONSE with content verifies delivery.
+	m1 := w.sendTo(t, "ops/x", "normal agy task")
+	appendTranscript(
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[agentbus `+m1.ID+` from ops/sender → ops/x]\nnormal agy task\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-high","content":"Working on it."}`,
+	)
+	w.flush(t, holdTo)
+	w.clock.add(2 * time.Minute)
+	w.flush(t, holdTo)
+	if rep := w.box.Report(context.Background(), m1.ID); rep.State != stateDelivered || rep.Reason != "" {
+		t.Fatalf("normal reply Report = %+v, want delivered", rep)
+	}
+
+	// 2. Tool-call-only PLANNER_RESPONSE proves turn started without content.
+	m2 := w.sendTo(t, "ops/x", "tool call agy task")
+	appendTranscript(
+		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[agentbus `+m2.ID+` from ops/sender → ops/x]\ntool call agy task\n</USER_REQUEST>"}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-high","tool_calls":[{"name":"read_file","args":{}}]}`,
+	)
+	w.flush(t, holdTo)
+	w.clock.add(2 * time.Minute)
+	w.flush(t, holdTo)
+	if rep := w.box.Report(context.Background(), m2.ID); rep.State != stateDelivered || rep.Reason != "" {
+		t.Fatalf("tool-call reply Report = %+v, want delivered", rep)
+	}
+
+	// 3. Missing turn within window marks delivered-unprocessed (no-turn).
+	m3 := w.sendTo(t, "ops/x", "dropped agy task")
+	w.clock.add(2 * time.Minute)
+	w.flush(t, holdTo)
+	if rep := w.box.Report(context.Background(), m3.ID); rep.State != stateDeliveredUnprocessed || rep.Reason != ReasonNoTurn {
+		t.Fatalf("no-turn Report = %+v, want %s/%s", rep, stateDeliveredUnprocessed, ReasonNoTurn)
+	}
+
+	// 4. ERROR_MESSAGE auth failure triggers ReasonAuth and outage hold, then recovers.
+	m4 := w.sendTo(t, "ops/x", "auth fail via error message")
+	appendTranscript(
+		`{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[agentbus `+m4.ID+`]\nauth fail via error message\n</USER_REQUEST>"}`,
+		`{"step_index":5,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","error":"Login expired · Please run /login"}`,
+	)
+	w.flush(t, holdTo)
+	if rep := w.box.Report(context.Background(), m4.ID); rep.State != stateDeliveredUnprocessed || rep.Reason != ReasonAuth {
+		t.Fatalf("ERROR_MESSAGE auth Report = %+v, want %s/%s", rep, stateDeliveredUnprocessed, ReasonAuth)
+	}
+	if held := w.sendTo(t, "ops/x", "queued during outage"); held.State != "held: "+HoldLoginExpired {
+		t.Fatalf("during outage state = %q, want held: %s", held.State, HoldLoginExpired)
+	}
+	appendTranscript(
+		`{"step_index":6,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"continue"}`,
+		`{"step_index":7,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-high","content":"Resumed."}`,
+	)
+	w.flush(t, holdTo)
+	if got := textsWith(w.ad.Texts, "queued during outage"); got != 1 {
+		t.Fatalf("held message not delivered after outage recovery: count=%d", got)
+	}
+
+	// 5. PLANNER_RESPONSE status=ERROR auth failure also triggers ReasonAuth.
+	m5 := w.sendTo(t, "ops/x", "auth fail via planner error")
+	appendTranscript(
+		`{"step_index":8,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[agentbus `+m5.ID+`]\nauth fail via planner error\n</USER_REQUEST>"}`,
+		`{"step_index":9,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","model":"gemini-4-hydrogen-high","error":"Invalid API key"}`,
+	)
+	w.flush(t, holdTo)
+	if rep := w.box.Report(context.Background(), m5.ID); rep.State != stateDeliveredUnprocessed || rep.Reason != ReasonAuth {
+		t.Fatalf("PLANNER_RESPONSE ERROR Report = %+v, want %s/%s", rep, stateDeliveredUnprocessed, ReasonAuth)
 	}
 }

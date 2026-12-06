@@ -129,8 +129,8 @@ func Run(ctx context.Context, opts Options, env []string, stderr io.Writer) int 
 		// is not in hub mode: it measures and stops this machine's agents.
 		HibernatePolicy:      hibernatePolicy(prefix, cfg, stderr),
 		PolicyInterval:       cfg.Policy().Interval,
-		LastTurn:             lastturn.Claude(lastturn.ClaudeProjectsDir(env)),
-		Transcript:           lastturn.ClaudeTranscript(lastturn.ClaudeProjectsDir(env)),
+		LastTurn:             lastturn.ForEnv(env),
+		Transcript:           lastturn.TranscriptForEnv(env),
 		HoldNoticeAfter:      cfg.HoldNoticeAfter,
 		GoneAfter:            cfg.GoneAfter,
 		VerifyDeliveryWithin: cfg.VerifyDeliveryWithin,

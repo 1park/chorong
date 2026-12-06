@@ -78,7 +78,7 @@ func cmdHibernatePolicy(ctx context.Context, env []string, stderr io.Writer) int
 		cfg: cfg, env: env, machine: machine, panes: &herdr.Adapter{Env: env},
 		seenPath: filepath.Join(dirs.StateDir, policySeenFile), stderr: stderr,
 	}
-	r.idle.LastTurn = lastturn.Claude(lastturn.ClaudeProjectsDir(env))
+	r.idle.LastTurn = lastturn.ForEnv(env)
 	if err := r.idle.Load(r.seenPath); err != nil {
 		fmt.Fprintf(stderr, "%sidle times start over: %s\n", policyPrefix, err)
 	}
