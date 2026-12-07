@@ -32,6 +32,7 @@ const PostErrorResendPlaceholder = "Resend your message to try again"
 var DefaultComposerPlaceholders = []string{
 	"Once fixed, resend your message",
 	PostErrorResendPlaceholder,
+	"Press up to edit queued messages",
 }
 
 // EffectivePlaceholders returns DefaultComposerPlaceholders extended with
