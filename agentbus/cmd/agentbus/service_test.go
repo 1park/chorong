@@ -25,12 +25,18 @@ func TestServiceCallerChildHelper(t *testing.T) {
 	if os.Getenv("AGENTBUS_TEST_SERVICE_CHILD") != "1" {
 		return
 	}
-	target := os.Getenv("AGENTBUS_TEST_TARGET")
-	body := os.Getenv("AGENTBUS_TEST_BODY")
+	var args []string
+	if os.Getenv("AGENTBUS_TEST_CMD") == "whoami" {
+		args = []string{"whoami"}
+	} else {
+		target := os.Getenv("AGENTBUS_TEST_TARGET")
+		body := os.Getenv("AGENTBUS_TEST_BODY")
+		args = []string{"send", target, body}
+	}
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"send", target, body}, os.Environ(), strings.NewReader(""), &stdout, &stderr)
+	code := run(context.Background(), args, os.Environ(), strings.NewReader(""), &stdout, &stderr)
 	if code != 0 {
-		fmt.Fprintf(os.Stderr, "child send exited %d: %s", code, stderr.String())
+		fmt.Fprintf(os.Stderr, "child %s exited %d: %s", args[0], code, stderr.String())
 		os.Exit(code)
 	}
 	fmt.Fprint(os.Stdout, stdout.String())
@@ -228,6 +234,131 @@ func TestCLIServiceCallersEndToEnd(t *testing.T) {
 	}
 	if !foundJSON {
 		t.Fatalf("ops/sync not in list --json: %+v", entries)
+	}
+}
+
+func TestCLIWhoamiServiceCallers(t *testing.T) {
+	t.Parallel()
+	runtimeDir := shortRuntime(t)
+	stateHome := t.TempDir()
+	home := t.TempDir()
+	base := []string{
+		"XDG_RUNTIME_DIR=" + runtimeDir,
+		"XDG_STATE_HOME=" + stateHome,
+		"HOME=" + home,
+	}
+	dirs, err := paths.FromEnv(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane1 := "herdr:local/default/w1:p1"
+	pane2 := "herdr:local/default/w1:p2"
+	ad := &fake.Adapter{
+		AdapterName: "herdr",
+		Reach:       map[string]adapter.State{pane1: adapter.StateIdle, pane2: adapter.StateIdle},
+		PaneHandles: map[string]string{"p1": pane1, "p2": pane2},
+	}
+
+	uid := os.Getuid()
+	var mu sync.Mutex
+	curCgroup := fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/a.service\n", uid, uid)
+	setCgroup := func(c string) {
+		mu.Lock()
+		curCgroup = c
+		mu.Unlock()
+	}
+	getCgroup := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return curCgroup
+	}
+
+	stop := startDaemon(t, dirs, daemon.Config{
+		Adapters: []adapter.Adapter{ad},
+		Services: []config.ServiceConfig{
+			{Name: "ops/sync", Units: []string{"a.service", "b.service"}, When: "nightly repository sync"},
+			{Name: "ops/quiet", Units: []string{"quiet.service"}},
+		},
+		ServiceCgroup: func(pid int) (string, error) {
+			if pid <= 0 {
+				return "", fmt.Errorf("missing pid")
+			}
+			return getCgroup(), nil
+		},
+		ServicePeerUID: func(pid int) (int, bool) {
+			return uid, pid > 0
+		},
+		ServiceUnitLiveness: func(_ context.Context, _ string) string {
+			return "alive"
+		},
+	})
+	t.Cleanup(stop)
+
+	paneEnv1 := append(append([]string{}, base...), "HERDR_PANE_ID=p1")
+	paneEnv2 := append(append([]string{}, base...), "HERDR_PANE_ID=p2")
+	mustCmd(t, []string{"register", "ops/inbox", "--when", "handles inbox"}, paneEnv1)
+
+	// 1. Process in configured unit's cgroup prints name and service handle, exit 0.
+	out, stderr := mustCmd(t, []string{"whoami"}, base)
+	if stderr != "" {
+		t.Fatalf("whoami(a.service) stderr = %q", stderr)
+	}
+	wantA := "ops/sync\nwhen: nightly repository sync\nhandle: service:local/a.service\n"
+	if out != wantA {
+		t.Fatalf("whoami(a.service) = %q, want %q", out, wantA)
+	}
+
+	// Second listed unit prints its unit handle.
+	setCgroup(fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/b.service\n", uid, uid))
+	out, _ = mustCmd(t, []string{"whoami"}, base)
+	wantB := "ops/sync\nwhen: nightly repository sync\nhandle: service:local/b.service\n"
+	if out != wantB {
+		t.Fatalf("whoami(b.service) = %q, want %q", out, wantB)
+	}
+
+	// Service without when omits the when line.
+	setCgroup(fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/quiet.service\n", uid, uid))
+	out, _ = mustCmd(t, []string{"whoami"}, base)
+	wantQuiet := "ops/quiet\nhandle: service:local/quiet.service\n"
+	if out != wantQuiet {
+		t.Fatalf("whoami(quiet.service) = %q, want %q", out, wantQuiet)
+	}
+
+	// 2. Child process of configured unit gets the same result.
+	setCgroup(fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/a.service/child\n", uid, uid))
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(context.Background(), exe, "-test.run=^TestServiceCallerChildHelper$") //nolint:gosec // G204: re-execs the test binary itself
+	cmd.Env = append(append([]string{}, base...),
+		"AGENTBUS_TEST_SERVICE_CHILD=1",
+		"AGENTBUS_TEST_CMD=whoami",
+	)
+	childOut, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child whoami failed: %v, output %q", err, string(childOut))
+	}
+	if string(childOut) != wantA {
+		t.Fatalf("child whoami = %q, want %q", string(childOut), wantA)
+	}
+
+	// 3. Process in an unconfigured unit exits 1 unchanged.
+	setCgroup(fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/other.service\n", uid, uid))
+	code, out, stderr := runCmd([]string{"whoami"}, base)
+	if code != 1 || out != "" || !strings.Contains(stderr, "outside herdr") {
+		t.Fatalf("whoami(other.service) = code %d stdout %q stderr %q", code, out, stderr)
+	}
+
+	// 4. Pane callers stay unchanged.
+	setCgroup(fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/a.service\n", uid, uid))
+	out, _ = mustCmd(t, []string{"whoami"}, paneEnv1)
+	if out != "ops/inbox\nwhen: handles inbox\n" {
+		t.Fatalf("whoami(registered pane) = %q", out)
+	}
+	out, _ = mustCmd(t, []string{"whoami"}, paneEnv2)
+	if out != pane2+"\n" {
+		t.Fatalf("whoami(unregistered pane) = %q", out)
 	}
 }
 

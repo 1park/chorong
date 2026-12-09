@@ -255,6 +255,20 @@ func (m *Mailbox) SetServiceResolver(fn func(ctx context.Context, peer Peer) (Se
 	m.serviceResolver = fn
 }
 
+// ResolveService resolves a non-multiplexer local socket peer to its
+// daemon-configured send-only service identity using the same rules as
+// send/reply stamping.
+func (m *Mailbox) ResolveService(ctx context.Context, env []string, peerPID int) (ServiceIdentity, bool) {
+	if isPaneOrForwarded(ctx, env) || m.serviceResolver == nil {
+		return ServiceIdentity{}, false
+	}
+	svc, ok := m.serviceResolver(ctx, peerFrom(ctx, peerPID))
+	if !ok || svc.Name == "" || svc.Handle == "" {
+		return ServiceIdentity{}, false
+	}
+	return svc, true
+}
+
 // Open loads messages. A missing file is an empty mailbox.
 // inline <= 0 uses defaultInline.
 func Open(dir string, reg *registry.Registry, adapters []adapter.Adapter, log *eventlog.Log, inline int) (*Mailbox, error) {
@@ -538,10 +552,8 @@ func (m *Mailbox) stamp(ctx context.Context, env []string, peerPID int) (string,
 		}
 		return strings.Join(names, ", "), handle, names, true, false
 	}
-	if !isPaneOrForwarded(ctx, env) && m.serviceResolver != nil {
-		if svc, ok := m.serviceResolver(ctx, peerFrom(ctx, peerPID)); ok && svc.Name != "" && svc.Handle != "" {
-			return svc.Name, svc.Handle, []string{svc.Name}, false, false
-		}
+	if svc, ok := m.ResolveService(ctx, env, peerPID); ok {
+		return svc.Name, svc.Handle, []string{svc.Name}, false, false
 	}
 	who := anon(peerPID)
 	return who, who, nil, false, m.anonBecauseHerdr(ctx, env)

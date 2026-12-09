@@ -804,7 +804,7 @@ func (s *server) dispatch(req Request, pid int) Response {
 	case "describe":
 		return s.describe(req)
 	case "whoami":
-		return s.whoami(req)
+		return s.whoami(req, pid)
 	case "release":
 		return s.release(req)
 	case "list":
@@ -1520,9 +1520,17 @@ func (s *server) describe(req Request) Response {
 	return Response{OK: true, Name: strings.Join(names, "\n")}
 }
 
-func (s *server) whoami(req Request) Response {
+func (s *server) whoami(req Request, pid int) Response {
 	handle, names, err := s.reg.WhoAmI(s.ctx, req.Env)
 	if err != nil {
+		if svc, ok := s.box.ResolveService(s.ctx, req.Env, pid); ok {
+			when := s.reg.ServiceWhen(svc.Name)
+			return Response{
+				OK:     true,
+				Handle: svc.Handle,
+				Names:  []NameRecord{{Name: svc.Name, Handle: svc.Handle, When: when}},
+			}
+		}
 		return Response{Error: err.Error()}
 	}
 	out := make([]NameRecord, 0, len(names))

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -69,6 +70,16 @@ func cmdWhoami(ctx context.Context, args, env []string, stdout, stderr io.Writer
 	}
 	if len(resp.Names) == 0 {
 		fmt.Fprintln(stdout, resp.Handle)
+		return 0
+	}
+	if strings.HasPrefix(resp.Handle, "service:") {
+		for _, name := range resp.Names {
+			fmt.Fprintln(stdout, name.Name)
+			if name.When != "" {
+				fmt.Fprintf(stdout, "when: %s\n", name.When)
+			}
+			fmt.Fprintf(stdout, "handle: %s\n", cmp.Or(name.Handle, resp.Handle))
+		}
 		return 0
 	}
 	for _, name := range resp.Names {

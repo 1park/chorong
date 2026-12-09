@@ -131,6 +131,18 @@ func TestMailboxServiceCallerStampsNameAndEventActor(t *testing.T) {
 	if !strings.HasPrefix(unknownPaneMsg.From, "anon:") {
 		t.Errorf("unknown pane From = %q, want anon:* (never service)", unknownPaneMsg.From)
 	}
+
+	// ResolveService matches the same peer and refuses multiplexer/forwarded callers.
+	svc, ok := box.ResolveService(ctx, nil, 4242)
+	if !ok || svc.Name != "ops/bot" || svc.Handle != "service:local/bot.service" {
+		t.Fatalf("ResolveService(4242) = (%+v, %v)", svc, ok)
+	}
+	if _, ok := box.ResolveService(ctx, []string{"HERDR_PANE_ID=p1"}, 4242); ok {
+		t.Fatal("ResolveService matched despite HERDR_PANE_ID")
+	}
+	if _, ok := box.ResolveService(adapter.WithForwardedCaller(ctx, "herdr:remote/default/w1:p1"), nil, 4242); ok {
+		t.Fatal("ResolveService matched despite forwarded caller")
+	}
 }
 
 func TestMailboxSendReplyAndWakeToServiceRefused(t *testing.T) {

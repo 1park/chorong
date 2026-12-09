@@ -34,6 +34,12 @@ func TestRegistryServiceResolveAndClaimRefusal(t *testing.T) {
 	if _, _, ok := reg.ServiceForUnit("other.service"); ok {
 		t.Fatal("ServiceForUnit(other.service) unexpectedly matched")
 	}
+	if got := reg.ServiceWhen("ops/bot"); got != "runs scheduled tasks" {
+		t.Fatalf("ServiceWhen(ops/bot) = %q, want %q", got, "runs scheduled tasks")
+	}
+	if got := reg.ServiceWhen("ops/missing"); got != "" {
+		t.Fatalf("ServiceWhen(ops/missing) = %q, want empty", got)
+	}
 
 	// Resolve returns ErrSendOnlyService with the exact message for name and handle.
 	for _, target := range []string{"ops/bot", "service:local/bot.service", "service:local/bot-worker.service"} {

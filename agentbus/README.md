@@ -248,7 +248,7 @@ handle: herdr:local/default/w1:p1
 |-----------------------------------|------------------------------------------------------------------------------------------------|
 | `register <name> --when <text>`   | Claim a name. `--when` is required and says what you are doing.                                |
 | `describe --when <text>`          | Replace `--when` on the names this caller holds.                                               |
-| `whoami`                          | Print those names, or the raw handle when none are registered.                                 |
+| `whoami`                          | Print those names, the configured service identity, or the raw handle when none are registered. |
 | `release <name> [--to <claimer>]` | Drop a name, or hand it to a claimer. Send context first. Any caller may drop a name whose holder is gone. |
 | `list [--json] [--fresh]`         | Registered names, `--when`, liveness, and transport.                                           |
 | `search [query]`                  | Every reachable agent, registered or not.                                                      |

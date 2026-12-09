@@ -49,7 +49,7 @@ func commands() []command {
 		},
 		{
 			name:    "whoami",
-			summary: "Print the names this caller holds, or its raw handle when none are registered.",
+			summary: "Print the names this caller holds, its service identity, or its raw handle when none are registered.",
 			usage:   "agentbus whoami",
 			example: "agentbus whoami",
 			run:     noStdin(cmdWhoami),

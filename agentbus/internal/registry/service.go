@@ -72,6 +72,13 @@ func (r *Registry) ServiceForUnit(unit string) (name, handle string, ok bool) {
 	return name, r.serviceHandleLocked(unit), true
 }
 
+// ServiceWhen returns the configured when description for a service name, or "".
+func (r *Registry) ServiceWhen(name string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.services[name].When
+}
+
 // ServiceTarget reports whether target is a configured service name or a
 // service: handle, returning the display name for send-only error messages.
 func (r *Registry) ServiceTarget(target string) (string, bool) {

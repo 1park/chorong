@@ -276,3 +276,111 @@ func TestDaemonServiceCallersAndSendOnlyEnforcement(t *testing.T) {
 		t.Fatalf("event actor = %q, want ops/sync", ev.Actor)
 	}
 }
+
+func TestDaemonWhoamiServiceCallers(t *testing.T) {
+	dirs := paths.Dirs{
+		SocketPath: filepath.Join(shortDir(t), "daemon.sock"),
+		StateDir:   filepath.Join(t.TempDir(), "state"),
+	}
+	pane1 := "herdr:local/default/w1:p1"
+	pane2 := "herdr:local/default/w1:p2"
+	ad := &fake.Adapter{
+		AdapterName: "herdr",
+		Reach:       map[string]adapter.State{pane1: adapter.StateIdle, pane2: adapter.StateIdle},
+		PaneHandles: map[string]string{"p1": pane1, "p2": pane2},
+	}
+	uid := os.Getuid()
+	curCgroup := fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/a.service\n", uid, uid)
+	curUID := uid
+
+	stop := startWith(t, dirs, Config{
+		Adapters:     []adapter.Adapter{ad},
+		PollInterval: time.Hour,
+		Machine:      "linux2",
+		Services: []config.ServiceConfig{
+			{Name: "ops/sync", Units: []string{"a.service", "b.service"}, When: "syncs repos"},
+			{Name: "ops/quiet", Units: []string{"quiet.service"}},
+		},
+		ServiceCgroup: func(pid int) (string, error) {
+			if pid <= 0 {
+				return "", fmt.Errorf("missing pid")
+			}
+			return curCgroup, nil
+		},
+		ServicePeerUID: func(pid int) (int, bool) {
+			return curUID, pid > 0
+		},
+		ServiceUnitLiveness: func(_ context.Context, _ string) string {
+			return "alive"
+		},
+	})
+	defer stop()
+
+	regResp := callUnix(t, dirs.SocketPath, Request{
+		Op: "register", Name: "ops/inbox", When: "handles inbox", Env: []string{"HERDR_PANE_ID=p1"},
+	})
+	if !regResp.OK {
+		t.Fatalf("register: %+v", regResp)
+	}
+
+	// 1. Configured unit a.service resolves to ops/sync and service:linux2/a.service.
+	got := callUnix(t, dirs.SocketPath, Request{Op: "whoami"})
+	if !got.OK || got.Handle != "service:linux2/a.service" || len(got.Names) != 1 ||
+		got.Names[0].Name != "ops/sync" || got.Names[0].Handle != "service:linux2/a.service" || got.Names[0].When != "syncs repos" {
+		t.Fatalf("whoami(a.service) = %+v", got)
+	}
+
+	// 2. Second listed unit b.service resolves to ops/sync and service:linux2/b.service.
+	curCgroup = fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/b.service\n", uid, uid)
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami"})
+	if !got.OK || got.Handle != "service:linux2/b.service" || len(got.Names) != 1 ||
+		got.Names[0].Name != "ops/sync" || got.Names[0].Handle != "service:linux2/b.service" {
+		t.Fatalf("whoami(b.service) = %+v", got)
+	}
+
+	// 3. Child sub-cgroup under a.service resolves the same way.
+	curCgroup = fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/a.service/worker\n", uid, uid)
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami"})
+	if !got.OK || got.Handle != "service:linux2/a.service" || len(got.Names) != 1 || got.Names[0].Name != "ops/sync" {
+		t.Fatalf("whoami(a.service/worker) = %+v", got)
+	}
+
+	// 4. Service without when text resolves with empty When.
+	curCgroup = fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/quiet.service\n", uid, uid)
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami"})
+	if !got.OK || got.Handle != "service:linux2/quiet.service" || len(got.Names) != 1 ||
+		got.Names[0].Name != "ops/quiet" || got.Names[0].When != "" {
+		t.Fatalf("whoami(quiet.service) = %+v", got)
+	}
+
+	// 5. Different UID does not match even with matching cgroup.
+	curCgroup = fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/a.service\n", uid, uid)
+	curUID = uid + 1
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami"})
+	if got.OK {
+		t.Fatalf("whoami(wrong uid) unexpectedly succeeded: %+v", got)
+	}
+	curUID = uid
+
+	// 6. Unconfigured unit fails as before.
+	curCgroup = fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/other.service\n", uid, uid)
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami"})
+	if got.OK {
+		t.Fatalf("whoami(other.service) unexpectedly succeeded: %+v", got)
+	}
+
+	// 7. Pane callers remain unchanged even when peer cgroup matches a configured service.
+	curCgroup = fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/app.slice/a.service\n", uid, uid)
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami", Env: []string{"HERDR_PANE_ID=p1"}})
+	if !got.OK || got.Handle != pane1 || len(got.Names) != 1 || got.Names[0].Name != "ops/inbox" {
+		t.Fatalf("whoami(registered pane) = %+v", got)
+	}
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami", Env: []string{"HERDR_PANE_ID=p2"}})
+	if !got.OK || got.Handle != pane2 || len(got.Names) != 0 {
+		t.Fatalf("whoami(unregistered pane) = %+v", got)
+	}
+	got = callUnix(t, dirs.SocketPath, Request{Op: "whoami", Env: []string{"HERDR_PANE_ID=unknown"}})
+	if got.OK {
+		t.Fatalf("whoami(unknown pane) unexpectedly matched service: %+v", got)
+	}
+}
