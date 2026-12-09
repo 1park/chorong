@@ -43,7 +43,8 @@
         "workspace_id": "w2",
         "label": "PROJ-123",
         "agent_status": "idle"
-      }
+      },
+      "default_branch": "main"
     }
   ],
   "inaccessible_repos": [],

@@ -98,13 +98,14 @@ type payload struct {
 	Rounds  map[string]int          `json:"rounds,omitempty"`
 	Loads   map[string]loadEntry    `json:"loads,omitempty"`
 	// Members is keyed by org/slug, Files, Reviews, Threads and PRViews by
-	// repo#number, and Codeowners by repo@ref.
-	Members    map[string]membersEntry    `json:"members,omitempty"`
-	Files      map[string]filesEntry      `json:"files,omitempty"`
-	Codeowners map[string]codeownersEntry `json:"codeowners,omitempty"`
-	Reviews    map[string]reviewsEntry    `json:"reviews,omitempty"`
-	Threads    map[string]threadsEntry    `json:"threads,omitempty"`
-	PRViews    map[string]prViewEntry     `json:"prViews,omitempty"`
+	// repo#number, DefaultBranches by owner/repo, and Codeowners by repo@ref.
+	Members         map[string]membersEntry       `json:"members,omitempty"`
+	Files           map[string]filesEntry         `json:"files,omitempty"`
+	Codeowners      map[string]codeownersEntry    `json:"codeowners,omitempty"`
+	Reviews         map[string]reviewsEntry       `json:"reviews,omitempty"`
+	Threads         map[string]threadsEntry       `json:"threads,omitempty"`
+	PRViews         map[string]prViewEntry        `json:"prViews,omitempty"`
+	DefaultBranches map[string]defaultBranchEntry `json:"defaultBranches,omitempty"`
 	// HistoryBatch is the path-history request size that last worked.
 	HistoryBatch int `json:"historyBatch,omitempty"`
 }
@@ -157,6 +158,12 @@ type threadsEntry struct {
 type prViewEntry struct {
 	At   time.Time       `json:"at"`
 	Item gh.PRSearchItem `json:"item"`
+}
+
+// defaultBranchEntry is a repository's default branch name.
+type defaultBranchEntry struct {
+	At     time.Time `json:"at"`
+	Branch string    `json:"branch"`
 }
 
 type rollupEntry struct {
@@ -215,22 +222,26 @@ func Load(path string, now func() time.Time) (*Cache, error) {
 	if data.PRViews != nil {
 		c.data.PRViews = data.PRViews
 	}
+	if data.DefaultBranches != nil {
+		c.data.DefaultBranches = data.DefaultBranches
+	}
 	c.data.HistoryBatch = data.HistoryBatch
 	return c, nil
 }
 
 func emptyPayload() payload {
 	return payload{
-		History:    map[string]historyEntry{},
-		Rollups:    map[string]rollupEntry{},
-		Rounds:     map[string]int{},
-		Loads:      map[string]loadEntry{},
-		Members:    map[string]membersEntry{},
-		Files:      map[string]filesEntry{},
-		Codeowners: map[string]codeownersEntry{},
-		Reviews:    map[string]reviewsEntry{},
-		Threads:    map[string]threadsEntry{},
-		PRViews:    map[string]prViewEntry{},
+		History:         map[string]historyEntry{},
+		Rollups:         map[string]rollupEntry{},
+		Rounds:          map[string]int{},
+		Loads:           map[string]loadEntry{},
+		Members:         map[string]membersEntry{},
+		Files:           map[string]filesEntry{},
+		Codeowners:      map[string]codeownersEntry{},
+		Reviews:         map[string]reviewsEntry{},
+		Threads:         map[string]threadsEntry{},
+		PRViews:         map[string]prViewEntry{},
+		DefaultBranches: map[string]defaultBranchEntry{},
 	}
 }
 
@@ -774,6 +785,30 @@ func (c *Cache) PutRollup(repo string, number int, head, updatedAt string, check
 	c.dirty = true
 }
 
+// DefaultBranch returns the stored default branch of repo while it is fresh
+// (for at most KeepTTL).
+func (c *Cache) DefaultBranch(repo string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.data.DefaultBranches[repo]
+	if !ok || entry.Branch == "" || !c.fresh(entry.At, KeepTTL) {
+		return "", false
+	}
+	return entry.Branch, true
+}
+
+// PutDefaultBranch stores branch for DefaultBranch. An empty branch is not
+// stored.
+func (c *Cache) PutDefaultBranch(repo, branch string) {
+	if branch == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data.DefaultBranches[repo] = defaultBranchEntry{At: c.now(), Branch: branch}
+	c.dirty = true
+}
+
 // NextRound counts one more round of job and returns the count, starting
 // at 1. Counters do not expire.
 func (c *Cache) NextRound(job string) int {
@@ -829,6 +864,7 @@ func (c *Cache) Save() error {
 	}
 	c.pruneThreads()
 	c.prunePRViews()
+	c.pruneDefaultBranches()
 	c.pruneTeamCover()
 	if !c.dirty {
 		return nil
@@ -864,6 +900,17 @@ func (c *Cache) prunePRViews() {
 	for key, entry := range c.data.PRViews {
 		if !c.prViewFresh(entry) || !knownRollupKey(key) {
 			delete(c.data.PRViews, key)
+			c.dirty = true
+		}
+	}
+}
+
+// pruneDefaultBranches drops expired repository default-branch entries and
+// those whose key is not owner/repo. The caller holds mu.
+func (c *Cache) pruneDefaultBranches() {
+	for key, entry := range c.data.DefaultBranches {
+		if !c.fresh(entry.At, KeepTTL) || !knownLoadKey(key) || entry.Branch == "" {
+			delete(c.data.DefaultBranches, key)
 			c.dirty = true
 		}
 	}

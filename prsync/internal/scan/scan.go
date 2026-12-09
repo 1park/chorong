@@ -42,6 +42,9 @@ type Deps struct {
 	// Threads keeps each pull request's review threads between rounds.
 	// Nil, or review_threads_ttl 0, fetches them every round.
 	Threads ThreadCache
+	// DefaultBranches keeps each repository's default branch name between
+	// rounds. Nil fetches it once per repository per round.
+	DefaultBranches DefaultBranchCache
 	// RepoDirs optionally maps owner/repo to a local git checkout directory
 	// for stale waive git classification.
 	RepoDirs map[string]string
@@ -110,6 +113,7 @@ type GH interface {
 	SearchOpenPRRepos(ctx context.Context, author string) (repos []string, capped bool, err error)
 	ListOpenPRs(ctx context.Context, repo, author string) ([]gh.PRListItem, error)
 	ViewPR(ctx context.Context, repo string, number int) (gh.PRListItem, error)
+	DefaultBranch(ctx context.Context, repo string) (string, error)
 	ReviewThreads(ctx context.Context, owner, repo string, number int) ([]gh.Thread, error)
 	MarkerComments(ctx context.Context, owner, repo string, number int) (gh.MarkerComments, error)
 	ReviewSnapshot(ctx context.Context, repo string, number int) (author string, reviews []gh.LatestReview, err error)
@@ -164,8 +168,10 @@ func Run(ctx context.Context, deps Deps, cfg config.Config, repos []string, now 
 	doc.Repos = resolved
 
 	threads := newThreadLookup(deps, cfg)
-	err = classifyRepos(ctx, deps.GH, threads, cfg, resolved, deps.Marker, &doc)
+	defaultBranches := newDefaultBranchLookup(deps)
+	err = classifyRepos(ctx, deps.GH, threads, defaultBranches, cfg, resolved, deps.Marker, &doc)
 	threads.report(ctx)
+	defaultBranches.report(ctx)
 	reportStatusChecks(ctx)
 	if err != nil {
 		return finish(doc, err)
@@ -209,7 +215,9 @@ func RunTargets(ctx context.Context, deps Deps, cfg config.Config, targets []Tar
 	doc.Repos = reposOf(unique)
 
 	threads := newThreadLookup(deps, cfg)
+	defaultBranches := newDefaultBranchLookup(deps)
 	defer threads.report(ctx)
+	defer defaultBranches.report(ctx)
 	defer reportStatusChecks(ctx)
 	for _, target := range unique {
 		if err := ctx.Err(); err != nil {
@@ -230,7 +238,8 @@ func RunTargets(ctx context.Context, deps Deps, cfg config.Config, targets []Tar
 			}
 			return finish(doc, fmt.Errorf("view pr %s#%d: %w", target.Repo, target.Number, err))
 		}
-		classified, err := classifyPR(ctx, deps.GH, threads, cfg, owner, name, target.Repo, item, deps.Marker)
+		defaultBranch := defaultBranches.fetch(ctx, deps.GH, target.Repo)
+		classified, err := classifyPR(ctx, deps.GH, threads, cfg, owner, name, target.Repo, defaultBranch, item, deps.Marker)
 		if err != nil {
 			return finish(doc, err)
 		}
@@ -340,7 +349,7 @@ func resolveRepos(ctx context.Context, client GH, cfg config.Config, override []
 	return found, nil
 }
 
-func classifyRepos(ctx context.Context, client GH, threads *threadLookup, cfg config.Config, repos []string, marker func(string, string) (string, error), doc *Document) error {
+func classifyRepos(ctx context.Context, client GH, threads *threadLookup, defaultBranches *defaultBranchLookup, cfg config.Config, repos []string, marker func(string, string) (string, error), doc *Document) error {
 	for _, repo := range repos {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("scan: %w", err)
@@ -358,6 +367,10 @@ func classifyRepos(ctx context.Context, client GH, threads *threadLookup, cfg co
 			return err
 		}
 		threads.prune(repo, prs)
+		if len(prs) == 0 {
+			continue
+		}
+		defaultBranch := defaultBranches.fetch(ctx, client, repo)
 		for _, item := range prs {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("scan: %w", err)
@@ -365,7 +378,7 @@ func classifyRepos(ctx context.Context, client GH, threads *threadLookup, cfg co
 			if item.StatusCheckError != "" {
 				warn(doc, fmt.Sprintf("ci rollup unavailable for %s#%d: %s", repo, item.Number, item.StatusCheckError))
 			}
-			classified, err := classifyPR(ctx, client, threads, cfg, owner, name, repo, item, marker)
+			classified, err := classifyPR(ctx, client, threads, cfg, owner, name, repo, defaultBranch, item, marker)
 			if err != nil {
 				return err
 			}
@@ -375,7 +388,7 @@ func classifyRepos(ctx context.Context, client GH, threads *threadLookup, cfg co
 	return nil
 }
 
-func classifyPR(ctx context.Context, client GH, lookup *threadLookup, cfg config.Config, owner, name, repo string, item gh.PRListItem, marker func(string, string) (string, error)) (PR, error) {
+func classifyPR(ctx context.Context, client GH, lookup *threadLookup, cfg config.Config, owner, name, repo, defaultBranch string, item gh.PRListItem, marker func(string, string) (string, error)) (PR, error) {
 	threads, err := lookup.fetch(ctx, client, owner, name, repo, item)
 	if err != nil {
 		return PR{}, fmt.Errorf("%s#%d: %w", repo, item.Number, err)
@@ -395,6 +408,7 @@ func classifyPR(ctx context.Context, client GH, lookup *threadLookup, cfg config
 		State:            gh.NormalizePRState(item.State),
 		Identifier:       id,
 		Base:             item.BaseRefName,
+		DefaultBranch:    defaultBranch,
 		Head:             item.HeadRefName,
 		HeadSHA:          item.HeadRefOid,
 		UpdatedAt:        item.UpdatedAt,

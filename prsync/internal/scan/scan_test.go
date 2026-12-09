@@ -706,6 +706,10 @@ func (fixtureGH) ViewPR(context.Context, string, int) (gh.PRListItem, error) {
 	return gh.PRListItem{}, gh.ErrNotFound
 }
 
+func (fixtureGH) DefaultBranch(context.Context, string) (string, error) {
+	return "main", nil
+}
+
 func (fixtureGH) ReviewThreads(context.Context, string, string, int) ([]gh.Thread, error) {
 	return fixtureThreads(), nil
 }
@@ -844,22 +848,25 @@ type scriptGH struct {
 	historyWorked int
 	// historySkip are paths a history call leaves out, as if each failed
 	// on its own.
-	historySkip  map[string]bool
-	heads        map[string]string
-	headErr      error
-	headCalls    int
-	coverCalls   int
-	fileCalls    int
-	load         map[string]int
-	loadErr      error
-	loadErrAfter int
-	loadCalls    int
-	loadLogins   []string
-	active       map[string]bool
-	activeErr    error
-	waives       map[int]gh.WaiveTimeline
-	waiveErr     error
-	waiveCalls   map[int]int
+	historySkip        map[string]bool
+	heads              map[string]string
+	headErr            error
+	headCalls          int
+	coverCalls         int
+	fileCalls          int
+	load               map[string]int
+	loadErr            error
+	loadErrAfter       int
+	loadCalls          int
+	loadLogins         []string
+	active             map[string]bool
+	activeErr          error
+	waives             map[int]gh.WaiveTimeline
+	waiveErr           error
+	waiveCalls         map[int]int
+	defaultBranches    map[string]string
+	defaultBranchErr   error
+	defaultBranchCalls map[string]int
 }
 
 type snapResult struct {
@@ -907,6 +914,17 @@ func (g *scriptGH) ViewPR(_ context.Context, repo string, number int) (gh.PRList
 		return gh.PRListItem{}, gh.ErrNotFound
 	}
 	return res.item, res.err
+}
+
+func (g *scriptGH) DefaultBranch(_ context.Context, repo string) (string, error) {
+	if g.defaultBranchCalls == nil {
+		g.defaultBranchCalls = map[string]int{}
+	}
+	g.defaultBranchCalls[repo]++
+	if g.defaultBranchErr != nil {
+		return "", g.defaultBranchErr
+	}
+	return g.defaultBranches[repo], nil
 }
 
 func (g *scriptGH) MarkerComments(_ context.Context, _, _ string, number int) (gh.MarkerComments, error) {

@@ -633,3 +633,87 @@ func TestFormatLines(t *testing.T) {
 		t.Fatalf("line 1 = %q", lines[1])
 	}
 }
+
+func TestStackedPRDefaultBranch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		base            string
+		defaultBranch   string
+		defaultBranches []string
+		wantDecision    DecisionAction
+		wantReason      string
+	}{
+		{
+			name:          "repo default trunk with base trunk is not stacked",
+			base:          "trunk",
+			defaultBranch: "trunk",
+			wantDecision:  DecisionDispatch,
+		},
+		{
+			name:          "repo default trunk with base feature-x is stacked",
+			base:          "feature-x",
+			defaultBranch: "trunk",
+			wantDecision:  DecisionSkip,
+			wantReason:    "stacked_pr",
+		},
+		{
+			name:          "repo default trunk overrides fallback main",
+			base:          "main",
+			defaultBranch: "trunk",
+			wantDecision:  DecisionSkip,
+			wantReason:    "stacked_pr",
+		},
+		{
+			name:          "missing repo default falls back to guard_default_branches main",
+			base:          "main",
+			defaultBranch: "",
+			wantDecision:  DecisionDispatch,
+		},
+		{
+			name:          "missing repo default treats trunk as stacked under default fallback",
+			base:          "trunk",
+			defaultBranch: "",
+			wantDecision:  DecisionSkip,
+			wantReason:    "stacked_pr",
+		},
+		{
+			name:            "missing repo default uses custom guard_default_branches",
+			base:            "trunk",
+			defaultBranch:   "",
+			defaultBranches: []string{"trunk"},
+			wantDecision:    DecisionDispatch,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Defaults()
+			cfg.Policy.Rebase = config.PolicyAuto
+			if tc.defaultBranches != nil {
+				cfg.Policy.DefaultBranches = tc.defaultBranches
+			}
+			pr := basePR()
+			pr.Base = tc.base
+			pr.DefaultBranch = tc.defaultBranch
+
+			fb := &backend.FakeBackend{
+				Sessions: []backend.Session{{ID: "p1", Label: "PROJ-10", Status: "idle"}},
+			}
+			eng := &Engine{Backend: fb, Ledger: &ledger.Store{}}
+			doc, err := eng.Run(context.Background(), cfg, scan.Document{PRs: []scan.PR{pr}}, RunOptions{})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if len(doc.Decisions) != 1 {
+				t.Fatalf("decisions = %+v, want 1", doc.Decisions)
+			}
+			got := doc.Decisions[0]
+			if got.Decision != tc.wantDecision || got.Reason != tc.wantReason {
+				t.Fatalf("got (%q, %q), want (%q, %q)", got.Decision, got.Reason, tc.wantDecision, tc.wantReason)
+			}
+		})
+	}
+}

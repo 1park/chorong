@@ -217,3 +217,127 @@ func TestMaintainBotRereviewCLI(t *testing.T) {
 		t.Fatalf("second run decisions = %+v", doc.Decisions)
 	}
 }
+
+func TestMaintainNonMainDefaultBranchAndFallbackCLI(t *testing.T) {
+	ghBin, herdrBin := fixtureBins(t)
+	snapJSON := `{
+		"data":{"repository":{"pullRequest":{
+			"commits":{"nodes":[{"commit":{"oid":"abc123def456","committedDate":"2026-06-01T10:00:00Z","pushedDate":"2026-06-01T10:05:00Z"}}]},
+			"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"author":{"login":"coderabbitai"},"state":"CHANGES_REQUESTED","submittedAt":"2026-06-01T09:50:00Z"}]},
+			"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"t1","isResolved":true,"comments":{"nodes":[{"author":{"login":"coderabbitai"}}]}}]},
+			"comments":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}
+		}}}
+	}`
+
+	makeSearchJSON := func(baseRef string) string {
+		return `{
+			"data":{"search":{"nodes":[{
+				"number":123,
+				"title":"[PROJ-123] Fix the widget",
+				"url":"https://github.com/acme/widgets/pull/123",
+				"state":"OPEN",
+				"baseRefName":"` + baseRef + `",
+				"headRefName":"fix-widget",
+				"headRefOid":"abc123def456",
+				"updatedAt":"2026-01-01T10:00:00Z",
+				"mergeable":"MERGEABLE",
+				"mergeStateStatus":"CLEAN",
+				"isDraft":false,
+				"reviewDecision":"APPROVED",
+				"reviewRequests":{"nodes":[]}
+			}]}}
+		}`
+	}
+
+	runCase := func(t *testing.T, baseRef, defaultBranch string, failFetch bool, extraCfg string) (policy.Document, int) {
+		t.Helper()
+		dir := t.TempDir()
+		searchPath := filepath.Join(dir, "search.json")
+		snapPath := filepath.Join(dir, "snap.json")
+		dbLog := filepath.Join(dir, "db.log")
+		cfgPath := filepath.Join(dir, "prsync.config")
+		if err := os.WriteFile(searchPath, []byte(makeSearchJSON(baseRef)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(snapPath, []byte(snapJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+		t.Setenv("GH_FAKE_BOT_REREVIEW_FILE", snapPath)
+		t.Setenv("GH_FAKE_DEFAULT_BRANCH_LOG", dbLog)
+		if failFetch {
+			t.Setenv("GH_FAKE_DEFAULT_BRANCH_FAIL", "1")
+			t.Setenv("GH_FAKE_DEFAULT_BRANCH", "")
+		} else {
+			t.Setenv("GH_FAKE_DEFAULT_BRANCH_FAIL", "")
+			t.Setenv("GH_FAKE_DEFAULT_BRANCH", defaultBranch)
+		}
+		cfgBody := strings.Join([]string{
+			"gh_bin=" + ghBin,
+			"herdr_bin=" + herdrBin,
+			"author=alice",
+			"repos=acme/widgets",
+			"state_file=" + filepath.Join(dir, "state.json"),
+			"dispatch_ledger_file=" + filepath.Join(dir, "ledger.jsonl"),
+			"bot_rereview=dry-run",
+			"bot_rereview_login=coderabbitai[bot]",
+			"bot_rereview_body=@coderabbitai review",
+			extraCfg,
+		}, "\n") + "\n"
+		if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		runOnce := func() policy.Document {
+			var stdout, stderr bytes.Buffer
+			code := Execute(context.Background(), []string{"maintain", "--config", cfgPath, "--json"}, &stdout, &stderr, executor.NewBasicExecutor())
+			if code != ExitOK {
+				t.Fatalf("maintain exited %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+			}
+			var doc policy.Document
+			if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+				t.Fatalf("unmarshal maintain JSON: %v\n%s", err, stdout.String())
+			}
+			return doc
+		}
+
+		doc := runOnce()
+		// Run a second time against the same cache to verify caching across rounds.
+		_ = runOnce()
+		rawLog, _ := os.ReadFile(dbLog)
+		calls := strings.Count(string(rawLog), "defaultBranchRef")
+		return doc, calls
+	}
+
+	t.Run("default branch trunk with base trunk runs policy and caches across rounds", func(t *testing.T) {
+		doc, calls := runCase(t, "trunk", "trunk", false, "")
+		if len(doc.Decisions) != 1 || doc.Decisions[0].Decision != policy.DecisionDryRun {
+			t.Fatalf("decisions = %+v, want dry-run (not stacked_pr)", doc.Decisions)
+		}
+		if calls != 1 {
+			t.Fatalf("defaultBranchRef calls across two rounds = %d, want 1", calls)
+		}
+	})
+
+	t.Run("default branch trunk with base feature-x skips as stacked_pr", func(t *testing.T) {
+		doc, _ := runCase(t, "feature-x", "trunk", false, "")
+		if len(doc.Decisions) != 1 || doc.Decisions[0].Decision != policy.DecisionSkip || doc.Decisions[0].Reason != "stacked_pr" {
+			t.Fatalf("decisions = %+v, want skip stacked_pr", doc.Decisions)
+		}
+	})
+
+	t.Run("default branch fetch error falls back to guard_default_branches", func(t *testing.T) {
+		docSkipped, calls := runCase(t, "trunk", "", true, "")
+		if len(docSkipped.Decisions) != 1 || docSkipped.Decisions[0].Decision != policy.DecisionSkip || docSkipped.Decisions[0].Reason != "stacked_pr" {
+			t.Fatalf("default fallback decisions = %+v, want skip stacked_pr", docSkipped.Decisions)
+		}
+		if calls != 2 {
+			t.Fatalf("failed defaultBranchRef calls across two rounds = %d, want 2 (failure not cached)", calls)
+		}
+
+		docAllowed, _ := runCase(t, "trunk", "", true, "guard_default_branches=trunk")
+		if len(docAllowed.Decisions) != 1 || docAllowed.Decisions[0].Decision != policy.DecisionDryRun {
+			t.Fatalf("custom fallback decisions = %+v, want dry-run", docAllowed.Decisions)
+		}
+	})
+}

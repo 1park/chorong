@@ -91,6 +91,20 @@ case "${cmd} ${sub}" in
     # Path history, its reviews, review threads, waive timeline, the open-PR
     # search, and the single-PR view share `gh api graphql`.
     case "$*" in
+      *defaultBranchRef*)
+        if [ -n "${GH_FAKE_DEFAULT_BRANCH_LOG-}" ]; then
+          printf '%s\n' "$*" >> "${GH_FAKE_DEFAULT_BRANCH_LOG}"
+        fi
+        if [ -n "${GH_FAKE_DEFAULT_BRANCH_FAIL-}" ]; then
+          printf '%s\n' "gh-fake: default branch unavailable" >&2
+          exit 1
+        fi
+        if [ -n "${GH_FAKE_DEFAULT_BRANCH-}" ]; then
+          printf '{"data":{"repository":{"defaultBranchRef":{"name":"%s"}}}}\n' "$GH_FAKE_DEFAULT_BRANCH"
+        else
+          printf '%s\n' '{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}'
+        fi
+        ;;
       *HEAD_REF_FORCE_PUSHED_EVENT*)
         if [ -n "${GH_FAKE_WAIVE_TIMELINE_FILE-}" ]; then
           cat "$GH_FAKE_WAIVE_TIMELINE_FILE"

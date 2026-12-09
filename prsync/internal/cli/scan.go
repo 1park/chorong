@@ -155,13 +155,14 @@ func scanDeps(ctx context.Context, exec executor.Executor, cfg config.Config, h 
 		client = client.WithRollupCache(cache)
 	}
 	deps := scan.Deps{
-		GH:      client,
-		Herdr:   h,
-		Remote:  func(machine string) scan.Herdr { return machineHerdr(exec, cfg, machine) },
-		Marker:  src.For,
-		History: cache,
-		Rounds:  cache,
-		Threads: cache,
+		GH:              client,
+		Herdr:           h,
+		Remote:          func(machine string) scan.Herdr { return machineHerdr(exec, cfg, machine) },
+		Marker:          src.For,
+		History:         cache,
+		Rounds:          cache,
+		Threads:         cache,
+		DefaultBranches: cache,
 		RepoResolver: func(repo string) string {
 			if top := dispatch.CheckoutOfCWD(); top != "" {
 				if got, err := scan.GitHubRepoFromCWD(top); err == nil && got == repo {

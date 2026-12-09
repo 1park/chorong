@@ -931,3 +931,54 @@ func TestStalePathHistoryOffWithoutMaxStale(t *testing.T) {
 		t.Fatal("stale hit on head-keyed history")
 	}
 }
+
+func TestDefaultBranchSurvivesSaveLoadAndExpires(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "cache.json")
+	clk := newClock()
+	c, err := Load(path, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.PutDefaultBranch("acme/widgets", "trunk")
+	c.PutDefaultBranch("acme/empty", "")
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.t = clk.t.Add(KeepTTL - time.Minute)
+	next, err := Load(path, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := next.DefaultBranch("acme/widgets")
+	if !ok || got != "trunk" {
+		t.Fatalf("DefaultBranch(acme/widgets) = (%q, %v), want (%q, true)", got, ok, "trunk")
+	}
+	if _, ok := next.DefaultBranch("acme/empty"); ok {
+		t.Fatal("empty default branch should not be stored")
+	}
+	if _, ok := next.DefaultBranch("acme/other"); ok {
+		t.Fatal("unexpected hit for unknown repo")
+	}
+
+	clk.t = clk.t.Add(2 * time.Minute)
+	expired, err := Load(path, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := expired.DefaultBranch("acme/widgets"); ok {
+		t.Fatal("expired default branch hit")
+	}
+	if err := expired.Save(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "{\"history\":{},\"rollups\":{}}\n" {
+		t.Fatalf("saved = %s, want expired default branch dropped", data)
+	}
+}
