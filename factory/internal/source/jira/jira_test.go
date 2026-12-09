@@ -337,6 +337,10 @@ func TestGetRetryThenSuccess(t *testing.T) {
 	}{
 		{name: "429 capped at 30s", status: http.StatusTooManyRequests, retryAfter: "45", wantWait: 30 * time.Second},
 		{name: "503 honors Retry-After", status: http.StatusServiceUnavailable, retryAfter: "10", wantWait: 10 * time.Second},
+		{name: "503 without Retry-After uses default wait", status: http.StatusServiceUnavailable, wantWait: 10 * time.Second},
+		{name: "429 without Retry-After uses default wait", status: http.StatusTooManyRequests, wantWait: 10 * time.Second},
+		{name: "503 with non-numeric Retry-After uses default wait", status: http.StatusServiceUnavailable, retryAfter: "Wednesday", wantWait: 10 * time.Second},
+		{name: "429 with negative Retry-After uses default wait", status: http.StatusTooManyRequests, retryAfter: "-5", wantWait: 10 * time.Second},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -406,31 +410,93 @@ func TestGetRetriesExhausted(t *testing.T) {
 	}
 }
 
-func TestRetryAfterNotSeconds(t *testing.T) {
+func TestRetryWithoutUsableRetryAfterExhausted(t *testing.T) {
 	tests := []struct {
 		name       string
+		status     int
 		retryAfter string
-		want       string
+		body       string
+		wantParts  []string
 	}{
-		{name: "missing", want: "expected Retry-After seconds, found none"},
-		{name: "not a number", retryAfter: "Wednesday", want: `expected Retry-After seconds, found "Wednesday"`},
+		{
+			name:      "503 absent Retry-After",
+			status:    http.StatusServiceUnavailable,
+			body:      "unavailable",
+			wantParts: []string{"Retry-After absent", "4 attempts", "503: unavailable"},
+		},
+		{
+			name:       "429 absent Retry-After",
+			status:     http.StatusTooManyRequests,
+			body:       "slow",
+			wantParts:  []string{"Retry-After absent", "4 attempts", "429: slow"},
+			retryAfter: "   ",
+		},
+		{
+			name:       "503 non-numeric Retry-After",
+			status:     http.StatusServiceUnavailable,
+			retryAfter: "Wednesday",
+			body:       "unavailable",
+			wantParts:  []string{`unusable Retry-After "Wednesday"`, "4 attempts", "503: unavailable"},
+		},
+		{
+			name:       "429 negative Retry-After",
+			status:     http.StatusTooManyRequests,
+			retryAfter: "-5",
+			body:       "slow",
+			wantParts:  []string{`unusable Retry-After "-5"`, "4 attempts", "429: slow"},
+		},
 	}
+	wantWaits := []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			retries := make([]response, maxRetries+1)
+			for i := range retries {
+				retries[i] = response{status: tc.status, body: []byte(tc.body), retryAfter: tc.retryAfter}
+			}
 			fake := startJira(t, map[string][]response{
-				http.MethodGet + " /rest/api/3/issue/PRJ-40": {
-					{status: http.StatusTooManyRequests, body: []byte("slow"), retryAfter: tc.retryAfter},
-				},
+				http.MethodGet + " /rest/api/3/issue/PRJ-40": retries,
 			})
 			src, clk := fake.open(testJQL)
 			_, err := src.Get(context.Background(), "PRJ-40")
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Get() error = %v, want %s", err, tc.want)
+			if err == nil {
+				t.Fatalf("Get() error = nil, want %d after retries", tc.status)
 			}
-			if waits := clk.durations(); len(waits) != 0 {
-				t.Fatalf("sleeps = %v, want none", waits)
+			for _, part := range tc.wantParts {
+				if !strings.Contains(err.Error(), part) {
+					t.Fatalf("Get() error = %q, want substring %q", err.Error(), part)
+				}
+			}
+			if waits := clk.durations(); !reflect.DeepEqual(waits, wantWaits) {
+				t.Fatalf("sleeps = %v, want %v", waits, wantWaits)
+			}
+			if got := len(fake.requests()); got != maxRetries+1 {
+				t.Fatalf("requests = %d, want %d", got, maxRetries+1)
 			}
 		})
+	}
+}
+
+func TestMeRetry503WithoutRetryAfter(t *testing.T) {
+	fake := startJira(t, map[string][]response{
+		http.MethodGet + " " + myselfPath: {
+			{status: http.StatusServiceUnavailable, body: []byte("temporarily unavailable")},
+			okFixture(t, "myself.json"),
+		},
+	})
+	src, clk := fake.open(testJQL)
+	account, err := src.Me(context.Background())
+	if err != nil {
+		t.Fatalf("Me() error = %v", err)
+	}
+	if account != testAccount {
+		t.Fatalf("Me() = %q, want %q", account, testAccount)
+	}
+	wantWaits := []time.Duration{10 * time.Second}
+	if waits := clk.durations(); !reflect.DeepEqual(waits, wantWaits) {
+		t.Fatalf("sleeps = %v, want %v", waits, wantWaits)
+	}
+	if got := len(fake.requests()); got != 2 {
+		t.Fatalf("requests = %d, want 2", got)
 	}
 }
 

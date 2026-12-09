@@ -19,7 +19,9 @@ import (
 const (
 	// maxRetries is how many extra attempts follow the first 429 or 503.
 	maxRetries = 3
-	// maxRetryWait caps a single Retry-After wait.
+	// defaultRetryWait is the initial backoff when 429 or 503 lacks a usable Retry-After.
+	defaultRetryWait = 10 * time.Second
+	// maxRetryWait caps a single Retry-After or default backoff wait.
 	maxRetryWait  = 30 * time.Second
 	errSnippetLen = 500
 	pageSize      = 100

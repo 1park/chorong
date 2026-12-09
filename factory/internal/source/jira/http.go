@@ -118,14 +118,13 @@ func outcome(method, path string, status int, raw []byte, retryAfter string, att
 	if issueNotFound(method, path, status) {
 		return true, 0, nil, fmt.Errorf("jira GET %s: %w", path, source.ErrNotFound)
 	}
-	if !retryable(status) || attempt >= maxRetries {
+	if !retryable(status) {
 		return true, 0, nil, httpError(method, path, status, raw)
 	}
-	wait, err := retryWait(retryAfter)
-	if err != nil {
-		return true, 0, nil, fmt.Errorf("jira %s %s: %w", method, path, err)
+	if attempt >= maxRetries {
+		return true, 0, nil, exhaustedError(method, path, status, raw, retryAfter, attempt+1)
 	}
-	return false, wait, nil, nil
+	return false, retryWait(retryAfter, attempt), nil, nil
 }
 
 func issueNotFound(method, path string, status int) bool {
@@ -140,23 +139,38 @@ func retryable(status int) bool {
 	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
 }
 
-func retryWait(header string) (time.Duration, error) {
+func parseRetryAfter(header string) (time.Duration, bool) {
 	header = strings.TrimSpace(header)
 	if header == "" {
-		return 0, errors.New("expected Retry-After seconds, found none")
+		return 0, false
 	}
 	seconds, err := strconv.Atoi(header)
-	if err != nil {
-		return 0, fmt.Errorf("expected Retry-After seconds, found %q", header)
-	}
-	if seconds < 0 {
-		return 0, fmt.Errorf("expected Retry-After seconds >= 0, found %d", seconds)
+	if err != nil || seconds < 0 {
+		return 0, false
 	}
 	wait := time.Duration(seconds) * time.Second
 	if wait > maxRetryWait {
-		return maxRetryWait, nil
+		return maxRetryWait, true
 	}
-	return wait, nil
+	return wait, true
+}
+
+func retryWait(header string, attempt int) time.Duration {
+	if wait, ok := parseRetryAfter(header); ok {
+		return wait
+	}
+	return defaultWait(attempt)
+}
+
+func defaultWait(attempt int) time.Duration {
+	wait := defaultRetryWait
+	for range attempt {
+		if wait >= maxRetryWait {
+			return maxRetryWait
+		}
+		wait *= 2
+	}
+	return min(wait, maxRetryWait)
 }
 
 // statusError is a non-2xx Jira response.
@@ -165,14 +179,32 @@ type statusError struct {
 	path   string
 	status int
 	body   []byte
+	detail string
 }
 
 func (e *statusError) Error() string {
+	if e.detail != "" {
+		return fmt.Sprintf("jira %s %s: %s: %d: %s", e.method, e.path, e.detail, e.status, clip(e.body, errSnippetLen))
+	}
 	return fmt.Sprintf("jira %s %s: %d: %s", e.method, e.path, e.status, clip(e.body, errSnippetLen))
 }
 
 func httpError(method, path string, status int, raw []byte) error {
 	return &statusError{method: method, path: path, status: status, body: append([]byte(nil), raw...)}
+}
+
+func exhaustedError(method, path string, status int, raw []byte, retryAfter string, attempts int) error {
+	se := &statusError{method: method, path: path, status: status, body: append([]byte(nil), raw...)}
+	if _, ok := parseRetryAfter(retryAfter); ok {
+		return se
+	}
+	header := strings.TrimSpace(retryAfter)
+	if header == "" {
+		se.detail = fmt.Sprintf("Retry-After absent after %d attempts", attempts)
+	} else {
+		se.detail = fmt.Sprintf("unusable Retry-After %q after %d attempts", header, attempts)
+	}
+	return se
 }
 
 func clip(body []byte, n int) string {
