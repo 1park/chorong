@@ -50,6 +50,7 @@ const (
 	focusRecipient = iota
 	focusText
 	focusSend
+	focusSendLater
 	focusDiscard
 	focusSaveDraft
 	focusEditor
@@ -57,6 +58,7 @@ const (
 
 const (
 	replyBtnSend = iota
+	replyBtnSendLater
 	replyBtnSendAndArchive
 	replyBtnDiscard
 	replyBtnSaveDraft
@@ -93,6 +95,8 @@ var Folders = []struct {
 // Model is the inbox list and the open row's detail view. Tests drive it
 // with Key and Reload.
 type Model struct {
+	schedule          *schedulePicker
+	scheduled         *scheduledList
 	Dir               string
 	Now               func() time.Time
 	Targets           []Target
@@ -563,6 +567,12 @@ func (m *Model) Key(r rune) (bool, error) {
 // handled is false when the key belongs to the current mode.
 func (m *Model) overlayKey(r rune) (bool, bool, error) {
 	switch {
+	case m.schedule != nil:
+		m.scheduleKey(runeKey(r))
+		return false, true, nil
+	case m.scheduled != nil:
+		m.scheduledListKey(runeKey(r))
+		return false, true, nil
 	case m.confirmKind != confirmNone:
 		quit, err := m.confirmKey(r)
 		return quit, true, err
@@ -974,10 +984,16 @@ func (m *Model) advanceReplyButton() {
 	case replyBtnSend:
 		if m.canSendAndArchive() {
 			m.replyBtn = replyBtnSendAndArchive
-		} else {
-			m.replyBtn = replyBtnDiscard
+			break
 		}
+		fallthrough
 	case replyBtnSendAndArchive:
+		if m.canSchedule(composerReply) {
+			m.replyBtn = replyBtnSendLater
+			break
+		}
+		fallthrough
+	case replyBtnSendLater:
 		m.replyBtn = replyBtnDiscard
 	case replyBtnDiscard:
 		m.replyBtn = replyBtnSaveDraft
@@ -993,11 +1009,17 @@ func (m *Model) prevReplyButton() {
 	case replyBtnSaveDraft:
 		m.replyBtn = replyBtnDiscard
 	case replyBtnDiscard:
+		if m.canSchedule(composerReply) {
+			m.replyBtn = replyBtnSendLater
+			break
+		}
+		fallthrough
+	case replyBtnSendLater:
 		if m.canSendAndArchive() {
 			m.replyBtn = replyBtnSendAndArchive
-		} else {
-			m.replyBtn = replyBtnSend
+			break
 		}
+		fallthrough
 	case replyBtnSendAndArchive:
 		m.replyBtn = replyBtnSend
 	default:
@@ -1016,6 +1038,9 @@ func (m *Model) replySendKey(r rune) (bool, error) {
 		m.advanceReplyButton()
 	case '\r':
 		switch m.replyBtn {
+		case replyBtnSendLater:
+			m.beginSchedule(composerReply)
+			return false, nil
 		case replyBtnSendAndArchive:
 			return false, m.submitReplyAndArchive()
 		case replyBtnDiscard:
@@ -1913,6 +1938,10 @@ func markCursorOffscreen(visible []screenLine, width int, below bool) []screenLi
 func (m *Model) overlayLines() ([]screenLine, bool) {
 	var lines []screenLine
 	switch {
+	case m.schedule != nil:
+		lines = m.scheduleLines()
+	case m.scheduled != nil:
+		lines = m.scheduledListLines()
 	case m.help:
 		lines = m.helpLines()
 	case m.snoozing:
@@ -2008,6 +2037,9 @@ func (m *Model) statusLine() screenLine {
 	// width, so a 70-column footer still shows "? help". An open item also
 	// names e/y archive, 0 reply, f forward, and q quit, and E outcome when it fits.
 	// It leaves the folder keys to ? help so a 120-column footer still fits.
+	if m.schedule != nil || m.scheduled != nil {
+		return screenLine{}
+	}
 	if line, ok := m.promptStatusLine(); ok {
 		return line
 	}
@@ -3848,6 +3880,9 @@ func (m *Model) replyButtonLines(width int) []screenLine {
 	addBtn(m.actionButton("Send", "compose.send", m.replySend && m.replyBtn == replyBtnSend, width), hitReplySend)
 	if m.canSendAndArchive() {
 		addBtn(m.actionButton("Send and archive", "compose.sendAndArchive", m.replySend && m.replyBtn == replyBtnSendAndArchive, width), hitReplySendAndArchive)
+	}
+	if m.canSchedule(composerReply) {
+		addBtn(m.actionButton("Send later", "compose.sendLater", m.replySend && m.replyBtn == replyBtnSendLater, width), hitReplySendLater)
 	}
 	addBtn(m.actionButton("Discard", "compose.discard", m.replySend && m.replyBtn == replyBtnDiscard, width), hitReplyDiscard)
 	addBtn(m.actionButton("Save draft", "compose.cancel", m.replySend && m.replyBtn == replyBtnSaveDraft, width), hitReplySaveDraft)
