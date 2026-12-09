@@ -25,6 +25,15 @@ func (m *Model) isInboxFolder() bool {
 	return m.folder >= 0 && m.folder < len(Folders) && Folders[m.folder].State == decide.StateOpen
 }
 
+func (m *Model) toggleInboxSort() {
+	if !m.isInboxFolder() {
+		return
+	}
+	m.inboxNewestFirst = !m.inboxNewestFirst
+	m.refilter(m.cursorID())
+	m.revealListCursor()
+}
+
 func (m *Model) selectedApproval() (decide.Item, bool) {
 	if m.mode != modeList || !m.isInboxFolder() || m.cursor < 0 || m.cursor >= len(m.entries) {
 		return decide.Item{}, false

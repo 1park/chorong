@@ -111,6 +111,11 @@ func (m *Model) refilter(keep string) {
 	q := strings.ToLower(m.filter)
 	if m.isInboxFolder() {
 		entries := decide.InboxEntries(m.folderItems, m.classFilter)
+		if m.inboxNewestFirst {
+			slices.SortStableFunc(entries, func(a, b decide.InboxEntry) int {
+				return b.Item.LastMessageAt().Compare(a.Item.LastMessageAt())
+			})
+		}
 		m.entries = make([]decide.InboxEntry, 0, len(entries))
 		m.items = make([]decide.Item, 0, len(entries))
 		for _, e := range entries {

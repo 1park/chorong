@@ -77,6 +77,40 @@ func TestInboxTUI_GroupOrderAndTasksByDueDate(t *testing.T) {
 	}
 }
 
+func TestInboxTUI_TogglesNewestFirst(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
+	deadline := base.Add(time.Hour)
+	task := decide.Item{ID: "T-001", Class: decide.ClassTask, State: decide.StateOpen, CreatedAt: base, Deadline: &deadline}
+	request := decide.Item{ID: "R-002", Class: decide.ClassRequest, State: decide.StateOpen, CreatedAt: base.Add(time.Minute)}
+	note := decide.Item{
+		ID: "N-003", Class: decide.ClassNote, State: decide.StateOpen, CreatedAt: base.Add(-time.Minute),
+		Messages: []decide.Message{{Time: base.Add(2 * time.Minute), Text: "recent reply"}},
+	}
+	m := New(t.TempDir())
+	m.Now = func() time.Time { return base.Add(2*time.Minute + 30*time.Second) }
+	m.setFolder([]decide.Item{task, request, note}, request.ID)
+
+	press(t, m, "s")
+	if m.items[0].ID != note.ID || m.items[1].ID != request.ID || m.items[2].ID != task.ID {
+		t.Fatalf("newest-first order = %s, %s, %s", m.items[0].ID, m.items[1].ID, m.items[2].ID)
+	}
+	if m.cursorID() != request.ID {
+		t.Fatalf("selection = %s, want %s", m.cursorID(), request.ID)
+	}
+	if row := m.rowLines(120)[0].text; !strings.Contains(row, "now") {
+		t.Fatalf("newest row age should reflect its latest message: %s", row)
+	}
+
+	press(t, m, "s")
+	if m.items[0].ID != task.ID || m.items[1].ID != request.ID || m.items[2].ID != note.ID {
+		t.Fatalf("grouped order = %s, %s, %s", m.items[0].ID, m.items[1].ID, m.items[2].ID)
+	}
+	if row := m.rowLines(120)[2].text; !strings.Contains(row, "now") {
+		t.Fatalf("grouped row age should reflect its latest message: %s", row)
+	}
+}
+
 func TestInboxTUI_NestedApprovalAndParentCard(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

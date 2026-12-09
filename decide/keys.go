@@ -337,6 +337,7 @@ func ActionCatalog() []ActionDef {
 		{Name: "list.compose", View: "list", Scopes: []string{"list"}, Default: []string{"c"}, Description: "Compose a note.", Where: "list"},
 		{Name: "list.archive", View: "list", Scopes: []string{"list"}, Default: []string{"e", "y"}, Description: "Archive: mark done with outcome archived.", Where: "list"},
 		{Name: "list.classFilter", View: "list", Scopes: []string{"list"}, Default: []string{"f"}, Description: "Filter by item class.", Where: "list"},
+		{Name: "list.toggleInboxSort", View: "list", Scopes: []string{"list"}, Default: []string{"s"}, Description: "Switch Inbox between grouped and newest-first order.", Where: "Inbox"},
 		{Name: "list.snooze", View: "list", Scopes: []string{"list"}, Default: []string{"b"}, Description: "Snooze. In Snoozed, also offers unsnooze.", Where: "list"},
 		{Name: "list.flag", View: "list", Scopes: []string{"list"}, Default: []string{"!"}, Description: "Flag the item or its latest agent message.", Where: "list"},
 		{Name: "list.good", View: "list", Scopes: []string{"list"}, Default: []string{"+"}, Description: "Record a thumbs-up on the item or its latest agent message.", Where: "list"},

@@ -380,6 +380,7 @@ func (m *Model) runAction(action string) (bool, error) {
 		"list.compose":         func() (bool, error) { m.focusCompose(); return false, nil },
 		"list.archive":         func() (bool, error) { return false, m.archiveSelected() },
 		"list.classFilter":     func() (bool, error) { m.classFiltering = true; return false, nil },
+		"list.toggleInboxSort": func() (bool, error) { m.toggleInboxSort(); return false, nil },
 		"list.snooze":          func() (bool, error) { m.beginSnooze(); return false, nil },
 		"list.flag":            func() (bool, error) { m.beginFlag(); return false, nil },
 		"list.good":            func() (bool, error) { m.beginGood(); return false, nil },
@@ -1025,6 +1026,9 @@ func (m *Model) detailHintLine() string {
 
 func (m *Model) listHintLine() string {
 	var parts []string
+	if m.isInboxFolder() && m.inboxNewestFirst {
+		parts = append(parts, "newest first")
+	}
 	appendHintIf(&parts, m.goToHintLabel())
 	if o := m.actionFirst("list.open"); o != "" {
 		parts = append(parts, o+" open")
@@ -1241,6 +1245,9 @@ func (m *Model) listOrDetailHelpLines() []string {
 		lines = append(lines, m.actionFirst("detail.owner")+" go to agent's tab    "+m.actionFirst("detail.back")+" returns to the list")
 	} else {
 		lines = append(lines, m.actionOr("list.open")+" opens    "+m.actionFirst("detail.back")+" returns to the list")
+		if m.isInboxFolder() {
+			appendHelpLabeled(&lines, m.actionSlash("list.toggleInboxSort"), " switch Inbox sort order")
+		}
 	}
 	appendHelpLabeled(&lines, m.actionSlash("list.compose"), " compose")
 	lines = append(lines, m.composeHelpFooterLines(!isDetail)...)

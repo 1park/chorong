@@ -40,7 +40,7 @@ func TestMutedTimeAndDetailAreReadable(t *testing.T) {
 	m.height = 24
 
 	list := m.View()
-	if got := sgrBefore(t, list, "5h"); got != "\x1b[90m" || sgrFaint(got) {
+	if got := sgrBefore(t, list, "1h"); got != "\x1b[90m" || sgrFaint(got) {
 		t.Fatalf("list time %q", got)
 	}
 

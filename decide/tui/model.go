@@ -109,6 +109,7 @@ type Model struct {
 	cursor            int
 	items             []decide.Item
 	entries           []decide.InboxEntry
+	inboxNewestFirst  bool
 	classFilter       []string
 	classFiltering    bool
 	unreadCount       int
@@ -3449,10 +3450,15 @@ func (m *Model) rowLines(width int) []screenLine {
 	}
 	now := m.now()
 	loc := m.zone()
+	inbox := m.isInboxFolder()
 	cells := make([][]string, len(m.items))
 	for i, it := range m.items {
-		waiting := m.isInboxFolder() && i < len(m.entries) && m.entries[i].ApprovalWaiting
-		cells[i] = inboxEntryCells(it, waiting, now, loc)
+		waiting := inbox && i < len(m.entries) && m.entries[i].ApprovalWaiting
+		ageFrom := it.CreatedAt
+		if inbox {
+			ageFrom = it.LastMessageAt()
+		}
+		cells[i] = inboxEntryCells(it, waiting, ageFrom, now, loc)
 		if mark := m.itemDraftMark(it.ID); mark != "" {
 			cells[i][3] = cells[i][3] + " " + mark
 		}
@@ -4161,11 +4167,11 @@ func withCursor(text string, col int) string {
 // state, then the question.
 // A snoozed item shows its wake time in place of the age.
 func inboxCells(it decide.Item, now time.Time, loc *time.Location) []string {
-	return inboxEntryCells(it, false, now, loc)
+	return inboxEntryCells(it, false, it.CreatedAt, now, loc)
 }
 
-func inboxEntryCells(it decide.Item, approvalWaiting bool, now time.Time, loc *time.Location) []string {
-	when := age(now.Sub(it.CreatedAt))
+func inboxEntryCells(it decide.Item, approvalWaiting bool, ageFrom, now time.Time, loc *time.Location) []string {
+	when := age(now.Sub(ageFrom))
 	if it.SnoozedUntil != nil {
 		when = "until " + stamp(*it.SnoozedUntil, now, loc)
 	}
