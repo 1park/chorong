@@ -1244,6 +1244,15 @@ func TestDispatchCatchupWhenCLIFixturesAndLedger(t *testing.T) {
 				"4:comment": dispatch.ActionSkippedAddressed,
 			},
 		},
+		{
+			when: "conflicts",
+			wantActions: map[string]string{
+				"1:comment": dispatch.ActionSkippedAddressed,
+				"2:comment": dispatch.ActionDispatched,
+				"3:merge":   dispatch.ActionDispatched,
+				"4:comment": dispatch.ActionSkippedAddressed,
+			},
+		},
 	} {
 		t.Run(tc.when, func(t *testing.T) {
 			stateDir := t.TempDir()

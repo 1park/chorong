@@ -204,6 +204,107 @@ func TestDispatchCatchupWhenMatrix(t *testing.T) {
 			pr:            catchupFixturePR("CLEAN", "REVIEW_REQUIRED", true),
 			want:          []wantResult{{action: ActionWouldDispatch, kind: KindComment}},
 		},
+
+		// conflicts
+		{
+			name:          "conflicts/BEHIND approved no threads",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr:            catchupFixturePR("BEHIND", "APPROVED", false),
+			want:          []wantResult{{action: ActionSkippedAddressed, kind: KindComment}},
+		},
+		{
+			name:          "conflicts/BEHIND approved with threads sends only threads",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr:            catchupFixturePR("BEHIND", "APPROVED", true),
+			want:          []wantResult{{action: ActionWouldDispatch, kind: KindComment}},
+		},
+		{
+			name:          "conflicts/BEHIND unapproved with threads sends only threads",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr:            catchupFixturePR("BEHIND", "REVIEW_REQUIRED", true),
+			want:          []wantResult{{action: ActionWouldDispatch, kind: KindComment}},
+		},
+		{
+			name:          "conflicts/DIRTY approved no threads (merge)",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr:            catchupFixturePR("DIRTY", "APPROVED", false),
+			want:          []wantResult{{action: ActionWouldDispatch, kind: KindMerge}},
+			wantConflict:  true,
+		},
+		{
+			name:           "conflicts/DIRTY approved no threads (rebase)",
+			when:           config.DispatchCatchupWhenConflicts,
+			catchupMethod:  "rebase",
+			pr:             catchupFixturePR("DIRTY", "APPROVED", false),
+			want:           []wantResult{{action: ActionWouldDispatch, kind: KindRebase}},
+			wantConflict:   true,
+			wantRebaseWord: true,
+		},
+		{
+			name:          "conflicts/CONFLICTING mergeable approved no threads (merge)",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr: func() scan.PR {
+				p := catchupFixturePR("CLEAN", "APPROVED", false)
+				p.Mergeable = "CONFLICTING"
+				return p
+			}(),
+			want: []wantResult{{action: ActionWouldDispatch, kind: KindMerge}},
+		},
+		{
+			name:          "conflicts/BEHIND with mergeable CONFLICTING approved no threads",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr: func() scan.PR {
+				p := catchupFixturePR("BEHIND", "APPROVED", false)
+				p.Mergeable = "CONFLICTING"
+				return p
+			}(),
+			want: []wantResult{{action: ActionWouldDispatch, kind: KindMerge}},
+		},
+		{
+			name:          "conflicts/DIRTY approved with threads dispatches both",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr:            catchupFixturePR("DIRTY", "APPROVED", true),
+			want: []wantResult{
+				{action: ActionWouldDispatch, kind: KindComment},
+				{action: ActionWouldDispatch, kind: KindMerge},
+			},
+			wantConflict: true,
+		},
+		{
+			name:          "conflicts/CONFLICTING mergeable approved with threads dispatches both",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr: func() scan.PR {
+				p := catchupFixturePR("BEHIND", "APPROVED", true)
+				p.Mergeable = "CONFLICTING"
+				return p
+			}(),
+			want: []wantResult{
+				{action: ActionWouldDispatch, kind: KindComment},
+				{action: ActionWouldDispatch, kind: KindMerge},
+			},
+		},
+		{
+			name:          "conflicts/DIRTY unapproved with threads sends only threads",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr:            catchupFixturePR("DIRTY", "REVIEW_REQUIRED", true),
+			want:          []wantResult{{action: ActionWouldDispatch, kind: KindComment}},
+		},
+		{
+			name:          "conflicts/CLEAN approved no threads",
+			when:          config.DispatchCatchupWhenConflicts,
+			catchupMethod: "merge",
+			pr:            catchupFixturePR("CLEAN", "APPROVED", false),
+			want:          []wantResult{{action: ActionSkippedAddressed, kind: KindComment}},
+		},
 	}
 	// Fix expectation for never/BEHIND approved no threads.
 	tests[0].want = []wantResult{{action: ActionSkippedAddressed, kind: KindComment}}
@@ -403,7 +504,7 @@ func TestDispatchCatchupWhenLiveDedupeAndLedger(t *testing.T) {
 
 	t.Run("UNKNOWN merge state sends no catch-up even when approved", func(t *testing.T) {
 		t.Parallel()
-		for _, when := range []string{config.DispatchCatchupWhenApproved, config.DispatchCatchupWhenApprovedOrThreads} {
+		for _, when := range []string{config.DispatchCatchupWhenApproved, config.DispatchCatchupWhenApprovedOrThreads, config.DispatchCatchupWhenConflicts} {
 			cfg, store := liveCfg(t)
 			cfg.DispatchCatchup = "merge"
 			cfg.DispatchCatchupWhen = when
@@ -426,6 +527,54 @@ func TestDispatchCatchupWhenLiveDedupeAndLedger(t *testing.T) {
 			if len(doc.Results) != 1 || doc.Results[0].Action != ActionSkippedAddressed {
 				t.Fatalf("when=%s results = %+v, want skipped_addressed", when, doc.Results)
 			}
+		}
+	})
+	t.Run("conflicts live skips BEHIND on both paths and dispatches DIRTY and CONFLICTING", func(t *testing.T) {
+		t.Parallel()
+		cfg, store := liveCfg(t)
+		cfg.DispatchCatchup = "merge"
+		cfg.DispatchCatchupWhen = config.DispatchCatchupWhenConflicts
+
+		lgr := &ledger.Store{Path: filepath.Join(t.TempDir(), "ledger.jsonl")}
+		h := &scriptHerdr{lists: [][]herdr.Agent{{idleAgent("w2:pC", "w2:tC")}}}
+
+		behindNoThreads := catchupFixturePR("BEHIND", "APPROVED", false)
+		behindNoThreads.Number = 121
+
+		behindWithThreads := catchupFixturePR("BEHIND", "APPROVED", true)
+		behindWithThreads.Number = 122
+
+		dirtyPR := catchupFixturePR("DIRTY", "APPROVED", false)
+		dirtyPR.Number = 123
+
+		conflictingPR := catchupFixturePR("CLEAN", "APPROVED", false)
+		conflictingPR.Number = 124
+		conflictingPR.Mergeable = "CONFLICTING"
+
+		doc, err := Run(context.Background(), h, store, cfg, Request{
+			Doc:    scan.Document{PRs: []scan.PR{behindNoThreads, behindWithThreads, dirtyPR, conflictingPR}},
+			Ledger: lgr,
+		}, fixtureNow)
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		if len(doc.Results) != 4 {
+			t.Fatalf("results len = %d, want 4: %+v", len(doc.Results), doc.Results)
+		}
+		if doc.Results[0].Number != 121 || doc.Results[0].Action != ActionSkippedAddressed || doc.Results[0].Kind != KindComment {
+			t.Fatalf("result[0] = %+v, want PR 121 skipped_addressed comment", doc.Results[0])
+		}
+		if doc.Results[1].Number != 122 || doc.Results[1].Action != ActionDispatched || doc.Results[1].Kind != KindComment {
+			t.Fatalf("result[1] = %+v, want PR 122 dispatched comment (no follow-up catch-up)", doc.Results[1])
+		}
+		if doc.Results[2].Number != 123 || doc.Results[2].Action != ActionDispatched || doc.Results[2].Kind != KindMerge {
+			t.Fatalf("result[2] = %+v, want PR 123 dispatched merge", doc.Results[2])
+		}
+		if doc.Results[3].Number != 124 || doc.Results[3].Action != ActionDispatched || doc.Results[3].Kind != KindMerge {
+			t.Fatalf("result[3] = %+v, want PR 124 dispatched merge", doc.Results[3])
+		}
+		if h.promptN != 3 {
+			t.Fatalf("prompt count = %d, want 3", h.promptN)
 		}
 	})
 }

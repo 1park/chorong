@@ -579,7 +579,7 @@ func TestLoadDispatchCatchupWhen(t *testing.T) {
 	if def.DispatchCatchupWhen != DispatchCatchupWhenNever {
 		t.Fatalf("default dispatch_catchup_when = %q, want %q", def.DispatchCatchupWhen, DispatchCatchupWhenNever)
 	}
-	for _, val := range []string{DispatchCatchupWhenNever, DispatchCatchupWhenApproved, DispatchCatchupWhenApprovedOrThreads} {
+	for _, val := range []string{DispatchCatchupWhenNever, DispatchCatchupWhenApproved, DispatchCatchupWhenApprovedOrThreads, DispatchCatchupWhenConflicts} {
 		path := filepath.Join(t.TempDir(), "prsync.config")
 		mustWrite(t, path, "dispatch_catchup_when= "+val+"\n")
 		got, err := Load(path)

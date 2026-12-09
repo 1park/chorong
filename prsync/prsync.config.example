@@ -166,8 +166,11 @@
 # dispatch_catchup=rebase
 
 # When `dispatch` and `loop` automatically dispatch a base-branch catch-up
-# (using `dispatch_catchup`: merge or rebase) for `BEHIND` or `DIRTY` PRs:
-# never (default) | approved | approved_or_threads.
+# (using `dispatch_catchup`: merge or rebase):
+# never (default) | approved | approved_or_threads | conflicts.
+# `approved` and `approved_or_threads` target `BEHIND` or `DIRTY`/`CONFLICTING`
+# PRs; `conflicts` targets approved PRs only when `DIRTY` or `CONFLICTING`
+# (leaving `BEHIND`-only PRs alone).
 # dispatch_catchup_when=never
 
 # Whether built-in review and park-mode resume prompts instruct the

@@ -159,19 +159,25 @@ func promptKind(pr scan.PR, cfg config.Config, req Request) string {
 	if _, ok := mergeQueueAction(pr); ok {
 		return KindMergeQueueFix
 	}
-	if req.Job == nil && !pr.Unaddressed && autoCatchupEnabled(cfg) && pr.ReviewDecision == "APPROVED" && needsAutoCatchup(pr) {
+	if req.Job == nil && !pr.Unaddressed && autoCatchupEnabled(cfg) && pr.ReviewDecision == "APPROVED" && needsAutoCatchup(pr, cfg) {
 		return autoCatchupKind(cfg)
 	}
 	return KindComment
 }
 
 func autoCatchupEnabled(cfg config.Config) bool {
-	return cfg.DispatchCatchupWhen == config.DispatchCatchupWhenApproved ||
-		cfg.DispatchCatchupWhen == config.DispatchCatchupWhenApprovedOrThreads
+	switch cfg.DispatchCatchupWhen {
+	case config.DispatchCatchupWhenApproved, config.DispatchCatchupWhenApprovedOrThreads, config.DispatchCatchupWhenConflicts:
+		return true
+	}
+	return false
 }
 
-func needsAutoCatchup(pr scan.PR) bool {
-	return pr.MergeStateStatus == "BEHIND" || pr.MergeStateStatus == "DIRTY" || pr.Mergeable == "CONFLICTING"
+func needsAutoCatchup(pr scan.PR, cfg config.Config) bool {
+	if pr.MergeStateStatus == "DIRTY" || pr.Mergeable == "CONFLICTING" {
+		return true
+	}
+	return cfg.DispatchCatchupWhen != config.DispatchCatchupWhenConflicts && pr.MergeStateStatus == "BEHIND"
 }
 
 func autoCatchupKind(cfg config.Config) string {
@@ -195,7 +201,7 @@ func shouldFollowUpCatchup(c Candidate, cfg config.Config, req Request, item Ite
 	if req.CIFix || req.Rebase || req.Merge || req.Job != nil || c.forceCatchup || c.MainReview != nil {
 		return false
 	}
-	if c.PR == nil || !c.PR.Unaddressed || !needsAutoCatchup(*c.PR) || !autoCatchupEnabled(cfg) {
+	if c.PR == nil || !c.PR.Unaddressed || !needsAutoCatchup(*c.PR, cfg) || !autoCatchupEnabled(cfg) {
 		return false
 	}
 	if _, ok := mergeQueueAction(*c.PR); ok {
@@ -220,9 +226,9 @@ func shouldFollowUpCatchup(c Candidate, cfg config.Config, req Request, item Ite
 // Rebase, merge, CI-fix, and a scan merge-queue-fix action skip the
 // unaddressed-comment gate. --rebase, --merge, and --ci-fix keep their own
 // prompts when that action is also present. A rebase is deduped only when
-// dispatched_head_sha equals the current head and the PR is not behind,
-// dirty, unknown, or mergeable CONFLICTING; a merge follows the same rule
-// with dispatched_merge_sha. A
+// dispatched_head_sha equals the current head and the PR is not behind
+// (unless dispatch_catchup_when is conflicts), dirty, unknown, or mergeable
+// CONFLICTING; a merge follows the same rule with dispatched_merge_sha. A
 // CI-fix is deduped only when dispatched_ci_fix_sha equals the current head and
 // CI is not failing. A merge-queue-fix is deduped when
 // dispatched_merge_queue_fix_sha equals the current head, and is not prompted
@@ -388,9 +394,9 @@ func dedupeAction(st State, key string, pr scan.PR, kind, reviewID string, force
 		}
 		return "", ""
 	case KindRebase:
-		deduped = !rebaseIncomplete(pr) && st.DedupedHead(key, pr.HeadSHA)
+		deduped = !rebaseIncomplete(pr, cfg) && st.DedupedHead(key, pr.HeadSHA)
 	case KindMerge:
-		deduped = !rebaseIncomplete(pr) && st.DedupedMerge(key, pr.HeadSHA)
+		deduped = !rebaseIncomplete(pr, cfg) && st.DedupedMerge(key, pr.HeadSHA)
 	case KindCIFix:
 		deduped = ciFixDeduped(st, key, pr)
 	case KindMergeQueueFix:
@@ -419,12 +425,18 @@ func commentDedupe(st State, key string, pr scan.PR, now time.Time, cfg config.C
 }
 
 // rebaseIncomplete reports whether a rebase or merge catch-up on this head
-// still needs to run. BEHIND, DIRTY, UNKNOWN, and mergeable CONFLICTING
-// always retry. Any other merge state, including empty, is satisfied only
-// when the recorded SHA equals the current head.
-func rebaseIncomplete(pr scan.PR) bool {
+// still needs to run. DIRTY, UNKNOWN, and mergeable CONFLICTING always retry,
+// and BEHIND also retries unless dispatch_catchup_when is conflicts. Any other
+// merge state, including empty, is satisfied only when the recorded SHA equals
+// the current head.
+func rebaseIncomplete(pr scan.PR, cfg config.Config) bool {
 	switch pr.MergeStateStatus {
-	case "BEHIND", "DIRTY", "UNKNOWN":
+	case "BEHIND":
+		if cfg.DispatchCatchupWhen != config.DispatchCatchupWhenConflicts {
+			return true
+		}
+		return pr.Mergeable == "CONFLICTING"
+	case "DIRTY", "UNKNOWN":
 		return true
 	default:
 		return pr.Mergeable == "CONFLICTING"

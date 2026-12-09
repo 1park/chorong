@@ -131,6 +131,7 @@ const (
 	DispatchCatchupWhenNever             = "never"
 	DispatchCatchupWhenApproved          = "approved"
 	DispatchCatchupWhenApprovedOrThreads = "approved_or_threads" //nolint:gosec // G101: config enum value, not a credential
+	DispatchCatchupWhenConflicts         = "conflicts"
 )
 
 // Config is the resolved prsync configuration.
@@ -216,7 +217,8 @@ type Config struct {
 	// brings a branch up to date. --rebase and --merge choose explicitly.
 	DispatchCatchup string
 	// DispatchCatchupWhen controls automatic base-branch catch-up dispatches
-	// for BEHIND/DIRTY PRs: never (default), approved, or approved_or_threads.
+	// for BEHIND/DIRTY PRs: never (default), approved, approved_or_threads,
+	// or conflicts.
 	DispatchCatchupWhen string
 	// DispatchRerequest is on or off. on (default) includes the reviewer
 	// re-request step in built-in review and resume prompts. off omits it
@@ -720,7 +722,7 @@ func validateDispatchPromptOptions(c Config) error {
 		return &KeyError{Key: "dispatch_catchup", Reason: fmt.Sprintf("invalid value %q", c.DispatchCatchup)}
 	}
 	switch c.DispatchCatchupWhen {
-	case DispatchCatchupWhenNever, DispatchCatchupWhenApproved, DispatchCatchupWhenApprovedOrThreads:
+	case DispatchCatchupWhenNever, DispatchCatchupWhenApproved, DispatchCatchupWhenApprovedOrThreads, DispatchCatchupWhenConflicts:
 	default:
 		return &KeyError{Key: "dispatch_catchup_when", Reason: fmt.Sprintf("invalid value %q", c.DispatchCatchupWhen)}
 	}

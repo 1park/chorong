@@ -13,12 +13,15 @@ func TestEligibleSkipReasons(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.Defaults()
+	conflictsCfg := config.Defaults()
+	conflictsCfg.DispatchCatchupWhen = config.DispatchCatchupWhenConflicts
 	tests := []struct {
 		name       string
 		c          Candidate
 		cfg        config.Config
 		st         State
 		rebase     bool
+		merge      bool
 		ciFix      bool
 		force      bool
 		want       string
@@ -208,6 +211,63 @@ func TestEligibleSkipReasons(t *testing.T) {
 			name:   "rebase retries when still behind",
 			c:      Candidate{Repo: "acme/widgets", Number: 123, PR: prWith(func(p *scan.PR) { p.Unaddressed = false; p.HeadSHA = "abc123"; p.MergeStateStatus = "BEHIND" })},
 			cfg:    cfg,
+			st:     State{"acme/widgets#123": {DispatchedHeadSHA: "abc123"}},
+			rebase: true,
+			want:   "",
+		},
+		{
+			name: "rebase deduped when behind under conflicts",
+			c: Candidate{Repo: "acme/widgets", Number: 123, PR: prWith(func(p *scan.PR) {
+				p.Unaddressed = false
+				p.HeadSHA = "abc123"
+				p.MergeStateStatus = "BEHIND"
+				p.Mergeable = "MERGEABLE"
+			})},
+			cfg:        conflictsCfg,
+			st:         State{"acme/widgets#123": {DispatchedHeadSHA: "abc123"}},
+			rebase:     true,
+			want:       ActionSkippedDeduped,
+			wantDetail: "recorded at abc123, merge_state=BEHIND",
+		},
+		{
+			name: "merge deduped when behind under conflicts",
+			c: Candidate{Repo: "acme/widgets", Number: 123, PR: prWith(func(p *scan.PR) {
+				p.Unaddressed = false
+				p.HeadSHA = "abc123"
+				p.MergeStateStatus = "BEHIND"
+				p.Mergeable = "MERGEABLE"
+			})},
+			cfg:        conflictsCfg,
+			st:         State{"acme/widgets#123": {DispatchedMergeSHA: "abc123"}},
+			merge:      true,
+			want:       ActionSkippedDeduped,
+			wantDetail: "recorded at abc123, merge_state=BEHIND",
+		},
+		{
+			name: "rebase retries when behind and mergeable conflicting under conflicts",
+			c: Candidate{Repo: "acme/widgets", Number: 123, PR: prWith(func(p *scan.PR) {
+				p.Unaddressed = false
+				p.HeadSHA = "abc123"
+				p.MergeStateStatus = "BEHIND"
+				p.Mergeable = "CONFLICTING"
+			})},
+			cfg:    conflictsCfg,
+			st:     State{"acme/widgets#123": {DispatchedHeadSHA: "abc123"}},
+			rebase: true,
+			want:   "",
+		},
+		{
+			name:   "rebase retries when dirty under conflicts",
+			c:      Candidate{Repo: "acme/widgets", Number: 123, PR: prWith(func(p *scan.PR) { p.Unaddressed = false; p.HeadSHA = "abc123"; p.MergeStateStatus = "DIRTY" })},
+			cfg:    conflictsCfg,
+			st:     State{"acme/widgets#123": {DispatchedHeadSHA: "abc123"}},
+			rebase: true,
+			want:   "",
+		},
+		{
+			name:   "rebase retries when unknown under conflicts",
+			c:      Candidate{Repo: "acme/widgets", Number: 123, PR: prWith(func(p *scan.PR) { p.Unaddressed = false; p.HeadSHA = "abc123"; p.MergeStateStatus = "UNKNOWN" })},
+			cfg:    conflictsCfg,
 			st:     State{"acme/widgets#123": {DispatchedHeadSHA: "abc123"}},
 			rebase: true,
 			want:   "",
@@ -441,7 +501,7 @@ func TestEligibleSkipReasons(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := Evaluate(tc.c, tc.cfg, tc.st, Request{Rebase: tc.rebase, CIFix: tc.ciFix, Force: tc.force}, now)
+			got := Evaluate(tc.c, tc.cfg, tc.st, Request{Rebase: tc.rebase, Merge: tc.merge, CIFix: tc.ciFix, Force: tc.force}, now)
 			if got.Action != tc.want {
 				t.Fatalf("action = %q, want %q", got.Action, tc.want)
 			}
