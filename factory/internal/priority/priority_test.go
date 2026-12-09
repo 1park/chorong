@@ -213,7 +213,7 @@ func TestGitHubLabelName(t *testing.T) {
 
 func TestGitHubStarterFieldPriorityNames(t *testing.T) {
 	items := map[string]source.Item{
-		"acme/widgets#10": item("acme/widgets#10", "", 3, false),
+		"acme/widgets#10": item("acme/widgets#10", "", 5, false),
 		"acme/widgets#20": item("acme/widgets#20", "", 0, false, "acme/widgets#10"),
 	}
 	cfg := config.Source{
@@ -225,15 +225,23 @@ func TestGitHubStarterFieldPriorityNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "acme/widgets#10  priority Low (3)  blocks acme/widgets#20 (Urgent, 0)  suggest Urgent"
+	const want = "acme/widgets#10  priority Low (5)  blocks acme/widgets#20 (Urgent, 0)  suggest Urgent"
 	if len(got) != 1 || Format(got[0]) != want {
 		t.Fatalf("line = %#v", formats(got))
 	}
-	for rank, wantName := range map[int]string{0: "Urgent", 1: "High", 2: "Medium", 3: "Low"} {
+	for rank, wantName := range map[int]string{0: "Urgent", 1: "High", 2: "Medium", 5: "Low"} {
 		name, err := Name("github", cfg, rank)
 		if err != nil || name != wantName {
 			t.Fatalf("Name(github, %d) = %q, %v; want %q", rank, name, err, wantName)
 		}
+	}
+	if _, err := Name("github", cfg, 3); err == nil || !strings.Contains(err.Error(), "found none") {
+		t.Fatalf("Name(github, 3) error = %v, want found none", err)
+	}
+	override := cfg
+	override.PriorityRanks = map[string]int{"Low": 3}
+	if name, err := Name("github", override, 3); err != nil || name != "Low" {
+		t.Fatalf("override Name(github, 3) = %q, %v; want Low", name, err)
 	}
 }
 

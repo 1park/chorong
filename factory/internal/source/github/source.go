@@ -29,8 +29,8 @@ const (
 	// maxBlocked is the blockedBy(first:50) page size.
 	maxBlocked = 50
 
-	// defaultPriority is the rank when no label is in PriorityLabels.
-	// It sorts with Lowest, after Low.
+	// defaultPriority is the rank when neither PriorityField nor PriorityLabels
+	// assigns one. It sorts ahead of native Low (5) and legacy low labels (>= 5).
 	defaultPriority = 4
 
 	// nodeFields is the issue selection shared by Sync and Get.

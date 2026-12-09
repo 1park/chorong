@@ -133,6 +133,68 @@ func TestSyncMapsNativeIssueFields(t *testing.T) {
 	}
 }
 
+func TestSyncNativePriorityOrderAndOverrides(t *testing.T) {
+	t.Run("native Low sorts after unset default priority", func(t *testing.T) {
+		cfg := config.Source{
+			Name:          "github:experimental",
+			Kind:          "github",
+			Repo:          "acme/widgets",
+			PriorityField: config.DefaultGitHubPriorityField,
+		}
+		nodes := []any{
+			issueNode(1, map[string]any{"issueFieldValues": issueFieldValuesConn(singleSelectFieldVal("Priority", "Urgent"))}),
+			issueNode(2, map[string]any{"issueFieldValues": issueFieldValuesConn(singleSelectFieldVal("Priority", "High"))}),
+			issueNode(3, map[string]any{"issueFieldValues": issueFieldValuesConn(singleSelectFieldVal("Priority", "Medium"))}),
+			issueNode(4, map[string]any{"issueFieldValues": issueFieldValuesConn()}),
+			issueNode(5, map[string]any{"issueFieldValues": issueFieldValuesConn(singleSelectFieldVal("Priority", "Low"))}),
+		}
+		mock := newMock()
+		mock.ExpectCommandWithArgs(testBin, fullSyncArgs("")...).
+			WillSucceed(issuesPage(t, false, "", nodes...), 0).Once().Build()
+
+		got, err := New(cfg, mock, testBin).Sync(context.Background(), time.Time{})
+		if err != nil {
+			t.Fatalf("Sync() error = %v", err)
+		}
+		want := []int{0, 1, 2, 4, 5}
+		for i, wantPri := range want {
+			if got[i].Priority != wantPri {
+				t.Fatalf("item #%d priority = %d, want %d", i+1, got[i].Priority, wantPri)
+			}
+		}
+		if got[3].Priority >= got[4].Priority {
+			t.Fatalf("unset priority (%d) should sort ahead of Low (%d)", got[3].Priority, got[4].Priority)
+		}
+	})
+
+	t.Run("priority_ranks overrides builtin Low and priority_labels fallback stays intact", func(t *testing.T) {
+		cfg := config.Source{
+			Name:           "github:experimental",
+			Kind:           "github",
+			Repo:           "acme/widgets",
+			PriorityField:  config.DefaultGitHubPriorityField,
+			PriorityRanks:  map[string]int{"Low": 3},
+			PriorityLabels: map[string]int{"later": 6},
+		}
+		nodes := []any{
+			issueNode(1, map[string]any{"issueFieldValues": issueFieldValuesConn(singleSelectFieldVal("Priority", "Low"))}),
+			issueNode(2, map[string]any{"issueFieldValues": issueFieldValuesConn()}),
+			issueNode(3, map[string]any{"labels": labelConn("later"), "issueFieldValues": issueFieldValuesConn()}),
+		}
+		mock := newMock()
+		mock.ExpectCommandWithArgs(testBin, fullSyncArgs("")...).
+			WillSucceed(issuesPage(t, false, "", nodes...), 0).Once().Build()
+
+		got, err := New(cfg, mock, testBin).Sync(context.Background(), time.Time{})
+		if err != nil {
+			t.Fatalf("Sync() error = %v", err)
+		}
+		if got[0].Priority != 3 || got[1].Priority != 4 || got[2].Priority != 6 {
+			t.Fatalf("priorities = [%d, %d, %d], want [3, 4, 6]", got[0].Priority, got[1].Priority, got[2].Priority)
+		}
+	})
+}
+
 func TestSyncEffortUnsetAndDisabled(t *testing.T) {
 	node := issueNode(3, map[string]any{
 		"title": "Effort field present",
@@ -243,7 +305,20 @@ func TestSetPriorityNativeField(t *testing.T) {
 		if err := src.SetPriority(context.Background(), "acme/widgets#8", 1); err != nil {
 			t.Fatalf("SetPriority(1) error = %v", err)
 		}
-		assertArgs(t, mock, [][]string{fieldsCall, get7, set7, get8, set8})
+
+		// Built-in Low maps to rank 5 in reverse mapping as well.
+		get9 := getArgs("acme", "widgets", 9)
+		set9 := setIssueFieldValueArgs("I_node9", "IFSS_prio", "OPT_low")
+		mock.ExpectCommandWithArgs(testBin, get9...).WillSucceed(
+			issueResponse(t, issueNode(9, map[string]any{"id": "I_node9"})),
+			0,
+		).Once().Build()
+		mock.ExpectCommandWithArgs(testBin, set9...).WillSucceed(`{"data":{"setIssueFieldValue":{"issue":{"id":"I_node9"}}}}`, 0).Once().Build()
+
+		if err := src.SetPriority(context.Background(), "acme/widgets#9", 5); err != nil {
+			t.Fatalf("SetPriority(5) error = %v", err)
+		}
+		assertArgs(t, mock, [][]string{fieldsCall, get7, set7, get8, set8, get9, set9})
 	})
 
 	t.Run("fails loud when Priority field is missing on repo", func(t *testing.T) {

@@ -16,7 +16,7 @@ require_labels = ["agent-ready"]
 # Native GitHub issue statuses and starter fields are used by default:
 # ready_statuses = ["Todo", "Backlog", "OPEN"]
 # claim_status   = "In progress"
-# priority_field = "Priority"     # Urgent=0, High=1, Medium=2, Low=3
+# priority_field = "Priority"     # Urgent=0, High=1, Medium=2, Low=5 (unset=4)
 # effort_field   = "Effort"       # single-select field read into Effort for [[agent_rule]]
 # defer_field    = "Start date"   # not-before deferral date
 # due_field      = "Target date"  # due date (falls back to milestone.dueOn)

@@ -133,7 +133,7 @@ func TestPrioritiesApplyNeedsAName(t *testing.T) {
 
 func TestPrioritiesApplyGitHubStarterField(t *testing.T) {
 	items := []source.Item{
-		rankItem("github:experimental", "acme/widgets#10", "low", "Issue", "Todo", "", "", 3, false, day1, nil),
+		rankItem("github:experimental", "acme/widgets#10", "low", "Issue", "Todo", "", "", 5, false, day1, nil),
 		rankItem("github:experimental", "acme/widgets#20", "urgent", "Issue", "Todo", "", "", 0, false, day1, nil, "acme/widgets#10"),
 	}
 	cfgPath := writeGitHubConfig(t)
@@ -149,7 +149,7 @@ func TestPrioritiesApplyGitHubStarterField(t *testing.T) {
 	if code != ExitOK || stderr != "" {
 		t.Fatalf("exit = %d, stderr = %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "suggest Urgent") {
+	if !strings.Contains(stdout, "priority Low (5)") || !strings.Contains(stdout, "suggest Urgent") {
 		t.Fatalf("stdout =\n%s", stdout)
 	}
 	if got := storedPriority(t, dbPath, "github:experimental", "acme/widgets#10"); got != 0 {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chorong-sh/chorong/factory/internal/config"
+	"github.com/chorong-sh/chorong/factory/internal/priority"
 )
 
 // issueFieldsQuery and setIssueFieldValueQuery were read from the live GraphQL
@@ -36,13 +37,6 @@ const (
 	issueFieldValueTypeSingleSelect = "IssueFieldSingleSelectValue"
 	issueFieldValueTypeDate         = "IssueFieldDateValue"
 )
-
-var builtinGitHubPriorityRanks = map[string]int{
-	"Urgent": 0,
-	"High":   1,
-	"Medium": 2,
-	"Low":    3,
-}
 
 type issueFieldValues struct {
 	singleSelect map[string]string
@@ -157,7 +151,7 @@ func priorityFromField(id, value string, cfg *config.Source) int {
 	if rank, ok := cfg.PriorityRanks[value]; ok {
 		return rank
 	}
-	if rank, ok := builtinGitHubPriorityRanks[value]; ok {
+	if rank, ok := priority.GitHubBuiltinRank(value); ok {
 		return rank
 	}
 	if slices.Contains(cfg.KnownPriorities, value) {

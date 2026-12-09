@@ -47,6 +47,7 @@ func (t table) lookup(rank int) (string, error) {
 
 // builtinGitHubRanks are GitHub's starter Priority issue field options when
 // priority_labels is empty and priority_ranks does not override them.
+// Low sorts after GitHub's unset default priority (4).
 var builtinGitHubRanks = []struct {
 	name string
 	rank int
@@ -54,7 +55,18 @@ var builtinGitHubRanks = []struct {
 	{name: "Urgent", rank: 0},
 	{name: "High", rank: 1},
 	{name: "Medium", rank: 2},
-	{name: "Low", rank: 3},
+	{name: "Low", rank: 5},
+}
+
+// GitHubBuiltinRank returns the built-in priority rank for a GitHub starter
+// Priority single-select option name (Urgent=0, High=1, Medium=2, Low=5).
+func GitHubBuiltinRank(name string) (int, bool) {
+	for _, built := range builtinGitHubRanks {
+		if built.name == name {
+			return built.rank, true
+		}
+	}
+	return 0, false
 }
 
 func jiraTable(cfg config.Source) (table, error) {
