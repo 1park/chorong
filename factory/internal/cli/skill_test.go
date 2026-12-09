@@ -211,6 +211,37 @@ func TestSkillDocumentsConfigTokensGateAndApproval(t *testing.T) {
 	}
 }
 
+func TestSkillDocumentsBlockingLinksAndPriorities(t *testing.T) {
+	for _, phrase := range []string{
+		"## Blocking links",
+		"`factory link <blocker> <blocked>`",
+		"`factory unlink <blocker> <blocked>`",
+		"`factory file --blocks <id>`",
+		"`factory file --blocked-by <id>`",
+		"owner/repo#number",
+		"PRJ-123",
+		"FACTORY_ITEM_SOURCE",
+		"re-read and update both `<blocker>` and `<blocked>` in the local mirror",
+		"On a remote lane, never run `file`, `link`, `unlink`, or `release`",
+		"## Priority and `factory priorities`",
+		"priority inversions",
+		"`factory priorities --apply`",
+		"`rank_order`",
+		"`Urgent`=0",
+		"`Low`=5",
+		"`priority_labels`",
+		"`Highest`=0",
+		"`factory file` has no `--priority` flag",
+	} {
+		if !strings.Contains(skillText, phrase) {
+			t.Fatalf("skill missing %q", phrase)
+		}
+	}
+	if strings.Contains(skillText, "never run `file`, `link`, or `release`") {
+		t.Fatal("remote-lane prohibition still omits unlink")
+	}
+}
+
 func skillDocumentedExit(t *testing.T, pattern string) int {
 	t.Helper()
 	matches := regexp.MustCompile(pattern).FindAllStringSubmatch(skillText, -1)
