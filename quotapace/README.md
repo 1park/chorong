@@ -78,7 +78,7 @@ limit, the actual reading, and its state.
 ## Commands
 
 ```text
-quotapace [dashboard] [--profile P] [--window W] [--recent 6h] [--stale 6h] [--watch D]
+quotapace [dashboard] [--profile P] [--window W] [--recent 6h] [--stale 6h] [--watch D] [--color auto|always|never] [--ascii]
 quotapace collect claude [--json | --jsonl] [--profile P [--auto-start]]
 quotapace collect NAME [--jsonl] [--profile P [--auto-start]]
 quotapace collect --list
@@ -98,12 +98,16 @@ Windows and durations take whole days (`7d`), a Go duration (`5h`,
 `90m`), or both (`6d5h`). Times are RFC 3339.
 
 - **`dashboard`** (default when run with no arguments): prints a
-  plain-text per-profile, per-window dashboard with a chart of
-  recorded samples and the plan's projection line to the reset,
-  current usage against the plan target (state and gap), reset
-  countdown, and reading freshness (marked stale past `--stale`).
-  Profiles without a plan still show their samples and reset time.
-  With `--watch D`, it refreshes every `D` until interrupted.
+  per-profile, per-window dashboard with a Unicode Braille sub-pixel
+  chart (`2×4` dots per cell) of recorded samples, the plan line, and
+  the projection to the reset, along with current usage against the
+  plan target (state and gap), reset countdown, and reading freshness
+  (marked stale past `--stale`). Profiles without a plan still show
+  their samples and reset time. `--color auto|always|never` (default
+  `auto`) colors samples, plan, projection, and multi-series overlap
+  cells on a TTY when `NO_COLOR` is unset/empty. `--ascii` falls back
+  to the plain ASCII chart (`*`, `.`, `:`). With `--watch D`, it
+  refreshes every `D` until interrupted.
 - **`collect claude`**: fetches Claude Code's 5-hour and 7-day
   subscription usage windows from Anthropic's OAuth usage endpoint and
   prints a human summary, `--json` (same JSON contract accepted by

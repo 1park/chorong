@@ -9,10 +9,18 @@ import (
 	"github.com/chorong-sh/chorong/quotapace"
 )
 
+const (
+	colorAuto   = "auto"
+	colorAlways = "always"
+	colorNever  = "never"
+)
+
 func runDashboard(args []string, store quotapace.Store, e env) (int, error) {
 	fs := newFlags("dashboard", e)
 	v := addViewFlags(fs, true)
 	watchFlag := fs.String("watch", "", "refresh interval, such as 30s (empty runs once)")
+	colorFlag := fs.String("color", colorAuto, "color chart series: auto (TTY without NO_COLOR), always, or never")
+	asciiFlag := fs.Bool("ascii", false, "render plain ASCII chart instead of Unicode Braille")
 	if err := parse(fs, args); err != nil {
 		return 0, err
 	}
@@ -28,14 +36,41 @@ func runDashboard(args []string, store quotapace.Store, e env) (int, error) {
 	if err != nil {
 		return 0, usageErr("--stale: %v", err)
 	}
+	useColor, err := resolveColor(*colorFlag, e)
+	if err != nil {
+		return 0, err
+	}
 	opts := quotapace.DashboardOptions{
 		Stale:   stale,
 		Profile: *v.profile,
+		Color:   useColor,
+		ASCII:   *asciiFlag,
 	}
 	if watchEvery == 0 {
 		return 0, renderDashboard(store, v, opts, e)
 	}
 	return 0, watchDashboard(store, v, opts, watchEvery, e)
+}
+
+func resolveColor(mode string, e env) (bool, error) {
+	switch mode {
+	case colorAuto:
+		noColor := e.getenv != nil && e.getenv("NO_COLOR") != ""
+		return stdoutIsTTY(e) && !noColor, nil
+	case colorAlways:
+		return true, nil
+	case colorNever:
+		return false, nil
+	default:
+		return false, usageErr("--color %q: want auto, always, or never", mode)
+	}
+}
+
+func stdoutIsTTY(e env) bool {
+	if e.isTTY != nil {
+		return e.isTTY(e.stdout)
+	}
+	return isTTY(e.stdout)
 }
 
 func renderDashboard(store quotapace.Store, v viewFlags, opts quotapace.DashboardOptions, e env) error {
@@ -61,7 +96,7 @@ func watchDashboard(store quotapace.Store, v viewFlags, opts quotapace.Dashboard
 	if after == nil {
 		after = time.After
 	}
-	tty := isTTY(e.stdout)
+	tty := stdoutIsTTY(e)
 	first := true
 	for {
 		if !first {

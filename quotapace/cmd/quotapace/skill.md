@@ -8,7 +8,7 @@ description: CLI that records quota readings and projects them against a pacing 
 `quotapace` records usage readings of rolling quota windows and projects them against a pacing plan.
 
 Common commands:
-- `quotapace` (or `quotapace dashboard [--profile P] [--recent D] [--stale D] [--watch D]`)
+- `quotapace` (or `quotapace dashboard [--profile P] [--recent D] [--stale D] [--watch D] [--color auto|always|never] [--ascii]`) — Unicode Braille sub-pixel chart (`--color` defaults to `auto`, respecting TTY and `NO_COLOR`; `--ascii` falls back to plain ASCII)
 - `quotapace collect claude [--json | --jsonl] [--profile P [--auto-start]]`
 - `quotapace collect NAME [--jsonl] [--profile P [--auto-start]]` runs the plugin `quotapace-collect-NAME` from PATH
 - `quotapace collect --list`

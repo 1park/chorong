@@ -2,7 +2,7 @@
 // projects them against a plan.
 //
 //	quotapace
-//	quotapace dashboard [--profile P] [--recent D] [--stale D] [--watch D]
+//	quotapace dashboard [--profile P] [--recent D] [--stale D] [--watch D] [--color auto|always|never] [--ascii]
 //	quotapace collect claude [--json | --jsonl] [--profile P [--auto-start]]
 //	quotapace collect NAME [--jsonl] [--profile P [--auto-start]]
 //	quotapace collect --list
@@ -43,7 +43,7 @@ const (
 	exitSoftware = 70
 )
 
-const usage = `usage: quotapace [dashboard] [--profile P] [--window W] [--recent 6h] [--stale 6h] [--watch D]
+const usage = `usage: quotapace [dashboard] [--profile P] [--window W] [--recent 6h] [--stale 6h] [--watch D] [--color auto|always|never] [--ascii]
        quotapace collect claude [--json | --jsonl] [--profile P [--auto-start]]
        quotapace collect NAME [--jsonl] [--profile P [--auto-start]]   (runs quotapace-collect-NAME from PATH)
        quotapace collect --list
@@ -71,6 +71,7 @@ type env struct {
 	ctx           context.Context
 	after         func(time.Duration) <-chan time.Time
 	collectClaude func() claude.Fetcher
+	isTTY         func(io.Writer) bool
 }
 
 func main() {

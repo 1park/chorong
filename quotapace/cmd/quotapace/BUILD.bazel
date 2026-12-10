@@ -37,6 +37,7 @@ go_test(
     srcs = [
         "collect_plugin_test.go",
         "collect_test.go",
+        "dashboard_test.go",
         "gate_test.go",
         "main_test.go",
         "splitcmd_test.go",
