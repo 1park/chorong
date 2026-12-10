@@ -186,6 +186,7 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `merge_prompt_template`    | built-in        | Prompt used with `dispatch --merge`.                        |
 | `dispatch_catchup`         | `rebase`        | `merge`: built-in preambles and conflicts merge, never force-push. |
 | `dispatch_catchup_when`    | `never`         | `approved`, `approved_or_threads`, or `conflicts`: auto-dispatch catch-up (`conflicts` skips `BEHIND`-only PRs and catches up only `DIRTY`/`CONFLICTING` approved PRs). |
+| `dispatch_catchup_retry`   | `0`             | Go duration (`0` or empty disables): dedupe still-conflicting catch-ups on the same head inside this window before retrying. |
 | `merge_state_retry_delay`  | `5s`            | Wait before retrying a single-PR view when `mergeable`/`mergeStateStatus` stays `UNKNOWN`. |
 | `dispatch_rerequest`       | `on`            | `off`: built-in prompts omit reviewer re-requests.          |
 | `dispatch_threads`         | `unaddressed`   | `unresolved`: dispatch every unresolved thread, including author-last threads. |

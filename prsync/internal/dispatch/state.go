@@ -50,13 +50,32 @@ type Entry struct {
 	DispatchedCommentIDs       []string          `json:"dispatched_comment_ids"`                   //nolint:tagliatelle // brief outbound contract
 	DispatchedMainReviews      map[string]string `json:"dispatched_main_reviews,omitempty"`        //nolint:tagliatelle // outbound contract
 	DispatchedHeadSHA          string            `json:"dispatched_head_sha,omitempty"`            //nolint:tagliatelle // brief outbound contract
+	DispatchedHeadAt           string            `json:"dispatched_head_at,omitempty"`             //nolint:tagliatelle // outbound contract
 	DispatchedCIFixSHA         string            `json:"dispatched_ci_fix_sha,omitempty"`          //nolint:tagliatelle // brief outbound contract
 	DispatchedMergeQueueFixSHA string            `json:"dispatched_merge_queue_fix_sha,omitempty"` //nolint:tagliatelle // brief outbound contract
 	DispatchedMergeSHA         string            `json:"dispatched_merge_sha,omitempty"`           //nolint:tagliatelle // brief outbound contract
+	DispatchedMergeAt          string            `json:"dispatched_merge_at,omitempty"`            //nolint:tagliatelle // outbound contract
 	PostedHeadSHA              string            `json:"posted_head_sha,omitempty"`                //nolint:tagliatelle // brief outbound contract
 	PostedBody                 string            `json:"posted_body,omitempty"`                    //nolint:tagliatelle // brief outbound contract
 	DispatchedAt               string            `json:"dispatched_at"`                            //nolint:tagliatelle // brief outbound contract
 	DedupeScanCount            int               `json:"dedupe_scan_count,omitempty"`              //nolint:tagliatelle // brief outbound contract
+}
+
+func (e Entry) catchupDispatchedAt(kind string) string {
+	switch kind {
+	case KindRebase:
+		if e.DispatchedHeadAt != "" {
+			return e.DispatchedHeadAt
+		}
+		return e.DispatchedAt
+	case KindMerge:
+		if e.DispatchedMergeAt != "" {
+			return e.DispatchedMergeAt
+		}
+		return e.DispatchedAt
+	default:
+		return ""
+	}
 }
 
 // FileStore loads dispatch state from a JSON file.
@@ -240,9 +259,11 @@ func (s State) Record(key string, commentIDs []string, at time.Time) {
 		DispatchedCommentIDs:       ids,
 		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
+		DispatchedHeadAt:           prev.DispatchedHeadAt,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
+		DispatchedMergeAt:          prev.DispatchedMergeAt,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),
@@ -320,16 +341,19 @@ func (s State) DedupedHead(key, sha string) bool {
 // merge-queue-fix SHA, and posted comment are preserved.
 func (s State) RecordHead(key, sha string, at time.Time) {
 	prev := s[key]
+	ts := at.UTC().Format(time.RFC3339)
 	s[key] = Entry{
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
 		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          sha,
+		DispatchedHeadAt:           ts,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
+		DispatchedMergeAt:          prev.DispatchedMergeAt,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
-		DispatchedAt:               at.UTC().Format(time.RFC3339),
+		DispatchedAt:               ts,
 		DedupeScanCount:            prev.DedupeScanCount,
 	}
 }
@@ -352,9 +376,11 @@ func (s State) RecordCIFix(key, sha string, at time.Time) {
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
 		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
+		DispatchedHeadAt:           prev.DispatchedHeadAt,
 		DispatchedCIFixSHA:         sha,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
+		DispatchedMergeAt:          prev.DispatchedMergeAt,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),
@@ -380,9 +406,11 @@ func (s State) RecordMergeQueueFix(key, sha string, at time.Time) {
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
 		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
+		DispatchedHeadAt:           prev.DispatchedHeadAt,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: sha,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
+		DispatchedMergeAt:          prev.DispatchedMergeAt,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),
@@ -404,8 +432,10 @@ func (s State) DedupedMerge(key, sha string) bool {
 // field is preserved.
 func (s State) RecordMerge(key, sha string, at time.Time) {
 	entry := s[key]
+	ts := at.UTC().Format(time.RFC3339)
 	entry.DispatchedMergeSHA = sha
-	entry.DispatchedAt = at.UTC().Format(time.RFC3339)
+	entry.DispatchedMergeAt = ts
+	entry.DispatchedAt = ts
 	s[key] = entry
 }
 
@@ -427,9 +457,11 @@ func (s State) RecordPosted(key, sha, body string, at time.Time) {
 		DispatchedCommentIDs:       prev.DispatchedCommentIDs,
 		DispatchedMainReviews:      prev.DispatchedMainReviews,
 		DispatchedHeadSHA:          prev.DispatchedHeadSHA,
+		DispatchedHeadAt:           prev.DispatchedHeadAt,
 		DispatchedCIFixSHA:         prev.DispatchedCIFixSHA,
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
+		DispatchedMergeAt:          prev.DispatchedMergeAt,
 		PostedHeadSHA:              sha,
 		PostedBody:                 body,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),

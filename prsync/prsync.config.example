@@ -173,6 +173,13 @@
 # (leaving `BEHIND`-only PRs alone).
 # dispatch_catchup_when=never
 
+# Dedupe window (Go duration) for conflicting catch-ups (rebase or merge) on
+# the same head SHA. Empty or 0 (the default) retries every eligible round.
+# Inside the window, a still-conflicting PR (`DIRTY` or `CONFLICTING`) on the
+# recorded head is skipped as `skipped_deduped` with the SHA and dispatch time
+# in `detail`. A new head or expiry of the window makes it eligible again.
+# dispatch_catchup_retry=0
+
 # Whether built-in review and park-mode resume prompts instruct the
 # agent to re-request reviewers: on (default) | off. With off, built-in
 # prompts omit reviewer-request steps and state that another tool

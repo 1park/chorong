@@ -173,8 +173,12 @@ func autoCatchupEnabled(cfg config.Config) bool {
 	return false
 }
 
+func isConflicting(pr scan.PR) bool {
+	return pr.MergeStateStatus == "DIRTY" || pr.Mergeable == "CONFLICTING"
+}
+
 func needsAutoCatchup(pr scan.PR, cfg config.Config) bool {
-	if pr.MergeStateStatus == "DIRTY" || pr.Mergeable == "CONFLICTING" {
+	if isConflicting(pr) {
 		return true
 	}
 	return cfg.DispatchCatchupWhen != config.DispatchCatchupWhenConflicts && pr.MergeStateStatus == "BEHIND"
@@ -225,10 +229,13 @@ func shouldFollowUpCatchup(c Candidate, cfg config.Config, req Request, item Ite
 // Evaluate returns the skip action for a candidate, or a zero Action if eligible.
 // Rebase, merge, CI-fix, and a scan merge-queue-fix action skip the
 // unaddressed-comment gate. --rebase, --merge, and --ci-fix keep their own
-// prompts when that action is also present. A rebase is deduped only when
+// prompts when that action is also present. A rebase is deduped when
 // dispatched_head_sha equals the current head and the PR is not behind
 // (unless dispatch_catchup_when is conflicts), dirty, unknown, or mergeable
-// CONFLICTING; a merge follows the same rule with dispatched_merge_sha. A
+// CONFLICTING; when dispatch_catchup_retry is positive, a conflicting PR on
+// the same recorded head is also deduped inside that retry window with Detail
+// showing the recorded SHA and dispatch time. A merge follows the same rule
+// with dispatched_merge_sha. A
 // CI-fix is deduped only when dispatched_ci_fix_sha equals the current head and
 // CI is not failing. A merge-queue-fix is deduped when
 // dispatched_merge_queue_fix_sha equals the current head, and is not prompted
@@ -393,10 +400,10 @@ func dedupeAction(st State, key string, pr scan.PR, kind, reviewID string, force
 			return ActionSkippedDeduped, fmt.Sprintf("main_review %s recorded at %s", reviewID, at)
 		}
 		return "", ""
-	case KindRebase:
-		deduped = !rebaseIncomplete(pr, cfg) && st.DedupedHead(key, pr.HeadSHA)
-	case KindMerge:
-		deduped = !rebaseIncomplete(pr, cfg) && st.DedupedMerge(key, pr.HeadSHA)
+	case KindRebase, KindMerge:
+		if action, detail, bypassRound := catchupDedupe(st, key, pr, kind, now, cfg); action != "" || bypassRound {
+			return action, detail
+		}
 	case KindCIFix:
 		deduped = ciFixDeduped(st, key, pr)
 	case KindMergeQueueFix:
@@ -415,6 +422,50 @@ func dedupeAction(st State, key string, pr scan.PR, kind, reviewID string, force
 		}
 	}
 	return "", ""
+}
+
+func catchupDedupe(st State, key string, pr scan.PR, kind string, now time.Time, cfg config.Config) (string, string, bool) {
+	var shaMatched bool
+	var sha string
+	switch kind {
+	case KindRebase:
+		shaMatched = st.DedupedHead(key, pr.HeadSHA)
+		sha = st[key].DispatchedHeadSHA
+	case KindMerge:
+		shaMatched = st.DedupedMerge(key, pr.HeadSHA)
+		sha = st[key].DispatchedMergeSHA
+	default:
+		return "", "", false
+	}
+	if !rebaseIncomplete(pr, cfg) {
+		if shaMatched {
+			return ActionSkippedDeduped, dedupeDetail(st, key, pr, kind), false
+		}
+		return "", "", false
+	}
+	if cfg.DispatchCatchupRetry <= 0 || !isConflicting(pr) {
+		return "", "", false
+	}
+	if !shaMatched {
+		return "", "", true
+	}
+	atStr := st[key].catchupDispatchedAt(kind)
+	at, err := time.Parse(time.RFC3339, atStr)
+	if err != nil {
+		return "", "", true
+	}
+	if now.Before(at.Add(cfg.DispatchCatchupRetry)) {
+		return ActionSkippedDeduped, conflictRetryDetail(sha, atStr, pr), true
+	}
+	return "", "", true
+}
+
+func conflictRetryDetail(sha, at string, pr scan.PR) string {
+	detail := fmt.Sprintf("recorded %s at %s, merge_state=%s", sha, at, pr.MergeStateStatus)
+	if pr.MergeStateStatus != "DIRTY" && pr.Mergeable == "CONFLICTING" {
+		detail += ", mergeable=" + pr.Mergeable
+	}
+	return detail
 }
 
 func commentDedupe(st State, key string, pr scan.PR, now time.Time, cfg config.Config) (string, string) {

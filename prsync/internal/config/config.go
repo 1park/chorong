@@ -220,6 +220,10 @@ type Config struct {
 	// for BEHIND/DIRTY PRs: never (default), approved, approved_or_threads,
 	// or conflicts.
 	DispatchCatchupWhen string
+	// DispatchCatchupRetry is how long a conflicting catch-up (rebase or
+	// merge) on the same head SHA stays deduped before retrying. Zero (the
+	// default) disables the retry window and keeps today's behavior.
+	DispatchCatchupRetry time.Duration
 	// DispatchRerequest is on or off. on (default) includes the reviewer
 	// re-request step in built-in review and resume prompts. off omits it
 	// and states that another tool handles reviewer requests.
@@ -726,6 +730,9 @@ func validateDispatchPromptOptions(c Config) error {
 	default:
 		return &KeyError{Key: "dispatch_catchup_when", Reason: fmt.Sprintf("invalid value %q", c.DispatchCatchupWhen)}
 	}
+	if c.DispatchCatchupRetry < 0 {
+		return &KeyError{Key: "dispatch_catchup_retry", Reason: "must be >= 0"}
+	}
 	if c.DispatchRerequest != "on" && c.DispatchRerequest != "off" {
 		return &KeyError{Key: "dispatch_rerequest", Reason: fmt.Sprintf("invalid value %q", c.DispatchRerequest)}
 	}
@@ -918,7 +925,7 @@ func applyOtherKey(cfg *Config, key, val string) error {
 		return applyCacheTTL(cfg, key, val)
 	case "merge_state_retry_delay":
 		return applyNonNegativeDuration(&cfg.MergeStateRetryDelay, key, val)
-	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_catchup_when", "dispatch_rerequest", "dispatch_threads", "dispatch_hold_file":
+	case "dispatch_prompt_suffix", "dispatch_ask_instruction", "dispatch_ask_to", "dispatch_park_mode", "dispatch_lease_instruction", "dispatch_max_parallel", "dispatch_catchup", "dispatch_catchup_when", "dispatch_catchup_retry", "dispatch_rerequest", "dispatch_threads", "dispatch_hold_file":
 		return applyDispatchPromptOption(cfg, key, val)
 	case "open_missing_tabs", "open_tabs_workspace", "open_tabs_cwd", "open_tabs_agent",
 		"open_tabs_max_per_round", "open_tabs_ready_timeout":
@@ -1014,6 +1021,12 @@ func applyDispatchPromptOption(cfg *Config, key, val string) error {
 		cfg.DispatchCatchup = strings.TrimSpace(val)
 	case "dispatch_catchup_when":
 		cfg.DispatchCatchupWhen = strings.TrimSpace(val)
+	case "dispatch_catchup_retry":
+		if strings.TrimSpace(val) == "" {
+			cfg.DispatchCatchupRetry = 0
+			return nil
+		}
+		return applyNonNegativeDuration(&cfg.DispatchCatchupRetry, key, val)
 	case "dispatch_rerequest":
 		cfg.DispatchRerequest = strings.TrimSpace(val)
 	case "dispatch_threads":

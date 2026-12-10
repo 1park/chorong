@@ -482,3 +482,36 @@ func TestFileStoreLoad(t *testing.T) {
 		t.Fatalf("loaded state = %#v", got)
 	}
 }
+
+func TestRecordHeadAndMergePreservePerModeTimestamps(t *testing.T) {
+	t.Parallel()
+
+	st := State{}
+	tHead := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	tMerge := time.Date(2026, 1, 1, 9, 10, 0, 0, time.UTC)
+	tOther := time.Date(2026, 1, 1, 9, 20, 0, 0, time.UTC)
+
+	st.RecordHead("acme/widgets#123", "head-sha", tHead)
+	st.RecordMerge("acme/widgets#123", "merge-sha", tMerge)
+	st.Record("acme/widgets#123", []string{"PRRC_a"}, tOther)
+	st.RecordCIFix("acme/widgets#123", "ci-sha", tOther)
+	st.RecordMergeQueueFix("acme/widgets#123", "mq-sha", tOther)
+	st.RecordPosted("acme/widgets#123", "post-sha", "/ci", tOther)
+	st.RecordMainReview("acme/widgets#123", "PRR_1", tOther)
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := SaveFile(path, st); err != nil {
+		t.Fatalf("SaveFile() error = %v", err)
+	}
+	loaded, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	got := loaded["acme/widgets#123"]
+	if got.DispatchedHeadAt != "2026-01-01T09:00:00Z" {
+		t.Fatalf("DispatchedHeadAt = %q, want 2026-01-01T09:00:00Z", got.DispatchedHeadAt)
+	}
+	if got.DispatchedMergeAt != "2026-01-01T09:10:00Z" {
+		t.Fatalf("DispatchedMergeAt = %q, want 2026-01-01T09:10:00Z", got.DispatchedMergeAt)
+	}
+}

@@ -1867,3 +1867,93 @@ func TestCLILoopMainReviews(t *testing.T) {
 		}
 	})
 }
+
+func TestCLILoopDispatchCatchupRetrySkipsInRoundOutput(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ghBin, herdrBin := fixtureBins(t)
+	t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyReviewThreadsFile(t))
+
+	dir := t.TempDir()
+	searchPath := filepath.Join(dir, "search.json")
+	prViewPath := filepath.Join(dir, "pr-view.json")
+	writeFile(t, searchPath, `{
+  "data": {
+    "search": {
+      "nodes": [
+        {
+          "number": 123,
+          "title": "[PROJ-123] Fix the widget",
+          "url": "https://github.com/acme/widgets/pull/123",
+          "state": "OPEN",
+          "baseRefName": "main",
+          "headRefName": "fix-widget",
+          "headRefOid": "abc123def456",
+          "updatedAt": "2026-01-01T10:00:00Z",
+          "mergeable": "CONFLICTING",
+          "mergeStateStatus": "DIRTY",
+          "isDraft": false,
+          "reviewDecision": "APPROVED",
+          "reviewRequests": {"nodes": []}
+        }
+      ]
+    }
+  }
+}`)
+	writeFile(t, prViewPath, `{
+  "number": 123,
+  "title": "[PROJ-123] Fix the widget",
+  "url": "https://github.com/acme/widgets/pull/123",
+  "state": "OPEN",
+  "baseRefName": "main",
+  "headRefName": "fix-widget",
+  "headRefOid": "abc123def456",
+  "mergeable": "CONFLICTING",
+  "mergeStateStatus": "DIRTY",
+  "isDraft": false,
+  "reviewDecision": "APPROVED",
+  "reviewRequests": [],
+  "latestReviews": [],
+  "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+}`)
+	t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+	t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath)
+
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "state.json")
+	cfgPath := writeLiveConfig(t, ghBin, herdrBin, statePath,
+		"dispatch_catchup=merge",
+		"dispatch_catchup_when=conflicts",
+		"dispatch_catchup_retry=30m",
+	)
+
+	var stdout, stderr bytes.Buffer
+	code := Execute(context.Background(), []string{
+		"loop", "--config", cfgPath, "--max-rounds", "2", "--pause", "0s",
+	}, &stdout, &stderr, executor.NewBasicExecutor())
+	if code != ExitOK {
+		t.Fatalf("loop exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("round lines = %d, want 2:\n%s", len(lines), stdout.String())
+	}
+	var r1, r2 loop.RoundResult
+	if err := json.Unmarshal([]byte(lines[0]), &r1); err != nil {
+		t.Fatalf("decode round 1: %v", err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &r2); err != nil {
+		t.Fatalf("decode round 2: %v", err)
+	}
+	if len(r1.Dispatch.Results) != 1 || r1.Dispatch.Results[0].Action != dispatch.ActionDispatched || r1.Dispatch.Results[0].Kind != dispatch.KindMerge {
+		t.Fatalf("round 1 dispatch = %+v, want dispatched merge", r1.Dispatch.Results)
+	}
+	if len(r2.Dispatch.Results) != 1 || r2.Dispatch.Results[0].Action != dispatch.ActionSkippedDeduped || r2.Dispatch.Results[0].Kind != dispatch.KindMerge {
+		t.Fatalf("round 2 dispatch = %+v, want skipped_deduped merge", r2.Dispatch.Results)
+	}
+	if !strings.Contains(r2.Dispatch.Results[0].Detail, "abc123def456") || !strings.Contains(r2.Dispatch.Results[0].Detail, "merge_state=DIRTY") {
+		t.Fatalf("round 2 detail = %q, want SHA and merge_state=DIRTY", r2.Dispatch.Results[0].Detail)
+	}
+	if r2.Skips[dispatch.ActionSkippedDeduped] != 1 {
+		t.Fatalf("round 2 skips = %+v, want skipped_deduped=1", r2.Skips)
+	}
+}

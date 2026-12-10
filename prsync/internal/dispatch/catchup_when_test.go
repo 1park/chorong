@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chorong-sh/chorong/prsync/internal/config"
 	"github.com/chorong-sh/chorong/prsync/internal/herdr"
@@ -631,4 +632,108 @@ func TestDispatchCatchupWhenParallelFollowUp(t *testing.T) {
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("ledger entries = %+v (err=%v), want 3", entries, err)
 	}
+}
+
+func TestDispatchCatchupRetryLiveRounds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("window set skips inside window, retries after window even with RoundDedupe, and sends on new head", func(t *testing.T) {
+		t.Parallel()
+		cfg, store := liveCfg(t)
+		cfg.DispatchCatchup = "merge"
+		cfg.DispatchCatchupWhen = config.DispatchCatchupWhenConflicts
+		cfg.DispatchCatchupRetry = 30 * time.Minute
+
+		deduper := newTestRoundDeduper()
+		h := &scriptHerdr{lists: [][]herdr.Agent{{idleAgent("w2:pC", "w2:tC")}}}
+		pr := catchupFixturePR("DIRTY", "APPROVED", false)
+
+		runAt := func(p scan.PR, at time.Time) Item {
+			t.Helper()
+			doc, err := Run(context.Background(), h, store, cfg, Request{
+				Doc:         scan.Document{PRs: []scan.PR{p}},
+				RoundDedupe: deduper,
+			}, at)
+			if err != nil {
+				t.Fatalf("Run(%s) error = %v", at.Format(time.RFC3339), err)
+			}
+			if len(doc.Results) != 1 {
+				t.Fatalf("results len = %d, want 1: %+v", len(doc.Results), doc.Results)
+			}
+			return doc.Results[0]
+		}
+
+		// Round 1 at t0: dispatches merge.
+		r1 := runAt(pr, fixtureNow)
+		if r1.Action != ActionDispatched || r1.Kind != KindMerge {
+			t.Fatalf("round 1 = %+v, want dispatched merge", r1)
+		}
+
+		// Round 2 at t0+10m: same head inside window -> skipped_deduped with SHA and timestamp.
+		r2 := runAt(pr, fixtureNow.Add(10*time.Minute))
+		if r2.Action != ActionSkippedDeduped || r2.Kind != KindMerge {
+			t.Fatalf("round 2 = %+v, want skipped_deduped merge", r2)
+		}
+		if !strings.Contains(r2.Detail, pr.HeadSHA) || !strings.Contains(r2.Detail, fixtureNow.Format(time.RFC3339)) {
+			t.Fatalf("round 2 detail = %q, want SHA %q and time %q", r2.Detail, pr.HeadSHA, fixtureNow.Format(time.RFC3339))
+		}
+		if h.promptN != 1 {
+			t.Fatalf("prompt count after round 2 = %d, want 1", h.promptN)
+		}
+
+		// Round 3 at t0+35m: after retry window -> dispatched again even though RoundDedupe saw sha1.
+		t3 := fixtureNow.Add(35 * time.Minute)
+		r3 := runAt(pr, t3)
+		if r3.Action != ActionDispatched || r3.Kind != KindMerge {
+			t.Fatalf("round 3 = %+v, want dispatched merge", r3)
+		}
+		if h.promptN != 2 {
+			t.Fatalf("prompt count after round 3 = %d, want 2", h.promptN)
+		}
+
+		// Round 4 at t0+40m: inside new retry window from t3 -> skipped_deduped referencing t3.
+		r4 := runAt(pr, fixtureNow.Add(40*time.Minute))
+		if r4.Action != ActionSkippedDeduped || r4.Kind != KindMerge {
+			t.Fatalf("round 4 = %+v, want skipped_deduped merge", r4)
+		}
+		if !strings.Contains(r4.Detail, pr.HeadSHA) || !strings.Contains(r4.Detail, t3.Format(time.RFC3339)) {
+			t.Fatalf("round 4 detail = %q, want SHA %q and time %q", r4.Detail, pr.HeadSHA, t3.Format(time.RFC3339))
+		}
+
+		// Round 5 at t0+45m: new head inside window -> dispatched immediately.
+		pr.HeadSHA = "fff000111222"
+		r5 := runAt(pr, fixtureNow.Add(45*time.Minute))
+		if r5.Action != ActionDispatched || r5.Kind != KindMerge {
+			t.Fatalf("round 5 = %+v, want dispatched merge", r5)
+		}
+		if h.promptN != 3 {
+			t.Fatalf("prompt count after round 5 = %d, want 3", h.promptN)
+		}
+	})
+
+	t.Run("window unset (0) dispatches conflicting PR every eligible round", func(t *testing.T) {
+		t.Parallel()
+		cfg, store := liveCfg(t)
+		cfg.DispatchCatchup = "merge"
+		cfg.DispatchCatchupWhen = config.DispatchCatchupWhenConflicts
+		cfg.DispatchCatchupRetry = 0
+
+		h := &scriptHerdr{lists: [][]herdr.Agent{{idleAgent("w2:pC", "w2:tC")}}}
+		pr := catchupFixturePR("DIRTY", "APPROVED", false)
+
+		for round := 1; round <= 2; round++ {
+			doc, err := Run(context.Background(), h, store, cfg, Request{
+				Doc: scan.Document{PRs: []scan.PR{pr}},
+			}, fixtureNow.Add(time.Duration(round)*time.Minute))
+			if err != nil {
+				t.Fatalf("round %d Run() error = %v", round, err)
+			}
+			if len(doc.Results) != 1 || doc.Results[0].Action != ActionDispatched || doc.Results[0].Kind != KindMerge {
+				t.Fatalf("round %d = %+v, want dispatched merge", round, doc.Results)
+			}
+		}
+		if h.promptN != 2 {
+			t.Fatalf("prompt count = %d, want 2", h.promptN)
+		}
+	})
 }

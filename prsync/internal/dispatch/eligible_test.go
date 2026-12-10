@@ -515,6 +515,192 @@ func TestEligibleSkipReasons(t *testing.T) {
 	}
 }
 
+func TestEligibleConflictingCatchupRetryWindow(t *testing.T) {
+	t.Parallel()
+
+	t0 := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	t0Str := t0.Format(time.RFC3339)
+
+	retryCfg := func(retry time.Duration, when, catchup string) config.Config {
+		c := config.Defaults()
+		c.DispatchCatchupRetry = retry
+		c.DispatchCatchupWhen = when
+		c.DispatchCatchup = catchup
+		return c
+	}
+
+	dirtyPR := func(head string) *scan.PR {
+		return prWith(func(p *scan.PR) {
+			p.Unaddressed = false
+			p.BlockingComments = nil
+			p.HeadSHA = head
+			p.MergeStateStatus = "DIRTY"
+			p.Mergeable = "CONFLICTING"
+			p.ReviewDecision = "APPROVED"
+		})
+	}
+
+	tests := []struct {
+		name       string
+		pr         *scan.PR
+		cfg        config.Config
+		st         State
+		req        Request
+		now        time.Time
+		want       string
+		wantDetail string
+	}{
+		{
+			name:       "merge dirty same head inside retry window is deduped",
+			pr:         dirtyPR("abc123"),
+			cfg:        retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:         State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			now:        t0.Add(10 * time.Minute),
+			want:       ActionSkippedDeduped,
+			wantDetail: "recorded abc123 at " + t0Str + ", merge_state=DIRTY",
+		},
+		{
+			name:       "rebase dirty same head inside retry window is deduped",
+			pr:         dirtyPR("abc123"),
+			cfg:        retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "rebase"),
+			st:         State{"acme/widgets#123": {DispatchedHeadSHA: "abc123", DispatchedHeadAt: t0Str}},
+			now:        t0.Add(29*time.Minute + 59*time.Second),
+			want:       ActionSkippedDeduped,
+			wantDetail: "recorded abc123 at " + t0Str + ", merge_state=DIRTY",
+		},
+		{
+			name: "merge BEHIND+CONFLICTING same head inside retry window shows mergeable",
+			pr: prWith(func(p *scan.PR) {
+				p.Unaddressed = false
+				p.BlockingComments = nil
+				p.HeadSHA = "abc123"
+				p.MergeStateStatus = "BEHIND"
+				p.Mergeable = "CONFLICTING"
+				p.ReviewDecision = "APPROVED"
+			}),
+			cfg:        retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:         State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			now:        t0.Add(5 * time.Minute),
+			want:       ActionSkippedDeduped,
+			wantDetail: "recorded abc123 at " + t0Str + ", merge_state=BEHIND, mergeable=CONFLICTING",
+		},
+		{
+			name:       "legacy state without DispatchedMergeAt falls back to DispatchedAt",
+			pr:         dirtyPR("abc123"),
+			cfg:        retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:         State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedAt: t0Str}},
+			now:        t0.Add(15 * time.Minute),
+			want:       ActionSkippedDeduped,
+			wantDetail: "recorded abc123 at " + t0Str + ", merge_state=DIRTY",
+		},
+		{
+			name: "expired DispatchedMergeAt is not kept alive by later comment DispatchedAt",
+			pr:   dirtyPR("abc123"),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st: State{"acme/widgets#123": {
+				DispatchedMergeSHA: "abc123",
+				DispatchedMergeAt:  t0Str,
+				DispatchedAt:       t0.Add(30 * time.Minute).Format(time.RFC3339),
+			}},
+			now:  t0.Add(35 * time.Minute),
+			want: "",
+		},
+		{
+			name: "same head at exact window boundary is eligible again",
+			pr:   dirtyPR("abc123"),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:   State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			now:  t0.Add(30 * time.Minute),
+			want: "",
+		},
+		{
+			name: "same head after window is eligible again",
+			pr:   dirtyPR("abc123"),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:   State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			now:  t0.Add(31 * time.Minute),
+			want: "",
+		},
+		{
+			name: "new head inside retry window is eligible",
+			pr:   dirtyPR("def456"),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:   State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			now:  t0.Add(5 * time.Minute),
+			want: "",
+		},
+		{
+			name: "retry window unset (0) keeps today behavior and dispatches immediately",
+			pr:   dirtyPR("abc123"),
+			cfg:  retryCfg(0, config.DispatchCatchupWhenConflicts, "merge"),
+			st:   State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			now:  t0.Add(1 * time.Minute),
+			want: "",
+		},
+		{
+			name: "force bypasses retry window",
+			pr:   dirtyPR("abc123"),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:   State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			req:  Request{Force: true},
+			now:  t0.Add(5 * time.Minute),
+			want: "",
+		},
+		{
+			name: "rebase record does not dedupe merge inside retry window",
+			pr:   dirtyPR("abc123"),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenConflicts, "merge"),
+			st:   State{"acme/widgets#123": {DispatchedHeadSHA: "abc123", DispatchedHeadAt: t0Str}},
+			now:  t0.Add(5 * time.Minute),
+			want: "",
+		},
+		{
+			name: "non-conflicting BEHIND is not deduped by conflict retry window",
+			pr: prWith(func(p *scan.PR) {
+				p.Unaddressed = false
+				p.BlockingComments = nil
+				p.HeadSHA = "abc123"
+				p.MergeStateStatus = "BEHIND"
+				p.Mergeable = "MERGEABLE"
+				p.ReviewDecision = "APPROVED"
+			}),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenApproved, "merge"),
+			st:   State{"acme/widgets#123": {DispatchedMergeSHA: "abc123", DispatchedMergeAt: t0Str}},
+			now:  t0.Add(5 * time.Minute),
+			want: "",
+		},
+		{
+			name: "non-conflicting UNKNOWN with explicit rebase is not deduped by conflict retry window",
+			pr: prWith(func(p *scan.PR) {
+				p.Unaddressed = false
+				p.BlockingComments = nil
+				p.HeadSHA = "abc123"
+				p.MergeStateStatus = "UNKNOWN"
+				p.Mergeable = "UNKNOWN"
+			}),
+			cfg:  retryCfg(30*time.Minute, config.DispatchCatchupWhenNever, "rebase"),
+			st:   State{"acme/widgets#123": {DispatchedHeadSHA: "abc123", DispatchedHeadAt: t0Str}},
+			req:  Request{Rebase: true},
+			now:  t0.Add(5 * time.Minute),
+			want: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := Candidate{Repo: tc.pr.Repo, Number: tc.pr.Number, PR: tc.pr}
+			got := Evaluate(c, tc.cfg, tc.st, tc.req, tc.now)
+			if got.Action != tc.want {
+				t.Fatalf("action = %q, want %q (detail=%q)", got.Action, tc.want, got.Detail)
+			}
+			if got.Detail != tc.wantDetail {
+				t.Fatalf("detail = %q, want %q", got.Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestParsePR(t *testing.T) {
 	t.Parallel()
 

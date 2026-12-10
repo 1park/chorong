@@ -592,6 +592,39 @@ func TestLoadDispatchCatchupWhen(t *testing.T) {
 	}
 }
 
+func TestLoadDispatchCatchupRetry(t *testing.T) {
+	def := Defaults()
+	if def.DispatchCatchupRetry != 0 {
+		t.Fatalf("default dispatch_catchup_retry = %v, want 0", def.DispatchCatchupRetry)
+	}
+	for body, want := range map[string]time.Duration{
+		"dispatch_catchup_retry=\n":     0,
+		"dispatch_catchup_retry=0\n":    0,
+		"dispatch_catchup_retry=0s\n":   0,
+		"dispatch_catchup_retry= 30m\n": 30 * time.Minute,
+	} {
+		path := filepath.Join(t.TempDir(), "prsync.config")
+		mustWrite(t, path, body)
+		got, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load(%q): %v", body, err)
+		}
+		if got.DispatchCatchupRetry != want {
+			t.Fatalf("Load(%q) DispatchCatchupRetry = %v, want %v", body, got.DispatchCatchupRetry, want)
+		}
+	}
+	neg := Defaults()
+	neg.DispatchCatchupRetry = -time.Second
+	if err := neg.Validate(); err == nil {
+		t.Fatal("Validate(negative DispatchCatchupRetry) = nil, want error")
+	} else {
+		var keyErr *KeyError
+		if !errors.As(err, &keyErr) || keyErr.Key != "dispatch_catchup_retry" {
+			t.Fatalf("Validate error = %v, want KeyError for dispatch_catchup_retry", err)
+		}
+	}
+}
+
 func TestLoadDispatchRerequest(t *testing.T) {
 	def := Defaults()
 	if def.DispatchRerequest != "on" {
@@ -904,6 +937,8 @@ func TestLoadValidationErrors(t *testing.T) {
 		{name: "bad wake before prompt", body: "wake_before_prompt=always\n", key: "wake_before_prompt"},
 		{name: "bad dispatch catchup", body: "dispatch_catchup=squash\n", key: "dispatch_catchup"},
 		{name: "bad dispatch catchup when", body: "dispatch_catchup_when=always\n", key: "dispatch_catchup_when"},
+		{name: "bad dispatch catchup retry", body: "dispatch_catchup_retry=soon\n", key: "dispatch_catchup_retry"},
+		{name: "negative dispatch catchup retry", body: "dispatch_catchup_retry=-5m\n", key: "dispatch_catchup_retry"},
 		{name: "bad dispatch rerequest", body: "dispatch_rerequest=maybe\n", key: "dispatch_rerequest"},
 		{name: "bad park mode", body: "dispatch_park_mode=maybe\n", key: "dispatch_park_mode"},
 		{name: "park mode with nobody to ask", body: "dispatch_park_mode=on\n", key: "dispatch_park_mode"},
