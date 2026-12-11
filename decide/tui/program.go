@@ -651,6 +651,9 @@ func (m *Model) finishList(msg listMsg) (tea.Model, tea.Cmd) {
 // reloaded refreshes an open status view, schedules the next reload,
 // and starts the delivery poll when a delivery became pending.
 func (m *Model) reloaded() (tea.Model, tea.Cmd) {
+	if m.scheduled != nil {
+		m.refreshScheduledList()
+	}
 	if m.mode == modeStatus {
 		if err := m.loadStatus(); err != nil {
 			m.status = err.Error()

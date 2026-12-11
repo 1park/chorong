@@ -37,23 +37,28 @@ func (b *LocalBackend) scheduleMessage(message decide.ScheduledMessage, route st
 	return led.ScheduleMessage(message) //nolint:wrapcheck // storage reports the error
 }
 
-func (b *LocalBackend) dispatchScheduled(message decide.ScheduledMessage) (string, string, error) {
+func (b *LocalBackend) dispatchScheduled(message decide.ScheduledMessage) (decide.ScheduledDispatchResult, error) {
 	if message.Thread == "" {
 		item, err := b.sendAttachAt(message.Forward, Target{Name: message.Recipient, Pane: message.Pane}, message.Text, time.Time{}, nil)
-		status := decide.ScheduledRecorded
-		for _, delivery := range item.Delivery {
-			status = scheduledDeliveryStatus(status, delivery)
+		result := decide.ScheduledDispatchResult{Status: decide.ScheduledRecorded, Thread: item.ID}
+		if len(item.Messages) > 0 {
+			result.MessageAt = item.Messages[0].Time
 		}
-		return status, item.ID, err
+		for _, delivery := range item.Delivery {
+			result.Status = scheduledDeliveryStatus(result.Status, delivery)
+		}
+		return result, err
 	}
 	item, err := b.with(func(led *decide.Ledger) (decide.Item, error) {
 		return led.ComposeScheduledReply(message.Thread, message.Text) //nolint:wrapcheck // ledger names the error
 	})
 	if err != nil {
-		return "", message.Thread, err
+		return decide.ScheduledDispatchResult{Thread: message.Thread}, err
 	}
 	_, status, err := b.deliverReply(item, decide.Config{}, message.Targets, message.Text)
-	return status, item.ID, err
+	return decide.ScheduledDispatchResult{
+		Status: status, Thread: item.ID, MessageAt: item.Messages[len(item.Messages)-1].Time,
+	}, err
 }
 
 func scheduledDeliveryStatus(status string, delivery decide.Delivery) string {

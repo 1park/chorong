@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -103,13 +104,63 @@ func TestScheduleComposerShortcutAndCancel(t *testing.T) {
 			t.Fatalf("want one reservation after %v, got %+v, err = %v", wantDelay, messages, err)
 		}
 		press(t, m, "gl")
-		if view := visibleLine(m.View()); !strings.Contains(view, "pending") || !strings.Contains(view, "hi") {
+		if view := visibleLine(m.View()); !strings.Contains(view, "Pending · scheduled") || !strings.Contains(view, "hi") {
 			t.Fatalf("scheduled view missing reservation:\n%s", view)
 		}
 		press(t, m, "d")
 		if !strings.Contains(visibleLine(m.View()), "No scheduled messages") {
 			t.Fatal("the pending reservation was not canceled")
 		}
+	}
+}
+
+func TestSendLaterPresetNavigation(t *testing.T) {
+	m, led, _ := composerModel(t, composerNote)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	typeDraft(t, m)
+	sendKey(t, m, tea.KeyMsg{Type: tea.KeyCtrlL})
+	press(t, m, "j")
+	sendKey(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	press(t, m, "k")
+	if m.schedule.cursor != 1 || m.schedule.custom != "" {
+		t.Fatalf("preset selection = %+v, want 15m and empty custom input", m.schedule)
+	}
+	press(t, m, "\r")
+	entries, err := led.ScheduledMessages()
+	if err != nil || len(entries) != 1 || !entries[0].At.Equal(now.Add(15*time.Minute)) {
+		t.Fatalf("reservations = %+v, err = %v", entries, err)
+	}
+}
+
+func TestSendLaterCustomTimeUsesSnoozeValidation(t *testing.T) {
+	m, led, _ := composerModel(t, composerNote)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.FixedZone("KST", 9*60*60))
+	m.Now = func() time.Time { return now }
+	m.UTC = true
+	typeDraft(t, m)
+	sendKey(t, m, tea.KeyMsg{Type: tea.KeyCtrlL})
+
+	press(t, m, "jjjkj\r")
+	_, wantErr := decide.ParseSnooze("kj", now.UTC())
+	if m.schedule == nil || m.schedule.custom != "kj" || m.schedule.error != wantErr.Error() {
+		t.Fatalf("invalid custom selection = %+v, want retained input and %v", m.schedule, wantErr)
+	}
+	if entries, err := led.ScheduledMessages(); err != nil || len(entries) != 0 {
+		t.Fatalf("invalid time created reservations = %+v, err = %v", entries, err)
+	}
+	press(t, m, "\x7f\x7fmon 9:00")
+	if m.schedule.error != "" {
+		t.Fatalf("validation error after editing = %q", m.schedule.error)
+	}
+	press(t, m, "\r")
+	want, err := decide.ParseSnooze("mon 9:00", now.UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := led.ScheduledMessages()
+	if err != nil || len(entries) != 1 || !entries[0].At.Equal(want) {
+		t.Fatalf("reservations = %+v, want %v, err = %v", entries, want, err)
 	}
 }
 
@@ -136,10 +187,10 @@ func TestScheduledDispatchClaimBlocksConcurrentPassAndCancel(t *testing.T) {
 	}()
 	go func() {
 		defer close(done)
-		dispatchErr = led.DispatchScheduled(message.At, func(decide.ScheduledMessage) (string, string, error) {
+		dispatchErr = led.DispatchScheduled(message.At, func(decide.ScheduledMessage) (decide.ScheduledDispatchResult, error) {
 			close(started)
 			<-finish
-			return decide.ScheduledDelivered, "thread", nil
+			return decide.ScheduledDispatchResult{Status: decide.ScheduledDelivered, Thread: "thread"}, nil
 		})
 	}()
 	select {
@@ -150,9 +201,9 @@ func TestScheduledDispatchClaimBlocksConcurrentPassAndCancel(t *testing.T) {
 		t.Fatal("dispatch did not claim the message")
 	}
 	second := openLedger(t, dir)
-	if err := second.DispatchScheduled(message.At, func(decide.ScheduledMessage) (string, string, error) {
+	if err := second.DispatchScheduled(message.At, func(decide.ScheduledMessage) (decide.ScheduledDispatchResult, error) {
 		t.Error("a second dispatcher reached delivery")
-		return "", "", nil
+		return decide.ScheduledDispatchResult{}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +246,82 @@ func TestScheduledReplyKeepsRouteAndReportsQueued(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Status != decide.ScheduledQueued || got[0].Result != item.ID {
 		t.Fatalf("reservations = %+v, err = %v", got, err)
 	}
+}
+
+func TestScheduledViewTracksConfirmedDelivery(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	led := openLedger(t, dir)
+	item := mustCreate(t, led, &decide.Item{
+		Owner: "ada", NotifyPane: "agentbus:ada", Question: "thread", Kind: decide.KindRelay,
+		Worker: "bea", WorkerNotifyPane: "agentbus:bea",
+	})
+	now := time.Now()
+	next := 0
+	status := ""
+	b := &LocalBackend{Dir: dir, Now: func() time.Time { return now },
+		BusRun: func(_ context.Context, args []string) ([]byte, error) {
+			if args[0] == "status" {
+				return []byte(status), nil
+			}
+			next++
+			return []byte(fmt.Sprintf("m-%d queued for delivery\n", next)), nil
+		},
+	}
+	at := now.Add(time.Minute)
+	reservation, err := b.scheduleMessage(decide.ScheduledMessage{At: at, Thread: item.ID, Text: "hello"}, decide.RouteBoth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.scheduleMessage(decide.ScheduledMessage{
+		At: at.Add(time.Minute), Recipient: "ada", Pane: "agentbus:ada", Text: "later",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithBackend(b)
+	m.width, m.height = 120, 30
+	press(t, m, "gl")
+	check := func(want string) {
+		t.Helper()
+		if selected := m.scheduled.entries[m.scheduled.cursor]; selected.ID != reservation.ID {
+			t.Fatalf("selected %q after refresh, want %q", selected.Text, reservation.Text)
+		}
+		if view := visibleLine(m.View()); !strings.Contains(view, want) {
+			t.Fatalf("Scheduled missing %q:\n%s", want, view)
+		}
+	}
+	check("Pending · scheduled")
+	now = at
+	if err := b.FollowDue(); err != nil {
+		t.Fatal(err)
+	}
+	sendKeyMsg(t, m, m.listCmd()())
+	check("Queued · awaiting delivery")
+
+	status = "{\"id\":\"m-1\",\"state\":\"delivered\"}\n{\"id\":\"m-2\",\"state\":\"held\"}\n"
+	if err := b.CheckDeliveries(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sendKeyMsg(t, m, m.listCmd()())
+	check("Queued · awaiting delivery")
+
+	other, err := led.Compose(item.ID, "unrelated reply", decide.ViaUI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherAt := other.Messages[len(other.Messages)-1].Time
+	if _, err := led.RecordCompose(item.ID, otherAt, decide.Delivery{
+		Target: "agentbus:ada", BusID: "m-unrelated", Outcome: decide.OutcomeWaiting,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	status = "{\"id\":\"m-2\",\"state\":\"delivered\"}\n"
+	if err := b.CheckDeliveries(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sendKeyMsg(t, m, m.listCmd()())
+	check("Delivered")
 }
 
 func TestScheduledFailureAndNewOptionsNeedManualReview(t *testing.T) {

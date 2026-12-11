@@ -79,27 +79,42 @@ func (m *Model) scheduleKey(key tea.KeyMsg) {
 		}
 		return
 	}
-	p.error = ""
+	customIndex := len(sendDelays)
 	switch key.Type {
 	case tea.KeyUp:
 		p.cursor = max(0, p.cursor-1)
 	case tea.KeyDown, tea.KeyTab:
-		p.cursor = min(len(sendDelays), p.cursor+1)
+		p.cursor = min(customIndex, p.cursor+1)
 	case tea.KeyShiftTab:
 		p.cursor = max(0, p.cursor-1)
 	case tea.KeyBackspace:
-		p.custom = dropLastRune(p.custom)
-	case tea.KeyRunes:
-		if !key.Alt && allPrintableRunes(key.Runes) {
-			p.cursor = len(sendDelays)
-			p.custom += string(key.Runes)
+		if p.cursor == customIndex {
+			p.custom = dropLastRune(p.custom)
+			p.error = ""
 		}
+	case tea.KeyRunes:
+		if key.Alt || !allPrintableRunes(key.Runes) {
+			return
+		}
+		if p.cursor < customIndex {
+			switch key.String() {
+			case "j":
+				p.cursor++
+				return
+			case "k":
+				p.cursor = max(0, p.cursor-1)
+				return
+			}
+		}
+		p.cursor = customIndex
+		p.custom += string(key.Runes)
+		p.error = ""
 	case tea.KeyEnter:
-		now := m.now().In(m.zone())
+		p.error = ""
 		if p.cursor < len(sendDelays) {
-			p.message.At = now.Add(sendDelays[p.cursor])
+			p.message.At = m.now().Add(sendDelays[p.cursor])
 		} else {
-			at, err := decide.ParseSnooze(p.custom, now)
+			at, err := m.parseCustomTime(p.custom)
 			if err != nil {
 				p.error = err.Error()
 				return
@@ -148,8 +163,8 @@ func (m *Model) scheduleLines() []screenLine {
 			text = withCursor(text, len([]rune(text)))
 		}
 		lines = append(lines, scheduleRow(p.cursor == len(sendDelays), "Custom time  "+text),
-			screenLine{text: "↑/↓ choose · Enter schedule · Esc back"},
-			screenLine{text: "Custom time examples  45m, 17:30, 2026-12-31 09:00"})
+			screenLine{text: "↑/↓ or j/k choose · Enter schedule · Esc back"},
+			screenLine{text: "Custom time  " + customTimeExamples})
 	}
 	if p.error != "" {
 		lines = append(lines, screenLine{text: plainText(p.error)})
@@ -176,14 +191,20 @@ func (m *Model) openScheduledList() {
 
 func (m *Model) refreshScheduledList() {
 	list := m.scheduled
+	var selected string
+	if len(list.entries) > 0 {
+		selected = list.entries[list.cursor].ID
+	}
+	var entries []decide.ScheduledMessage
 	led, err := m.scheduler().ledger()
 	if err == nil {
-		list.entries, err = led.ScheduledMessages()
+		entries, err = led.ScheduledMessages()
 	}
 	if err != nil {
 		list.error = err.Error()
 		return
 	}
+	list.entries, list.error = entries, ""
 	slices.SortStableFunc(list.entries, func(a, b decide.ScheduledMessage) int {
 		if a.Status == decide.ScheduledPending && b.Status == decide.ScheduledPending {
 			return a.At.Compare(b.At)
@@ -196,7 +217,13 @@ func (m *Model) refreshScheduledList() {
 		}
 		return b.At.Compare(a.At)
 	})
-	list.cursor = min(list.cursor, max(0, len(list.entries)-1))
+	if i := slices.IndexFunc(list.entries, func(entry decide.ScheduledMessage) bool {
+		return entry.ID == selected
+	}); i >= 0 {
+		list.cursor = i
+	} else {
+		list.cursor = min(list.cursor, max(0, len(list.entries)-1))
+	}
 }
 
 func (m *Model) scheduledListKey(key tea.KeyMsg) {
@@ -209,21 +236,19 @@ func (m *Model) scheduledListKey(key tea.KeyMsg) {
 	case "down", "j":
 		list.cursor = min(max(0, len(list.entries)-1), list.cursor+1)
 	case "r":
-		list.error = ""
 		m.refreshScheduledList()
 	case "d":
 		if len(list.entries) == 0 || list.entries[list.cursor].Status != decide.ScheduledPending {
 			return
 		}
-		list.error = ""
 		led, err := m.scheduler().ledger()
 		if err == nil {
 			err = led.CancelScheduled(list.entries[list.cursor].ID)
 		}
+		m.refreshScheduledList()
 		if err != nil {
 			list.error = err.Error()
 		}
-		m.refreshScheduledList()
 	}
 }
 
@@ -241,7 +266,7 @@ func (m *Model) scheduledListLines() []screenLine {
 		}
 		preview, _, _ := strings.Cut(entry.Text, "\n")
 		rows = append(rows, scheduleRow(i == list.cursor, fmt.Sprintf("%s  %s  %s  %s",
-			entry.At.In(m.zone()).Format("Jan 2 15:04"), entry.Status, target, preview)))
+			scheduledStatusLabel(entry.Status), entry.At.In(m.zone()).Format("Jan 2 15:04"), target, preview)))
 	}
 	lines = append(lines, windowLines(rows, list.cursor, max(1, (m.height-9)/2))...)
 	if len(list.entries) != 0 {
@@ -264,4 +289,25 @@ func (m *Model) scheduledListLines() []screenLine {
 	}
 	lines = append(lines, screenLine{text: "↑/↓ move · d cancel pending · r refresh · Esc back"})
 	return boxLines(lines)
+}
+
+func scheduledStatusLabel(status string) string {
+	switch status {
+	case decide.ScheduledPending:
+		return "Pending · scheduled"
+	case decide.ScheduledDispatching:
+		return "Dispatching"
+	case decide.ScheduledQueued:
+		return "Queued · awaiting delivery"
+	case decide.ScheduledDelivered:
+		return "Delivered"
+	case decide.ScheduledRecorded:
+		return "Recorded locally"
+	case decide.ScheduledFailed:
+		return "Failed"
+	case decide.ScheduledInterrupted:
+		return "Interrupted"
+	default:
+		return status
+	}
 }
