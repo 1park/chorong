@@ -36,6 +36,8 @@ type Options struct {
 	RecipientsTimeout time.Duration
 	// Snoozed opens on the Snoozed folder.
 	Snoozed bool
+	// ScheduleResets optionally looks up reset times by recipient.
+	ScheduleResets func(string) ScheduleResets
 	// Avatars, AvatarDefault, and AvatarMono are the decide config
 	// avatar settings.
 	Avatars       []decide.AvatarRule
@@ -201,6 +203,7 @@ func prepare(opts Options) (*Model, error) {
 	m.OutboxStaleAfter = opts.OutboxStaleAfter
 	m.busOn = opts.Agentbus
 	m.busRun = opts.BusRunner
+	m.scheduleResets = opts.ScheduleResets
 	m.busTimeout = opts.RecipientsTimeout
 	if m.busTimeout <= 0 {
 		m.busTimeout = decide.DefaultBusListTimeout

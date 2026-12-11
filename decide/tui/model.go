@@ -98,6 +98,7 @@ var Folders = []struct {
 type Model struct {
 	schedule          *schedulePicker
 	scheduled         *scheduledList
+	scheduleResets    func(string) ScheduleResets
 	Dir               string
 	Now               func() time.Time
 	Targets           []Target
@@ -2697,11 +2698,18 @@ func (m *Model) navLen() int {
 	if m.hasAsks() {
 		n++
 	}
+	if m.scheduler() != nil {
+		n++
+	}
 	return n
 }
 
 func (m *Model) settingsNavIndex() int {
 	return m.navLen() - 1
+}
+
+func (m *Model) isScheduledNav(i int) bool {
+	return m.scheduler() != nil && i == m.settingsNavIndex()-1
 }
 
 func (m *Model) navSelected(i int) bool {
@@ -2732,6 +2740,8 @@ func (m *Model) navName(i int) string {
 		name = "Outbox"
 	case m.hasAsks() && i == m.asksNavIndex():
 		name = "Asks"
+	case m.isScheduledNav(i):
+		name = "Scheduled"
 	case i == m.settingsNavIndex():
 		name = "Settings"
 	}
@@ -2800,7 +2810,7 @@ func (m *Model) navCountText(i int) (string, bool) {
 	if m.hasAsks() && i == m.asksNavIndex() {
 		return m.asksNavCountText(q)
 	}
-	if i == m.settingsNavIndex() {
+	if m.isScheduledNav(i) || i == m.settingsNavIndex() {
 		return "", false
 	}
 	if i > len(Folders) {

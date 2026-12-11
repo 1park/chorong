@@ -113,6 +113,93 @@ func TestScheduleComposerShortcutAndCancel(t *testing.T) {
 	}
 }
 
+func TestScheduledSidebarOpensReservations(t *testing.T) {
+	m := New(t.TempDir())
+	m.width, m.height = 120, 26
+	led, err := m.scheduler().ledger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = led.ScheduleMessage(decide.ScheduledMessage{
+		At: time.Now().Add(time.Hour), Recipient: "ada", Pane: "p1", Text: "scheduled from inbox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	clickOn(t, m, "Scheduled", 0)
+	if view := visibleLine(m.View()); !strings.Contains(view, "pending") || !strings.Contains(view, "scheduled from inbox") {
+		t.Fatalf("scheduled view missing reservation:\n%s", view)
+	}
+	press(t, m, "d")
+	entries, err := led.ScheduledMessages()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("after cancel: entries = %+v, err = %v", entries, err)
+	}
+	sendKey(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.scheduled != nil || !strings.Contains(visibleLine(m.View()), "[Inbox]") {
+		t.Fatal("Esc did not return to the inbox")
+	}
+}
+
+func TestScheduleUsesRecipientResetTime(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+		down        int
+		delay       time.Duration
+	}{
+		{"five hour", "After 5h reset", 3, 2 * time.Hour},
+		{"weekly", "After weekly reset", 4, 6 * 24 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, led, _ := composerModel(t, composerNote)
+			now := time.Now().Truncate(time.Minute)
+			m.Now = func() time.Time { return now }
+			m.scheduleResets = func(recipient string) ScheduleResets {
+				if recipient != m.Targets[0].Name {
+					t.Fatalf("reset lookup for %q, want %q", recipient, m.Targets[0].Name)
+				}
+				return ScheduleResets{FiveHour: now.Add(2 * time.Hour), Weekly: now.Add(6 * 24 * time.Hour)}
+			}
+			typeDraft(t, m)
+			m.beginSchedule(composerNote)
+			m.Update(m.scheduleResetCmd()())
+			if view := visibleLine(m.View()); !strings.Contains(view, tc.label) {
+				t.Fatalf("picker missing %q:\n%s", tc.label, view)
+			}
+			for range tc.down {
+				sendKey(t, m, tea.KeyMsg{Type: tea.KeyDown})
+			}
+			sendKey(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			entries, err := led.ScheduledMessages()
+			want := now.Add(tc.delay + time.Second)
+			if err != nil || len(entries) != 1 || !entries[0].At.Equal(want) {
+				t.Fatalf("want reservation at %v, got %+v, err = %v", want, entries, err)
+			}
+		})
+	}
+}
+
+func TestScheduleResetLookupPreservesCustomSelection(t *testing.T) {
+	m, _, _ := composerModel(t, composerNote)
+	now := time.Now()
+	m.Now = func() time.Time { return now }
+	m.scheduleResets = func(string) ScheduleResets {
+		return ScheduleResets{FiveHour: now.Add(-time.Minute), Weekly: now.Add(time.Hour)}
+	}
+	typeDraft(t, m)
+	m.beginSchedule(composerNote)
+	cmd := m.scheduleResetCmd()
+	press(t, m, "45m")
+	m.Update(cmd())
+	view := visibleLine(m.View())
+	if strings.Contains(view, "After 5h reset") || !strings.Contains(view, "After weekly reset") || !strings.Contains(view, "> Custom time") {
+		t.Fatalf("picker did not preserve the custom selection or discard the past reset:\n%s", view)
+	}
+}
+
 func TestScheduledDispatchClaimBlocksConcurrentPassAndCancel(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
