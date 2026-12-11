@@ -1342,8 +1342,28 @@ func (m *Model) archiveSelected() error {
 	m.status = "done " + it.ID
 	if m.mode == modeDetail {
 		m.backToList()
+		return m.Reload()
 	}
-	return m.Reload()
+
+	rows, cursor := m.items, m.cursor
+	if err := m.Reload(); err != nil {
+		return err
+	}
+	if m.cursorID() == it.ID {
+		return nil
+	}
+	for _, neighbor := range []int{cursor + 1, cursor - 1} {
+		if neighbor < 0 || neighbor >= len(rows) {
+			continue
+		}
+		id := rows[neighbor].ID
+		if index := slices.IndexFunc(m.items, func(row decide.Item) bool { return row.ID == id }); index >= 0 {
+			m.jumpList(index)
+			return nil
+		}
+	}
+	m.jumpList(cursor)
+	return nil
 }
 
 // archiveHeld reports whether the user has not seen a message that
