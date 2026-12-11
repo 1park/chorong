@@ -298,6 +298,50 @@ func TestInboxTUI_ArchiveSelectsAdjacentRow(t *testing.T) {
 	}
 }
 
+func TestInboxTUI_SnoozeAndApprovalSelectAdjacentRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, keys, class string
+		selected, want    int
+	}{
+		{"snooze middle", "jb\r", decide.ClassRequest, 1, 2},
+		{"snooze last from detail", "Gob\r", decide.ClassRequest, 2, 1},
+		{"approve middle", "jy", decide.ClassApproval, 1, 2},
+		{"decline last", "Gn", decide.ClassApproval, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			led := openLedger(t, dir)
+			now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+			led.SetClock(func() time.Time { return now })
+			var ids []string
+			for i, question := range []string{"first", "second", "third"} {
+				item := inboxTestItem(t, led, &decide.Item{
+					Class: tc.class, Question: question, CreatedAt: now.Add(-time.Duration(i+1) * time.Hour),
+				})
+				ids = append(ids, item.ID)
+			}
+			m := New(dir)
+			m.Now = func() time.Time { return now }
+			if err := m.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			press(t, m, tc.keys)
+			if len(m.items) != 2 || m.mode != modeList {
+				t.Fatalf("after action: %d rows, mode = %d, status = %q", len(m.items), m.mode, m.status)
+			}
+			for _, row := range m.items {
+				if row.ID == ids[tc.selected] {
+					t.Fatalf("removed row %s is still in the inbox", row.ID)
+				}
+			}
+			if got, want := m.cursorID(), ids[tc.want]; got != want {
+				t.Fatalf("after removal cursor = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestInboxTUI_BulkArchiveNotesAndUnreadCount(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
