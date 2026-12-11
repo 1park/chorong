@@ -338,6 +338,14 @@ func TestClaudeQueuedHintIsAnEmptyComposer(t *testing.T) {
 	}
 }
 
+func TestClaudeQueueHintIsNotAnAgyPlaceholder(t *testing.T) {
+	const draft = " Press up to edit queued messages"
+	got, ok := AgyComposerDraftText(agyIdleScreen(">"+draft), EffectivePlaceholders(nil))
+	if !ok || got != draft {
+		t.Fatalf("Agy draft = %q, parsed = %v; want %q", got, ok, draft)
+	}
+}
+
 func agyIdleScreen(lines ...string) string {
 	return "● Done.\n" + testRule + "\n" + strings.Join(lines, "\n") + "\n" + testRule +
 		"\n🤖 Gemini 4 Hydrogen (High) | 💾 89.1K/1.0M (8.5%) | 🌿 (main)\n" +
