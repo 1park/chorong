@@ -120,8 +120,15 @@ press `Ctrl+l` while writing a new message or plain thread reply. Choose
 5, 15, or 30 minutes, or enter a duration or local time such as `17:30`.
 Set `ui.keys["compose.sendLater"]` to change the shortcut.
 
-Press `g` then `l` to open Scheduled messages. Select a pending message
-and press `d` to cancel it before dispatch. Press `r` to refresh the list.
+When `quotapace` has a future reset recorded for the recipient, **After
+5h reset** and **After weekly reset** schedule one second after the
+corresponding reset. The recipient name is the default profile. Set
+`ui.scheduleQuotaProfiles` to map it to a different profile, for example
+`{"dev": "work"}`. For replies with multiple possible recipients, choose a
+delay or a custom time.
+
+Open **Scheduled** in the sidebar or press `g` then `l`. Select a pending
+message and press `d` to cancel it before dispatch. Press `r` to refresh.
 Messages are picked up on the local Decide service's next follow pass,
 even when the Inbox is closed. A queued message was accepted by the
 transport and may still be awaiting delivery. Check failed or interrupted

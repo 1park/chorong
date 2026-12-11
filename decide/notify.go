@@ -284,6 +284,9 @@ type InboxUI struct {
 	ASCIIKeys bool `json:"asciiKeys,omitempty"`
 	// Dashboard configures Status dashboard panel visibility and ordering.
 	Dashboard DashboardUI `json:"dashboard,omitempty"`
+	// ScheduleQuotaProfiles maps recipients to optional quota profiles for
+	// Send Later. An unmapped recipient uses the profile of the same name.
+	ScheduleQuotaProfiles map[string]string `json:"scheduleQuotaProfiles,omitempty"`
 }
 
 const (

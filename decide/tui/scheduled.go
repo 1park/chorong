@@ -12,10 +12,30 @@ import (
 
 type schedulePicker struct {
 	message      decide.ScheduledMessage
+	lookup       string
+	resetFor     string
+	resets       []scheduleResetOption
 	cursor       int
 	custom       string
 	routeWarning string
 	error        string
+}
+
+// ScheduleResets holds the upcoming reset times for one recipient.
+type ScheduleResets struct {
+	FiveHour time.Time
+	Weekly   time.Time
+}
+
+type scheduleResetOption struct {
+	label string
+	at    time.Time
+}
+
+type scheduleResetMsg struct {
+	picker    *schedulePicker
+	recipient string
+	resets    ScheduleResets
 }
 
 type scheduledList struct {
@@ -64,7 +84,52 @@ func (m *Model) beginSchedule(kind composerKind) {
 	case composerReply:
 		message.Thread = m.detail.ID
 	}
-	m.schedule = &schedulePicker{message: message}
+	m.schedule = &schedulePicker{message: message, lookup: m.scheduleRecipient(message)}
+}
+
+func (m *Model) scheduleRecipient(message decide.ScheduledMessage) string {
+	if message.Thread == "" {
+		return message.Recipient
+	}
+	it := m.detail
+	if it != nil && it.ID == message.Thread && !it.HasOtherWorker() && !it.NotifyClosed && len(it.DigestManagers) == 0 {
+		return it.Owner
+	}
+	return ""
+}
+
+func (m *Model) scheduleResetCmd() tea.Cmd {
+	p, lookup := m.schedule, m.scheduleResets
+	if p == nil || p.lookup == "" || lookup == nil {
+		return nil
+	}
+	recipient := p.lookup
+	p.lookup = ""
+	return func() tea.Msg {
+		return scheduleResetMsg{picker: p, recipient: recipient, resets: lookup(recipient)}
+	}
+}
+
+func (m *Model) applyScheduleResets(msg scheduleResetMsg) {
+	p := m.schedule
+	if p == nil || p != msg.picker {
+		return
+	}
+	p.resetFor = msg.recipient
+	customSelected := p.cursor == len(sendDelays)
+	now := m.now()
+	for _, preset := range []scheduleResetOption{
+		{label: "After 5h reset", at: msg.resets.FiveHour},
+		{label: "After weekly reset", at: msg.resets.Weekly},
+	} {
+		if preset.at.After(now) {
+			preset.at = preset.at.Add(time.Second)
+			p.resets = append(p.resets, preset)
+		}
+	}
+	if customSelected {
+		p.cursor += len(p.resets)
+	}
 }
 
 func (m *Model) scheduleKey(key tea.KeyMsg) {
@@ -80,25 +145,33 @@ func (m *Model) scheduleKey(key tea.KeyMsg) {
 		return
 	}
 	p.error = ""
+	customIndex := len(sendDelays) + len(p.resets)
 	switch key.Type {
 	case tea.KeyUp:
 		p.cursor = max(0, p.cursor-1)
 	case tea.KeyDown, tea.KeyTab:
-		p.cursor = min(len(sendDelays), p.cursor+1)
+		p.cursor = min(customIndex, p.cursor+1)
 	case tea.KeyShiftTab:
 		p.cursor = max(0, p.cursor-1)
 	case tea.KeyBackspace:
 		p.custom = dropLastRune(p.custom)
 	case tea.KeyRunes:
 		if !key.Alt && allPrintableRunes(key.Runes) {
-			p.cursor = len(sendDelays)
+			p.cursor = customIndex
 			p.custom += string(key.Runes)
 		}
 	case tea.KeyEnter:
 		now := m.now().In(m.zone())
-		if p.cursor < len(sendDelays) {
+		switch {
+		case p.cursor < len(sendDelays):
 			p.message.At = now.Add(sendDelays[p.cursor])
-		} else {
+		case p.cursor < customIndex:
+			if m.scheduleRecipient(p.message) != p.resetFor {
+				p.error = "The recipient changed. Reopen Send later to refresh the reset times."
+				return
+			}
+			p.message.At = p.resets[p.cursor-len(sendDelays)].at
+		default:
 			at, err := decide.ParseSnooze(p.custom, now)
 			if err != nil {
 				p.error = err.Error()
@@ -143,11 +216,16 @@ func (m *Model) scheduleLines() []screenLine {
 		for i, delay := range sendDelays {
 			lines = append(lines, scheduleRow(i == p.cursor, fmt.Sprintf("%dm", int(delay.Minutes()))))
 		}
+		for i, preset := range p.resets {
+			label := preset.label + "  " + preset.at.In(m.zone()).Format("Jan 2 15:04")
+			lines = append(lines, scheduleRow(len(sendDelays)+i == p.cursor, label))
+		}
+		customSelected := p.cursor == len(sendDelays)+len(p.resets)
 		text := p.custom
-		if p.cursor == len(sendDelays) {
+		if customSelected {
 			text = withCursor(text, len([]rune(text)))
 		}
-		lines = append(lines, scheduleRow(p.cursor == len(sendDelays), "Custom time  "+text),
+		lines = append(lines, scheduleRow(customSelected, "Custom time  "+text),
 			screenLine{text: "↑/↓ choose · Enter schedule · Esc back"},
 			screenLine{text: "Custom time examples  45m, 17:30, 2026-12-31 09:00"})
 	}
