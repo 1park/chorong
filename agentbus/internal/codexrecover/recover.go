@@ -27,12 +27,15 @@ type Request struct {
 
 var errThreadBusy = errors.New("thread is active or not confirmed idle")
 
+// ErrBindingChanged means the enrolled session cannot be continued safely.
+var ErrBindingChanged = errors.New("managed enrollment changed")
+
 type observed struct {
 	id, status string
 }
 
 // advance reports transitions into a failed turn. The watch loop uses
-// the first observation after attachment or lost connectivity as a baseline.
+// the first observation after attachment as a baseline.
 func (o *observed) advance(t thread) string {
 	next := observed{}
 	if len(t.Turns) != 0 {
@@ -69,14 +72,26 @@ func Run(ctx context.Context, req Request) error {
 
 func (r Request) watch(ctx context.Context) error {
 	var cursor observed
-	var initialized bool
+	var lastObservation time.Time
 	var pending string
+	verifyIdentity := true
 	delay := observeInterval
 	for {
+		sampledAt := time.Now()
 		client, t, err := r.observe(ctx)
+		if err == nil && verifyIdentity {
+			err = r.confirmAccount(ctx, client)
+			if err != nil {
+				_ = client.conn.Close()
+			}
+		}
+		if errors.Is(err, ErrBindingChanged) {
+			return err
+		}
 		if err != nil {
-			initialized = false
-			pending = ""
+			// Keep the last confirmed observation and any captured
+			// failure. A missing sample is not a new baseline.
+			verifyIdentity = true
 			r.Report("observation unavailable: " + err.Error())
 			if err := wait(ctx, delay); err != nil {
 				return err
@@ -84,11 +99,12 @@ func (r Request) watch(ctx context.Context) error {
 			delay = min(delay*2, time.Minute)
 			continue
 		}
+		verifyIdentity = false
 		delay = observeInterval
-		if id := cursor.advance(t); initialized && id != "" {
+		if id := cursor.advance(t); id != "" && t.failureObservedSince(lastObservation) {
 			pending = id
 		}
-		initialized = true
+		lastObservation = sampledAt
 		if pending == "" {
 			_ = client.conn.Close()
 		} else {
@@ -96,8 +112,7 @@ func (r Request) watch(ctx context.Context) error {
 			_ = client.conn.Close()
 			if errors.Is(err, errThreadBusy) {
 				// The status snapshot can predate the latest-turn page.
-				// Keep observing this exact failure until it becomes idle
-				// or a new turn supersedes it.
+				// Keep observing the same failure until the thread is idle.
 				if err := wait(ctx, delay); err != nil {
 					return err
 				}
@@ -107,17 +122,49 @@ func (r Request) watch(ctx context.Context) error {
 				r.Report("turn " + pending + " held until " + hold.reset.UTC().Format(time.RFC3339))
 				err = r.waitForReadiness(ctx, hold, pending)
 			}
+			if errors.Is(err, ErrBindingChanged) {
+				return err
+			}
 			if err != nil && ctx.Err() == nil {
 				r.Report("manual resume for turn " + pending + ": " + err.Error())
 			}
 			pending = ""
-			// Another turn might have been submitted while the watcher
-			// was waiting. Prime from current state before observing again.
-			initialized = false
+			// Other turns may have been submitted during the wait.
+			lastObservation = time.Time{}
+			verifyIdentity = true
 		}
 		if err := wait(ctx, delay); err != nil {
 			return err
 		}
+	}
+}
+
+func (t thread) failureObservedSince(previous time.Time) bool {
+	if previous.IsZero() || len(t.Turns) == 0 {
+		return false
+	}
+	// App Server timestamps have second precision. The same second
+	// is ambiguous and does not prove the failure followed the sample.
+	completed := time.Unix(t.Turns[len(t.Turns)-1].CompletedAt, 0)
+	return completed.After(previous.Truncate(time.Second))
+}
+
+func (r Request) confirmAccount(ctx context.Context, client *rpc) error {
+	snapshot, err := client.quota(ctx)
+	if err != nil {
+		return err
+	}
+	return r.checkAccount(snapshot.AccountID)
+}
+
+func (r Request) checkAccount(id string) error {
+	switch {
+	case id == "":
+		return errors.New("quota account is not confirmed")
+	case id != r.Account:
+		return fmt.Errorf("%w: quota account changed", ErrBindingChanged)
+	default:
+		return nil
 	}
 }
 
@@ -152,6 +199,9 @@ func (r Request) capture(ctx context.Context, client *rpc, t thread, id string) 
 	}
 	snapshot, err := client.quota(ctx)
 	if err != nil {
+		return fence{}, err
+	}
+	if err := r.checkAccount(snapshot.AccountID); err != nil {
 		return fence{}, err
 	}
 	return capture(snapshot, r.Account, r.Bucket, now)
@@ -214,7 +264,7 @@ func (r Request) waitForReadiness(ctx context.Context, hold fence, id string) er
 func (r Request) checkReady(ctx context.Context, hold fence, id string) (retry bool, err error) {
 	client, t, err := r.observe(ctx)
 	if err != nil {
-		return true, err
+		return !errors.Is(err, ErrBindingChanged), err
 	}
 	defer client.conn.Close() //nolint:errcheck // only closes the local observer
 	if err := t.matchTerminalFailure(id); err != nil {
@@ -227,8 +277,8 @@ func (r Request) checkReady(ctx context.Context, hold fence, id string) (retry b
 	if err != nil {
 		return true, err
 	}
-	if snapshot.AccountID != hold.account {
-		return false, errors.New("quota account changed")
+	if err := r.checkAccount(snapshot.AccountID); err != nil {
+		return !errors.Is(err, ErrBindingChanged), err
 	}
 	if err := hold.ready(snapshot, time.Now()); err != nil {
 		return true, err
@@ -237,7 +287,7 @@ func (r Request) checkReady(ctx context.Context, hold fence, id string) (retry b
 		return true, err
 	}
 	if err := r.Check(ctx, true); err != nil {
-		return true, err
+		return !errors.Is(err, ErrBindingChanged), err
 	}
 	key := r.Account + "\x00" + r.Thread + "\x00" + id
 	if err := claim(r.StateDir, key); err != nil {

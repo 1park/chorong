@@ -162,7 +162,7 @@ func (c *rpc) readThread(ctx context.Context, id string) (thread, error) {
 		return thread{}, err
 	}
 	if result.Thread.ID != id {
-		return thread{}, errors.New("server returned a different thread")
+		return thread{}, fmt.Errorf("%w: server returned a different thread", ErrBindingChanged)
 	}
 	var recent struct {
 		Data []turn `json:"data"`

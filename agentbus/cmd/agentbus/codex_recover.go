@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -40,7 +41,11 @@ func cmdCodexRecover(ctx context.Context, args, env []string, stdout, stderr io.
 	req.StateDir = filepath.Join(state, "codex-recovery")
 	ad := &herdr.Adapter{Env: env, HoldScrolledPanes: true}
 	req.Check = func(ctx context.Context, readiness bool) error {
-		return ad.CheckManagedCodex(ctx, handle, req.Thread, req.Socket, readiness)
+		err := ad.CheckManagedCodex(ctx, handle, req.Thread, req.Socket, readiness)
+		if errors.Is(err, herdr.ErrManagedCodexBinding) {
+			return errors.Join(codexrecover.ErrBindingChanged, err)
+		}
+		return err
 	}
 	req.Report = func(status string) { fmt.Fprintln(stdout, status) }
 	if err := codexrecover.Run(ctx, req); err != nil {

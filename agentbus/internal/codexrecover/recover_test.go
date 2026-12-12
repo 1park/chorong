@@ -145,43 +145,25 @@ func TestRecoveryReadsMixedHistory(t *testing.T) {
 }
 
 func TestWatch(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("local Unix socket ownership verification requires Darwin or Linux")
-	}
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "s")
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reads, checks atomic.Int64
+	var reads, checks, bindingChecks atomic.Int64
 	var reset atomic.Int64
 	var queueBusy, draft atomic.Bool
-	upgrader := websocket.Upgrader{}
-	server := &http.Server{
-		ReadHeaderTimeout: time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			conn, err := upgrader.Upgrade(w, r, nil)
-			if err != nil {
-				t.Errorf("upgrade: %v", err)
-				return
-			}
-			defer conn.Close() //nolint:errcheck // socket closes at fixture shutdown
-			serveFixture(t, conn, &reads, &reset, &queueBusy)
-		}),
-	}
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(func() { _ = server.Close() })
+	path := watchFixtureSocket(t, func(conn *websocket.Conn) {
+		serveFixture(t, conn, &reads, &reset, &queueBusy)
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	var reports []string
 	req := Request{
 		Socket: path, Account: "account", Bucket: "codex", Thread: "thread",
-		StateDir: filepath.Join(dir, "state"), Watch: true,
+		StateDir: filepath.Join(t.TempDir(), "state"), Watch: true,
 		Check: func(_ context.Context, readiness bool) error {
+			if !readiness {
+				switch bindingChecks.Add(1) {
+				case 2, 4:
+					return errors.New("simulated temporary observation outage")
+				}
+			}
 			if readiness {
 				checks.Add(1)
 				if draft.Load() {
@@ -200,8 +182,10 @@ func TestWatch(t *testing.T) {
 	if err := Run(ctx, req); !errors.Is(err, context.Canceled) {
 		t.Fatalf("watch returned %v, status %v", err, reports)
 	}
-	if len(reports) != 2 || !strings.Contains(reports[0], "target held until") ||
-		!strings.Contains(reports[1], "target ready for manual resume") || checks.Load() != 1 {
+	if len(reports) != 4 || !strings.Contains(reports[0], "observation unavailable") ||
+		!strings.Contains(reports[1], "observation unavailable") ||
+		!strings.Contains(reports[2], "target held until") ||
+		!strings.Contains(reports[3], "target ready for manual resume") || checks.Load() != 1 {
 		t.Fatalf("reports=%v checks=%d", reports, checks.Load())
 	}
 	hold := fence{
@@ -211,7 +195,7 @@ func TestWatch(t *testing.T) {
 	if _, err := req.checkReady(context.Background(), hold, "target"); !errors.Is(err, errClaimed) {
 		t.Fatalf("restarted watcher readiness = %v", err)
 	}
-	req.StateDir = filepath.Join(dir, "held")
+	req.StateDir = filepath.Join(t.TempDir(), "held")
 	queueBusy.Store(true)
 	if retry, err := req.checkReady(context.Background(), hold, "target"); !retry || err == nil {
 		t.Fatalf("temporarily busy queue = %v, %v", retry, err)
@@ -227,7 +211,70 @@ func TestWatch(t *testing.T) {
 	}
 }
 
-func serveFixture(t *testing.T, conn *websocket.Conn, reads, reset *atomic.Int64, queueBusy *atomic.Bool) {
+func watchFixtureSocket(t *testing.T, serve func(*websocket.Conn)) string {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("local Unix socket ownership verification requires Darwin or Linux")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "s")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrader := websocket.Upgrader{}
+	server := &http.Server{
+		ReadHeaderTimeout: time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Errorf("upgrade: %v", err)
+				return
+			}
+			defer conn.Close() //nolint:errcheck // socket closes at fixture shutdown
+			serve(conn)
+		}),
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return path
+}
+
+func TestWatchReconnectRejectsAccountChange(t *testing.T) {
+	var reads, checks atomic.Int64
+	var reset atomic.Int64
+	path := watchFixtureSocket(t, func(conn *websocket.Conn) {
+		serveFixture(t, conn, &reads, &reset, new(atomic.Bool), func() string {
+			if reads.Load() > 1 {
+				return "other"
+			}
+			return "account"
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var reports []string
+	err := Run(ctx, Request{
+		Socket: path, Account: "account", Bucket: "codex", Thread: "thread",
+		StateDir: t.TempDir(), Watch: true,
+		Check: func(context.Context, bool) error {
+			if checks.Add(1) == 2 {
+				return errors.New("temporary observation outage")
+			}
+			return nil
+		},
+		Report: func(status string) { reports = append(reports, status) },
+	})
+	if !errors.Is(err, ErrBindingChanged) || len(reports) != 1 ||
+		!strings.Contains(reports[0], "observation unavailable") {
+		t.Fatalf("reconnected to a different account: err=%v reports=%v", err, reports)
+	}
+}
+
+func serveFixture(t *testing.T, conn *websocket.Conn, reads, reset *atomic.Int64, queueBusy *atomic.Bool, accounts ...func() string) {
 	t.Helper()
 	for {
 		var request struct {
@@ -291,7 +338,9 @@ func serveFixture(t *testing.T, conn *websocket.Conn, reads, reset *atomic.Int64
 			}
 		case "account/rateLimits/read":
 			now := time.Now().Unix()
-			reset.CompareAndSwap(0, now+2)
+			if reads.Load() >= 3 {
+				reset.CompareAndSwap(0, now+2)
+			}
 			b := bucket{
 				ID: "codex", Primary: &window{new(int64(100)), 300, reset.Load()},
 				Secondary: &window{new(int64(20)), 10080, now + 604800},
@@ -302,7 +351,11 @@ func serveFixture(t *testing.T, conn *websocket.Conn, reads, reset *atomic.Int64
 				b.Primary = &window{new(int64(0)), 300, reset.Load() + 18000}
 				b.Reached = ""
 			}
-			result = limits{AccountID: "account", Allowed: &ready, Buckets: map[string]bucket{"codex": b}}
+			account := "account"
+			if len(accounts) > 0 {
+				account = accounts[0]()
+			}
+			result = limits{AccountID: account, Allowed: &ready, Buckets: map[string]bucket{"codex": b}}
 		case "thread/queue/list":
 			data := []string{}
 			if queueBusy.Load() {
@@ -316,5 +369,36 @@ func serveFixture(t *testing.T, conn *websocket.Conn, reads, reset *atomic.Int64
 		if conn.WriteJSON(map[string]any{"id": request.ID, "result": result}) != nil {
 			return
 		}
+	}
+}
+
+func TestRecoveryAfterReconnectRejectsChangedIdentityAndOlderFailure(t *testing.T) {
+	r := Request{Account: "account"}
+	if err := r.checkAccount("account"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.checkAccount("other"); !errors.Is(err, ErrBindingChanged) {
+		t.Fatalf("different account: %v", err)
+	}
+	if err := r.checkAccount(""); err == nil || errors.Is(err, ErrBindingChanged) {
+		t.Fatalf("unknown identity should stay unverified: %v", err)
+	}
+	var recovered thread
+	if err := json.Unmarshal([]byte(mixedHistory), &recovered); err != nil {
+		t.Fatal(err)
+	}
+	prior := time.Unix(200, 500_000_000)
+	failed := &recovered.Turns[len(recovered.Turns)-1]
+	failed.CompletedAt = 199
+	if recovered.failureObservedSince(prior) {
+		t.Fatal("reconnect accepted a failure older than the last good sample")
+	}
+	failed.CompletedAt = 200
+	if recovered.failureObservedSince(prior) {
+		t.Fatal("reconnect accepted an ambiguous same-second failure")
+	}
+	failed.CompletedAt = 201
+	if recovered.failureObservedSince(time.Time{}) || !recovered.failureObservedSince(prior) {
+		t.Fatal("failure eligibility must be fenced by a prior good sample, at wire precision")
 	}
 }
