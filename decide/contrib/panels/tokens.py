@@ -1,9 +1,4 @@
-"""Write the decide 'tokens' Chart panel from quotapace and Claude Code logs.
-
-Intended for cron: builds daily cumulative usage for the current month with a
-projection to the configured monthly limit and crossing date, then updates the
-panel via ``decide panel set``.
-"""
+"""Write Claude or Codex token usage panels from quotapace and local logs."""
 
 from __future__ import annotations
 
@@ -30,6 +25,13 @@ _DEFAULT_UNIT = "tokens"
 _DEFAULT_PANEL_ID = "tokens"
 _DEFAULT_TITLE = "Tokens"
 _DEFAULT_SOURCE = "tokens.sh"
+_CODEX_PANEL_ID = "codex-tokens"
+_CODEX_QUOTA_SOURCES = ("codex-session", "plugin:codex")
+# Match the quotapace status default.
+_CODEX_QUOTA_FRESHNESS = dt.timedelta(hours=6)
+_CODEX_TIMESTAMP = re.compile(
+    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)"
+)
 
 
 def resolve_limit(raw: str | None, environ: Mapping[str, str]) -> float:
@@ -179,6 +181,14 @@ def _select_quotapace_window(
     return None
 
 
+def _codex_quota_reading(win: Mapping[str, Any]) -> bool:
+    latest = win.get("latest")
+    return (
+        isinstance(latest, dict)
+        and latest.get("source") in _CODEX_QUOTA_SOURCES
+    )
+
+
 def quotapace_crossing_at(
     status: Mapping[str, Any] | None,
     window: str = "",
@@ -201,7 +211,14 @@ def quotapace_crossing_at(
         windows = prof.get("windows")
         if not isinstance(windows, list):
             continue
-        selected = _select_quotapace_window(windows, window)
+        selected = _select_quotapace_window(
+            [
+                w
+                for w in windows
+                if isinstance(w, dict) and not _codex_quota_reading(w)
+            ],
+            window,
+        )
         if not selected:
             continue
         proj = selected.get("projection")
@@ -328,6 +345,176 @@ def read_daily_tokens(
     return daily
 
 
+def _codex_total(usage: Any) -> int | None:
+    total = usage.get("total_tokens") if isinstance(usage, dict) else None
+    return total if type(total) is int and total >= 0 else None
+
+
+def _codex_event_time(value: Any) -> dt.datetime | None:
+    match = (
+        _CODEX_TIMESTAMP.fullmatch(value) if isinstance(value, str) else None
+    )
+    if match is None:
+        return None
+    seconds, fraction, offset = match.groups()
+    # Python 3.9 only parses fractional precision of three or six digits.
+    micros = (fraction or "")[:6].ljust(6, "0")
+    return parse_rfc3339(f"{seconds}.{micros}{offset}")
+
+
+def _read_codex_rollout(
+    path: pathlib.Path,
+    threads: dict[str, set[tuple[dt.datetime, int, int]]],
+    forks: dict[str, tuple[dt.datetime, str]],
+) -> None:
+    events: set[tuple[dt.datetime, int, int]] | None = None
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if (
+                    '"session_meta"' not in line
+                    and '"token_count"' not in line
+                ):
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(item, dict) or not isinstance(
+                    item.get("payload"), dict
+                ):
+                    continue
+                payload = item["payload"]
+                at = _codex_event_time(item.get("timestamp"))
+                if at is None:
+                    continue
+                if events is None and item.get("type") == "session_meta":
+                    thread = payload.get("id")
+                    if not isinstance(thread, str) or not thread:
+                        return
+                    events = threads.setdefault(thread, set())
+                    parent = payload.get("forked_from_id")
+                    history = payload.get("history_base")
+                    if isinstance(history, dict):
+                        parent = history.get("thread_id") or parent
+                    if isinstance(parent, str) and parent:
+                        fork = (at, parent)
+                        forks[thread] = min(fork, forks.get(thread, fork))
+                if (
+                    events is None
+                    or item.get("type") != "event_msg"
+                    or payload.get("type") != "token_count"
+                ):
+                    continue
+                info = payload.get("info")
+                if not isinstance(info, dict):
+                    continue
+                total = _codex_total(info.get("total_token_usage"))
+                if total is not None:
+                    last = _codex_total(info.get("last_token_usage")) or 0
+                    events.add((at, total, last))
+    except OSError:
+        return
+
+
+def read_codex_daily_tokens(
+    home: pathlib.Path, now: dt.datetime
+) -> dict[dt.date, int]:
+    """Aggregate supported local Codex token-count changes by UTC day."""
+    month_start = now.date().replace(day=1)
+    threads: dict[str, set[tuple[dt.datetime, int, int]]] = {}
+    forks: dict[str, tuple[dt.datetime, str]] = {}
+    for directory in ("sessions", "archived_sessions"):
+        for path in (home / directory).rglob("rollout-*.jsonl"):
+            _read_codex_rollout(path, threads, forks)
+
+    daily: dict[dt.date, int] = {}
+    for thread, events in threads.items():
+        fork_at, parent = forks.get(thread, (None, ""))
+        parent_events = threads.get(parent, set())
+        previous_total = 0
+        previous_day = None
+        for event in sorted(events):
+            at, total, last = event
+            if at > now:
+                break
+            day = at.date()
+            delta = total - previous_total
+            tokens = 0
+            if 0 < delta and previous_day == day:
+                tokens = delta
+            elif 0 < last <= delta and previous_day is not None:
+                tokens = last
+            elif total == last and delta != 0:
+                tokens = total
+            # Copied history establishes the child's baseline without adding usage.
+            copied = (
+                fork_at is not None and at < fork_at
+            ) or event in parent_events
+            if tokens and day >= month_start and not copied:
+                daily[day] = daily.get(day, 0) + tokens
+            previous_total, previous_day = total, day
+    return daily
+
+
+def build_codex_list(
+    daily: Mapping[dt.date, int],
+    status: Mapping[str, Any] | None,
+    profile: str,
+    now: dt.datetime,
+) -> dict[str, Any]:
+    """List account-quota readings separately from the local UTC daily counts."""
+    quota: dict[str, str] = {}
+    profiles = (status or {}).get("profiles")
+    if isinstance(profiles, list):
+        for entry in profiles:
+            if not isinstance(entry, dict) or entry.get("profile") != profile:
+                continue
+            windows = entry.get("windows")
+            if not isinstance(windows, list):
+                continue
+            for win in windows:
+                if (
+                    not isinstance(win, dict)
+                    or win.get("window") not in ("5h", "7d")
+                    or not _codex_quota_reading(win)
+                ):
+                    continue
+                latest = win["latest"]
+                observed = _codex_event_time(latest.get("at"))
+                reset = _codex_event_time(latest.get("resetsAt"))
+                percent = latest.get("percent")
+                if (
+                    observed is not None
+                    and now - _CODEX_QUOTA_FRESHNESS <= observed <= now
+                    and reset is not None
+                    and now < reset
+                    and type(percent) in (int, float)
+                    and 0 <= percent <= 100
+                ):
+                    quota[win["window"]] = f"{percent:g}% used"
+
+    rows = [
+        {
+            "label": f"Account quota · {window}",
+            "value": quota.get(window, "No data"),
+        }
+        for window in ("5h", "7d")
+    ]
+    rows += [
+        {
+            "label": f"{day.isoformat()} UTC",
+            "value": f"{daily[day]:,} local tokens",
+        }
+        for day in sorted(daily, reverse=True)
+    ]
+    if not daily:
+        rows.append(
+            {"label": "Local usage (UTC)", "value": "No data this month"}
+        )
+    return {"rows": rows}
+
+
 def _linear_crossing_at(
     series: Sequence[dict[str, Any]],
     limit: float,
@@ -422,6 +609,7 @@ def write_panel(
     data: Mapping[str, Any],
     stale_after: str,
     source: str,
+    kind: str = "Chart",
 ) -> None:
     """Invoke ``decide panel set`` with panel data JSON on stdin."""
     cmd = [decide_bin]
@@ -435,7 +623,7 @@ def write_panel(
             "--title",
             title,
             "--kind",
-            "Chart",
+            kind,
             "--file",
             "-",
             "--stale-after",
@@ -454,7 +642,10 @@ def write_panel(
 
 def _build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Write a decide Chart panel for monthly token usage."
+        description="Write a Decide token usage panel for Claude or Codex."
+    )
+    parser.add_argument(
+        "--provider", choices=("claude", "codex"), default="claude"
     )
     parser.add_argument(
         "--limit",
@@ -473,12 +664,10 @@ def _build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--panel-id",
-        default=environ.get("DECIDE_TOKENS_PANEL_ID", _DEFAULT_PANEL_ID),
-        help="Decide panel ID (default: tokens).",
+        help="Decide panel ID (default: tokens for Claude, codex-tokens for Codex).",
     )
     parser.add_argument(
         "--title",
-        default=environ.get("DECIDE_TOKENS_TITLE") or None,
         help="Override panel title.",
     )
     parser.add_argument(
@@ -499,7 +688,7 @@ def _build_parser(environ: Mapping[str, str]) -> argparse.ArgumentParser:
     parser.add_argument(
         "--logs-dir",
         default=None,
-        help="Claude Code projects directory (default: ~/.claude/projects).",
+        help="Override Claude projects directory or Codex home (CODEX_HOME or ~/.codex).",
     )
     parser.add_argument(
         "--quotapace-bin",
@@ -539,8 +728,9 @@ def main(
     args = parser.parse_args(argv)
 
     try:
-        limit = resolve_limit(args.limit, env)
         stale_after = double_duration(args.interval)
+        if args.provider == "claude":
+            limit = resolve_limit(args.limit, env)
     except ValueError as err:
         print(f"tokens: {err}", file=sys.stderr)
         return 2
@@ -552,32 +742,57 @@ def main(
         print(f"tokens: invalid --now timestamp {args.now!r}", file=sys.stderr)
         return 2
 
-    usage = fetch_claude_usage(args.quotapace_bin)
-    qp_status = fetch_quotapace_status(args.quotapace_bin, args.profile)
-    qp_cross = quotapace_crossing_at(
-        qp_status, window=args.quotapace_window, now=now
-    )
-
-    logs_dir = (
-        pathlib.Path(args.logs_dir) if args.logs_dir else default_logs_dir(env)
-    )
-    today = now.date()
-    daily = read_daily_tokens(logs_dir, today.year, today.month, today)
-    data = build_chart_data(
-        daily,
-        limit=limit,
-        unit=args.unit,
-        today=today,
-        now=now,
-        qp_crossing=qp_cross,
-    )
-    title = build_title(args.title, usage)
+    if args.provider == "codex":
+        profile = args.profile or "codex"
+        status = fetch_quotapace_status(args.quotapace_bin, profile)
+        home = (
+            args.logs_dir
+            or env.get("CODEX_HOME")
+            or str(pathlib.Path(env.get("HOME") or "~") / ".codex")
+        )
+        data = build_codex_list(
+            read_codex_daily_tokens(pathlib.Path(home).expanduser(), now),
+            status,
+            profile,
+            now,
+        )
+        title = args.title or "Codex Tokens"
+        panel_id = args.panel_id or _CODEX_PANEL_ID
+        kind = "List"
+    else:
+        usage = fetch_claude_usage(args.quotapace_bin)
+        qp_status = fetch_quotapace_status(args.quotapace_bin, args.profile)
+        qp_cross = quotapace_crossing_at(
+            qp_status, window=args.quotapace_window, now=now
+        )
+        logs_dir = (
+            pathlib.Path(args.logs_dir)
+            if args.logs_dir
+            else default_logs_dir(env)
+        )
+        today = now.date()
+        daily = read_daily_tokens(logs_dir, today.year, today.month, today)
+        data = build_chart_data(
+            daily,
+            limit=limit,
+            unit=args.unit,
+            today=today,
+            now=now,
+            qp_crossing=qp_cross,
+        )
+        title = build_title(
+            args.title or env.get("DECIDE_TOKENS_TITLE"), usage
+        )
+        panel_id = args.panel_id or env.get(
+            "DECIDE_TOKENS_PANEL_ID", _DEFAULT_PANEL_ID
+        )
+        kind = "Chart"
 
     if args.dry_run:
         payload = {
-            "id": args.panel_id,
+            "id": panel_id,
             "title": title,
-            "kind": "Chart",
+            "kind": kind,
             "data": data,
             "staleAfter": stale_after,
             "source": args.source,
@@ -589,11 +804,12 @@ def main(
         write_panel(
             decide_bin=args.decide_bin,
             remote=args.remote,
-            panel_id=args.panel_id,
+            panel_id=panel_id,
             title=title,
             data=data,
             stale_after=stale_after,
             source=args.source,
+            kind=kind,
         )
     except (OSError, subprocess.CalledProcessError) as err:
         print(f"tokens: decide panel set failed: {err}", file=sys.stderr)

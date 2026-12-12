@@ -37,6 +37,30 @@ Key flags / environment variables:
 | `--logs-dir`                            | Override Claude projects directory             | `~/.claude`  |
 | `--dry-run`                             | Print panel JSON instead of calling `decide`   | false        |
 
+Run `tokens.sh --provider codex --profile codex-chorong` to write the
+separate `Codex Tokens` list (`codex-tokens`). The profile defaults to
+`codex` and can also be set with `DECIDE_TOKENS_PROFILE`.
+
+- The 5-hour and 7-day account rows use the named profile from
+  `quotapace status --json`. Keep that profile populated with your
+  existing Codex collector. Readings with source `plugin:codex` or
+  `codex-session` are supported. A reading must be at most six hours old
+  and its actual account reset must be in the future. A window without a
+  valid reading shows `No data`.
+- Local usage lists daily recorded token totals for the current UTC month
+  from active and archived Codex rollouts. The default log root is
+  `$CODEX_HOME` or `~/.codex`. Use `--logs-dir` to select a single Codex
+  home. These counts reflect the rollouts on that machine and can be partial.
+- Repeated snapshots and copies are counted once. Copied fork history
+  establishes the inherited baseline. A counter change within one UTC
+  day can use the cumulative delta. Across days only the reported latest
+  increment is attributable to the new day when a prior counter exists.
+  Unknown initial or reset baselines, unassignable deltas and activity
+  missing from rollouts are omitted. Days with no measured usage have
+  no row. An empty month shows `No data this month`.
+- `--panel-id` and `--title` can override the Codex defaults. No
+  monthly limit is required for this panel.
+
 ### `agent-memory.sh`
 
 Writes two panels: a `Table` (`agent-memory`) of matching agent
@@ -68,6 +92,9 @@ Make sure `PATH` in crontab includes where `decide`, `quotapace`, and
 
   # Every 30 minutes: update the monthly token usage Chart (staleAfter=1h).
   */30 * * * * /path/to/devtools/decide/contrib/panels/tokens.sh --interval 30m
+
+  # Every 30 minutes: update the Codex panel from your named profile.
+  */30 * * * * /path/to/devtools/decide/contrib/panels/tokens.sh --provider codex --profile codex-chorong
 
   # Every minute: update the agent memory Table and Gauge (staleAfter=2m).
   * * * * * /path/to/devtools/decide/contrib/panels/agent-memory.sh --interval 1m --max 16Gi

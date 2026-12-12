@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cron panel writer for coding-agent monthly token usage (Chart).
+# Cron panel writer for Claude and Codex token usage.
 set -eu
 
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

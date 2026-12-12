@@ -36,6 +36,10 @@ if [ "${1:-}" = "collect" ]; then
   printf '%s\n' '{"planName":"Team","fiveHour":14,"sevenDay":42,"fiveHourResetAt":"2026-11-26T17:00:00Z","sevenDayResetAt":"2026-11-30T23:00:00Z"}'
   exit 0
 fi
+if [ "${4:-}" = "codex-test" ]; then
+  printf '%s\n' '{"profiles":[{"profile":"codex-test","windows":[{"window":"5h","state":"green","latest":{"source":"plugin:codex","percent":12.5,"at":"2026-11-26T11:00:00Z","resetsAt":"2026-11-26T15:00:00Z"}},{"window":"7d","state":"missing","latest":{"source":"codex-session","percent":88,"at":"2026-11-26T05:00:00Z","resetsAt":"2026-11-30T00:00:00Z"}}]}]}'
+  exit 3
+fi
 cat <<'JSON'
 {
   "version": 1,
@@ -82,6 +86,18 @@ PATH="$FAKE_BIN:$PATH" \
   --limit 1000000 \
   --interval 30m \
   --now "2026-11-26T12:00:00Z"
+
+# --- Codex writes a separate List through the same Decide CLI ---
+CODEX_HOME="$TMP_ROOT/codex"
+export CODEX_HOME
+mkdir -p "$CODEX_HOME/sessions/2026/11/26"
+cat >"$CODEX_HOME/sessions/2026/11/26/rollout-fixture.jsonl" <<'EOF'
+{"type":"session_meta","timestamp":"2026-11-26T09:00:00Z","payload":{"id":"codex-fixture"}}
+{"type":"event_msg","timestamp":"2026-11-26T10:00:00.123456789Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":1500},"last_token_usage":{"total_tokens":1500}}}}
+{"type":"event_msg","timestamp":"2026-11-26T11:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":1500},"last_token_usage":{"total_tokens":1500}}}}
+EOF
+PATH="$FAKE_BIN:$PATH" \
+  "$TOKENS_SH" --provider codex --profile codex-test --now "2026-11-26T12:00:00Z"
 
 # --- Test 3: agent-memory.sh (Linux /proc fixture) writes Table + Gauge ---
 printf '%s\n' "claude" >"$PROC_DIR/101/comm"
@@ -130,6 +146,7 @@ with open(sys.argv[1], encoding="utf-8") as fh:
 
 assert set(items) == {
     "tokens",
+    "codex-tokens",
     "agent-memory",
     "agent-memory-total",
     "agent-memory-mac",
@@ -153,6 +170,17 @@ assert tok["data"]["series"] == [
 assert tok["data"]["projection"] == {
     "to": 1000000,
     "at": "2026-11-29T12:00:00Z",
+}
+codex = items["codex-tokens"]
+assert codex["kind"] == "List"
+assert codex["title"] == "Codex Tokens"
+assert codex["staleAfter"] == "1h"
+assert codex["data"] == {
+    "rows": [
+        {"label": "Account quota · 5h", "value": "12.5% used"},
+        {"label": "Account quota · 7d", "value": "No data"},
+        {"label": "2026-11-26 UTC", "value": "1,500 local tokens"},
+    ],
 }
 
 tbl = items["agent-memory"]
