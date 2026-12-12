@@ -118,8 +118,8 @@ func TestExitInput(t *testing.T) {
 			t.Fatalf("ExitInput(%s) = %q, %q, %v", kind, text, keys, ok)
 		}
 	}
-	if _, _, ok := ExitInput("codex"); ok {
-		t.Fatal("ExitInput(codex) is known")
+	if text, keys, ok := ExitInput("codex"); !ok || text != "" || len(keys) != 1 || keys[0] != "ctrl+d" {
+		t.Fatalf("ExitInput(codex) = %q, %v, %v", text, keys, ok)
 	}
 }
 

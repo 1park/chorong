@@ -94,6 +94,12 @@ func (s *server) restartAgent(req Request) Response {
 		return *respErr
 	}
 
+	if tgt.agent.Kind == "codex" && (args.Fresh || !args.NoHandoff || !args.NoResend) {
+		return Response{
+			Error:   "Codex restart requires same-session resume with --no-handoff and --no-resend",
+			Restart: &RestartReply{Name: tgt.name, OldHandle: tgt.handle, FailedStep: "park"},
+		}
+	}
 	launchCmd, err := s.resolveRestartLaunch(tgt, args)
 	if err != nil {
 		return Response{
@@ -192,7 +198,10 @@ func (s *server) restartAgent(req Request) Response {
 		RSSBytes: facts.RSS,
 		Hold:     true,
 	}
-	if err := s.parkForRestart(tgt, rec, panes, clk, facts.Proc.PID); err != nil {
+	if facts.Codex != nil {
+		rec.CodexTurn, rec.CodexSettings = facts.Codex.Turn, facts.Codex.Settings
+	}
+	if err := s.parkForRestart(tgt, rec, panes, clk, facts.Proc.PID, facts.Codex); err != nil {
 		return Response{
 			Error: "park: " + err.Error(),
 			Restart: &RestartReply{
@@ -455,6 +464,9 @@ func (s *server) resolveRestartLaunch(tgt restartTarget, args RestartArgs) (stri
 			return "", errors.New("daemon has no waker")
 		}
 		model := s.box.ResolveWakeModel(rec, args.Model)
+		if rec.Kind == "codex" {
+			return hibernate.CodexRestartCommand(rec, args.Model)
+		}
 		return hibernate.WakeCommandWithModel(rec, model)
 	}
 	keys := make([]string, 0, 2+len(tgt.names))
@@ -531,7 +543,7 @@ func (s *server) checkRestartPark(tgt restartTarget, panes hibernate.RestartPane
 	}), nil
 }
 
-func (s *server) parkForRestart(tgt restartTarget, rec hibernate.Record, panes hibernate.RestartPanes, clk hibernate.Clock, pid int) error {
+func (s *server) parkForRestart(tgt restartTarget, rec hibernate.Record, panes hibernate.RestartPanes, clk hibernate.Clock, pid int, codex *hibernate.CodexStopFence) error {
 	st, err := s.leases.Status(lease.Args{All: true})
 	if err != nil {
 		return fmt.Errorf("read the lease table: %w", err)
@@ -542,7 +554,7 @@ func (s *server) parkForRestart(tgt restartTarget, rec hibernate.Record, panes h
 	if _, err := s.reg.BeginHibernation(rec); err != nil {
 		return fmt.Errorf("write the hibernation record: %w", err)
 	}
-	if err := hibernate.StopPane(s.ctx, panes, clk, tgt.handle, tgt.agent.Kind, pid, 0); err != nil {
+	if err := hibernate.StopPane(s.ctx, panes, clk, tgt.handle, tgt.agent.Kind, pid, 0, codex); err != nil {
 		_, _ = s.reg.EndHibernation(tgt.handle, hibernate.StatusStopFailed, err.Error())
 		_ = s.logHibernate(eventlog.Event{
 			Event:  eventlog.EventHibernateRefused,

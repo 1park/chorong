@@ -177,7 +177,8 @@ func UnreadAfterHandoff(delivered []DeliveredMessage, turns []lastturn.Turn, has
 		if hasTranscript {
 			userIdx := lastUserTurnWithID(turns, d.ID)
 			if userIdx >= 0 {
-				if _, _, hasAssistant := firstAssistantAfter(turns, userIdx); hasAssistant {
+				if reply, _, hasAssistant := firstAssistantAfter(turns, userIdx); hasAssistant &&
+					(turns[userIdx].TurnID == "" || !reply.IsAPIErrorMessage) {
 					continue
 				}
 			}

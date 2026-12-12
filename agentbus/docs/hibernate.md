@@ -91,7 +91,7 @@ check that failed:
 | Dialog | The screen shows a permission or question prompt. |
 | Background job | A long-lived child of the agent runs, by the rule of [Memory per agent](#memory-per-agent). |
 | Build tool | A build-tool client (`bazel`, `make`, `go`, `cargo`, and the rest of prsync's list, shared in `devtools/pkg/procinfo`) runs with its cwd inside the agent's cwd and in the agent's own process tree: a descendant of the pane's shell or foreground (`own build tool pid N ...`). Another pane's build in a shared checkout counts only when the agent holds or is queued for a lease (`checkout build pid N ... (agent holds the lease)`). |
-| Composer | The input box holds unsent text, or cannot be read. Only Claude Code and Antigravity (`agy`) composers are read; any other kind is refused. |
+| Composer | The input box holds unsent text, or cannot be read. Claude Code, Antigravity (`agy`), and eligible local Codex panes can be read. |
 | Lease | The agent holds a lease or is queued for one. The daemon checks again when it writes the record. |
 | Exempt | A name or the handle matches `hibernate_exempt = ["ops/*", ...]` in the config: names, handles, or globs. |
 
@@ -145,6 +145,28 @@ records: over the tunnel when it answers, else over ssh through
 another machine only for that machine's agents. `--idle-over` in hub
 mode needs the hub to poll this machine (`machines` in the hub's
 config).
+
+## Standalone Codex sessions
+
+Codex hibernation requires a local standalone TUI started with
+`--no-daemon`, a uniquely matched session UUID and a completed turn in its
+local rollout. Agentbus checks the foreground process, cwd, state sequence,
+and unfocused live composer again immediately before sending one Ctrl+D.
+Unreadable viewports, drafts, approval or input dialogs, and changes to
+the process, turn, or configuration block the stop.
+
+Wake uses `codex resume <uuid>` in the recorded cwd and preserves known
+launch settings, including `-c` overrides, profile, sandbox, and approval
+policy flags. It discards the original startup prompt. The supported
+configuration files must match their hibernation digest. The wake is
+confirmed when the original UUID, cwd, resume flags, and empty composer
+are observed. A startup dialog or ambiguous observation keeps the wake
+unconfirmed. Use the same local Codex environment for both operations.
+
+Codex restart runs the same checks with
+`agentbus restart <name> --no-handoff --no-resend`. The command resumes the
+same session. Managed or remote Codex sessions and fresh restarts are
+outside this path.
 
 ## Park an agent with `--hold`
 

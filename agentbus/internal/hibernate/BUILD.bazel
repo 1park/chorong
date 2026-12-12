@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "go_default_library",
     srcs = [
+        "codex.go",
         "hibernate.go",
         "idle.go",
         "policy.go",
@@ -18,6 +19,7 @@ go_library(
         "//agentbus/internal/config:go_default_library",
         "//agentbus/internal/dialog:go_default_library",
         "//agentbus/internal/eventlog:go_default_library",
+        "//agentbus/internal/lastturn:go_default_library",
         "//agentbus/internal/lease:go_default_library",
         "//agentbus/internal/memreport:go_default_library",
         "//pkg/hubcall:go_default_library",

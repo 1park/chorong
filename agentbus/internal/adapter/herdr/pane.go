@@ -185,6 +185,7 @@ var exitInputs = map[string]struct {
 	keys []string
 }{
 	"claude": {text: "/exit", keys: []string{"enter"}},
+	"codex":  {keys: []string{"ctrl+d"}},
 	"agy":    {text: "/exit", keys: []string{"enter"}},
 }
 

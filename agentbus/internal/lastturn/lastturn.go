@@ -69,12 +69,16 @@ func isLocalSession(a adapter.Agent, kind string) bool {
 func ForEnv(env []string) func(adapter.Agent) (time.Time, bool) {
 	claude := Claude(ClaudeProjectsDir(env))
 	agy := Agy(AgyBrainDir(env))
+	codex := CodexForEnv(env)
 	return func(a adapter.Agent) (time.Time, bool) {
 		switch a.Kind {
 		case "claude":
 			return claude(a)
 		case "agy":
 			return agy(a)
+		case "codex":
+			state, ok := codex(a)
+			return state.At, ok && !state.At.IsZero()
 		default:
 			return time.Time{}, false
 		}
@@ -86,12 +90,16 @@ func ForEnv(env []string) func(adapter.Agent) (time.Time, bool) {
 func TranscriptForEnv(env []string) func(adapter.Agent) ([]Turn, bool) {
 	claude := ClaudeTranscript(ClaudeProjectsDir(env))
 	agy := AgyTranscript(AgyBrainDir(env))
+	codex := CodexForEnv(env)
 	return func(a adapter.Agent) ([]Turn, bool) {
 		switch a.Kind {
 		case "claude":
 			return claude(a)
 		case "agy":
 			return agy(a)
+		case "codex":
+			state, ok := codex(a)
+			return state.Turns, ok
 		default:
 			return nil, false
 		}
@@ -147,6 +155,7 @@ func agyTranscriptPath(brainDir string, a adapter.Agent) (string, bool) {
 
 // Turn is one user or assistant message in an agent transcript.
 type Turn struct {
+	TurnID            string
 	Role              string
 	Text              string
 	IsAPIErrorMessage bool

@@ -537,6 +537,9 @@ func isAPIErrorAssistantTurn(t lastturn.Turn) bool {
 
 func hasNormalAssistantAfter(turns []lastturn.Turn, userIdx int) bool {
 	for i := userIdx + 1; i < len(turns); i++ {
+		if scope := turns[userIdx].TurnID; scope != "" && (turns[i].TurnID != scope || turns[i].Role == "terminal") {
+			break
+		}
 		if turns[i].Role == "assistant" && !isAPIErrorAssistantTurn(turns[i]) {
 			return true
 		}
@@ -546,6 +549,9 @@ func hasNormalAssistantAfter(turns []lastturn.Turn, userIdx int) bool {
 
 func hasAPIErrorAssistantAfter(turns []lastturn.Turn, userIdx int) bool {
 	for i := userIdx + 1; i < len(turns); i++ {
+		if scope := turns[userIdx].TurnID; scope != "" && (turns[i].TurnID != scope || turns[i].Role == "terminal") {
+			break
+		}
 		if turns[i].Role == "assistant" && isAPIErrorAssistantTurn(turns[i]) {
 			return true
 		}
@@ -634,7 +640,18 @@ func (m *Mailbox) verifyOneLocked(handle, id string, ag adapter.Agent, found boo
 	patterns := m.authErrorPatterns()
 	if hasTranscript {
 		if userIdx := lastUserTurnWithID(turns, msg.ID); userIdx >= 0 {
+			if found && ag.Kind == "codex" && codexTurnAborted(turns, userIdx) {
+				m.recordCodexAbortLocked(msg)
+				return true, nil
+			}
 			if reply, replyIdx, hasReply := firstAssistantAfter(turns, userIdx); hasReply {
+				if reply.TurnID != "" {
+					// Local Codex rollouts supply an exact final response but
+					// do not prove why a separate request failed.
+					msg.VerifyPending = false
+					m.msgs[id] = msg
+					return true, nil
+				}
 				return true, m.finishReplyVerifyLocked(handle, msg, ag, found, reply, replyIdx, patterns, len(turns), now)
 			}
 		}
@@ -650,6 +667,33 @@ func (m *Mailbox) verifyOneLocked(handle, id string, ag adapter.Agent, found boo
 		changed = true
 	}
 	return changed, nil
+}
+
+func (m *Mailbox) recordCodexAbortLocked(msg message) {
+	msg.VerifyPending = false
+	msg.State = stateDeliveredUnprocessed
+	msg.UnprocessedReason = ReasonCodexAborted
+	m.msgs[msg.ID] = msg
+	_ = m.logEvent(eventlog.Event{
+		Event: eventlog.EventUnprocessed, Actor: "agentbus", MsgID: msg.ID, Name: msg.To,
+		Detail: "Codex aborted the matching turn", Reason: ReasonCodexAborted, TargetState: stateDeliveredUnprocessed,
+	})
+}
+
+func codexTurnAborted(turns []lastturn.Turn, userIdx int) bool {
+	id := turns[userIdx].TurnID
+	if id == "" {
+		return false
+	}
+	for _, t := range turns[userIdx+1:] {
+		if t.TurnID != id {
+			break
+		}
+		if t.Role == "terminal" {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Mailbox) finishReplyVerifyLocked(handle string, msg message, ag adapter.Agent, found bool, reply lastturn.Turn, replyIdx int, patterns []string, turnCount int, now time.Time) *outageNotice {
@@ -878,7 +922,12 @@ func authOutageDelay(failures int) time.Duration {
 
 func lastUserTurnWithID(turns []lastturn.Turn, id string) int {
 	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].Role == "user" && strings.Contains(turns[i].Text, id) {
+		t := turns[i]
+		if t.Role != "user" {
+			continue
+		}
+		if t.TurnID != "" && strings.HasPrefix(t.Text, "[agentbus "+id+" from ") ||
+			t.TurnID == "" && strings.Contains(t.Text, id) {
 			return i
 		}
 	}
@@ -893,6 +942,9 @@ type authErrorMatch struct {
 
 func firstAssistantAfter(turns []lastturn.Turn, userIdx int) (lastturn.Turn, int, bool) {
 	for i := userIdx + 1; i < len(turns); i++ {
+		if scope := turns[userIdx].TurnID; scope != "" && (turns[i].TurnID != scope || turns[i].Role == "terminal") {
+			break
+		}
 		if turns[i].Role == "assistant" {
 			return turns[i], i, true
 		}

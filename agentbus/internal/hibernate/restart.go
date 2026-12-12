@@ -52,6 +52,7 @@ type ParkCheckInput struct {
 
 // ParkFacts are the facts gathered by CheckPark.
 type ParkFacts struct {
+	Codex   *CodexStopFence
 	Proc    herdr.ForegroundProcess
 	RSS     int64
 	Reasons []string
@@ -67,7 +68,16 @@ func CheckPark(ctx context.Context, in ParkCheckInput) ParkFacts {
 		f.Reasons = append(f.Reasons, "agent is "+cmp.Or(in.Agent.Status, "in an unknown state"))
 	}
 	checkParkProcesses(ctx, in, &f)
-	checkParkScreen(ctx, in, &f)
+	if in.Agent.Kind == "codex" {
+		fence, err := codexStopFence(ctx, in.Panes, in.Agent, f.Proc, in.DialogRules)
+		if err != nil {
+			f.Reasons = append(f.Reasons, err.Error())
+		} else {
+			f.Codex = &fence
+		}
+	} else {
+		checkParkScreen(ctx, in, &f)
+	}
 	f.Reasons = append(f.Reasons, LeaseReasons(in.Leases, in.Handle)...)
 	if pattern, ok := matchExempt(in.Exempt, in.Handle, in.Agent.Handle, in.Names); ok {
 		f.Reasons = append(f.Reasons, fmt.Sprintf("exempt by hibernate_exempt %q", pattern))
@@ -172,13 +182,27 @@ func matchExempt(exempt []string, handle, agentHandle string, names []string) (s
 // StopPane sends the clean exit input for kind to handle's pane and waits
 // until pid leaves the pane's foreground, up to timeout (DefaultStopTimeout
 // when non-positive). It never kills the agent.
-func StopPane(ctx context.Context, panes RestartPanes, clk Clock, handle, kind string, pid int, timeout time.Duration) error {
+func StopPane(ctx context.Context, panes RestartPanes, clk Clock, handle, kind string, pid int, timeout time.Duration, codex *CodexStopFence) error {
+	if kind == "codex" {
+		if codex == nil || codex.agent.Handle != handle || codex.proc.PID != pid {
+			return errors.New("missing Codex stop preflight")
+		}
+		current, err := codexStopFence(ctx, panes, codex.agent, codex.proc, codex.rules)
+		if err != nil {
+			return err
+		}
+		if current.Turn != codex.Turn || current.Settings != codex.Settings {
+			return errors.New("the Codex turn or configuration changed after the stop preflight")
+		}
+	}
 	text, keys, ok := herdr.ExitInput(kind)
 	if !ok {
 		return fmt.Errorf("no clean exit input for a %s agent", kind)
 	}
-	if err := panes.PaneSendText(ctx, handle, text); err != nil {
-		return fmt.Errorf("send the exit input: %w", err)
+	if text != "" {
+		if err := panes.PaneSendText(ctx, handle, text); err != nil {
+			return fmt.Errorf("send the exit input: %w", err)
+		}
 	}
 	if err := panes.PaneSendKeys(ctx, handle, keys...); err != nil {
 		return fmt.Errorf("send the exit input: %w", err)
@@ -192,7 +216,7 @@ func StopPane(ctx context.Context, panes RestartPanes, clk Clock, handle, kind s
 	deadline := clk.Now().Add(timeout)
 	for {
 		info, err := panes.PaneProcessInfo(ctx, handle)
-		if err == nil && !slices.Contains(info.ForegroundPIDs(), pid) {
+		if err == nil && !slices.Contains(info.ForegroundPIDs(), pid) && (kind != "codex" || info.AtShell()) {
 			return nil
 		}
 		if !clk.Now().Before(deadline) {

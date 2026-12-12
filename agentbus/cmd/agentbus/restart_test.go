@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -114,6 +117,10 @@ func (f *fakeRestartAdapter) ReadScreen(_ context.Context, handle string) (strin
 		return s, nil
 	}
 	return "", errors.New("screen not found")
+}
+
+func (f *fakeRestartAdapter) ReadLiveScreen(ctx context.Context, handle string) (string, error) {
+	return f.ReadScreen(ctx, handle)
 }
 
 func (f *fakeRestartAdapter) PaneSendText(_ context.Context, handle, text string) error {
@@ -896,5 +903,71 @@ func TestRestartRemoteMachineFlagWithPaneID(t *testing.T) {
 	}
 	if waker.count() != 1 || waker.models[0] != "haiku" {
 		t.Fatalf("waker models = %q", waker.models)
+	}
+}
+
+func TestRestartCodexPreservesSessionWithNoHandoffOrReplay(t *testing.T) {
+	const session = "01900000-1111-7aaa-8bbb-000000000001"
+	const pane = "w1:p1"
+	const handle = "herdr:local/" + session + "/" + pane
+	const screen = "\x1b[48;5;24m    \x1b[0m\n" +
+		"\x1b[48;5;24m› \x1b[2mAsk Codex to do anything\x1b[0m\n" +
+		"\x1b[48;5;24m    \x1b[0m\n? for shortcuts"
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	cwd := t.TempDir()
+	dir := filepath.Join(home, "sessions", "2026", "12", "12")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"source":"cli","cwd":%q}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}
+`, session, cwd)
+	if err := os.WriteFile(filepath.Join(dir, "rollout-fixture-"+session+".jsonl"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := adapter.Agent{Handle: handle, PaneID: pane, Kind: "codex", Status: "idle", SessionID: session, StateSeq: 11}
+	proc := herdr.ForegroundProcess{PID: 100, Name: "codex", Cwd: cwd, Argv: []string{
+		"codex", "--no-daemon", "-c", `model_reasoning_effort="low"`, "--sandbox=read-only", "--", "do not replay",
+	}}
+	original := herdr.ProcessInfo{ShellPID: 1, ForegroundProcessGroupID: 100, ForegroundProcesses: []herdr.ForegroundProcess{proc}}
+	ad := &fakeRestartAdapter{
+		agents: map[string]adapter.Agent{handle: agent}, paneHandles: map[string]string{pane: handle},
+		screens: map[string]string{pane: screen}, procs: map[string]herdr.ProcessInfo{pane: original},
+	}
+	ad.onSendKeys = func(_ string, _ []string) {
+		ad.mu.Lock()
+		defer ad.mu.Unlock()
+		delete(ad.agents, handle)
+		ad.procs[pane] = herdr.ProcessInfo{ShellPID: 1, ForegroundProcessGroupID: 1}
+	}
+	ad.onPaneRun = func(_ string, cmd string) error {
+		if !strings.Contains(cmd, "'resume'") {
+			return nil
+		}
+		args, err := hibernate.ResumeArgv("codex", proc.Argv, session, "keep")
+		if err != nil {
+			return err
+		}
+		ad.mu.Lock()
+		defer ad.mu.Unlock()
+		ad.agents[handle] = agent
+		ad.procs[pane] = herdr.ProcessInfo{
+			ShellPID: 1, ForegroundProcessGroupID: 101,
+			ForegroundProcesses: []herdr.ForegroundProcess{{PID: 101, Name: "codex", Cwd: cwd, Argv: args}},
+		}
+		return nil
+	}
+	env, _ := newRestartEnv(t, ad, daemon.Config{Waker: &hibernate.Waker{Panes: ad, Clock: hibernate.RealClock{}, Timeout: time.Second}})
+	mustCmd(t, []string{"register", "codex-fixture", "--when", "stage 4"}, append(append([]string{}, env...), "HERDR_PANE_ID="+pane))
+	out, stderr := mustCmd(t, []string{"restart", "codex-fixture", "--no-handoff", "--no-resend"}, env)
+	ad.mu.Lock()
+	defer ad.mu.Unlock()
+	if stderr != "" || !strings.Contains(out, "'"+session+"'") || strings.Contains(out, "do not replay") {
+		t.Fatalf("restart stdout = %s stderr = %s", out, stderr)
+	}
+	if !slices.Equal(ad.sentKeys, []string{handle + " ctrl+d"}) || len(ad.sentText) != 0 || len(ad.deliveries) != 0 {
+		t.Fatalf("restart keys=%v text=%v deliveries=%v", ad.sentKeys, ad.sentText, ad.deliveries)
 	}
 }

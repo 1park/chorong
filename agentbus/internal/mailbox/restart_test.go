@@ -108,3 +108,29 @@ func TestResendToHolderMarksResendOfAndDelivers(t *testing.T) {
 		t.Fatalf("stored resent msg = %+v", msg)
 	}
 }
+
+func TestCodexHandoffDoesNotConsumeAnotherTurnsReply(t *testing.T) {
+	d := DeliveredMessage{ID: "m-stage-4"}
+	turns := []lastturn.Turn{
+		{Role: "user", Text: "[agentbus m-stage-4 from tester]\nwork", TurnID: "t1"},
+		{Role: "terminal", TurnID: "t1"},
+		{Role: "user", Text: "unrelated", TurnID: "t2"},
+		{Role: "assistant", Text: "second answer", TurnID: "t2"},
+	}
+	if i := lastUserTurnWithID(turns, d.ID); i != 0 {
+		t.Fatalf("message index = %d", i)
+	}
+	if _, _, ok := firstAssistantAfter(turns, 0); ok {
+		t.Fatal("the failed turn acquired the next turn's answer")
+	}
+	if got := UnreadAfterHandoff([]DeliveredMessage{d}, turns, true, time.Time{}); len(got) != 1 {
+		t.Fatalf("handoff discarded an unanswered Codex message: %v", got)
+	}
+	if _, _, ok := firstAssistantAfter(turns, 2); !ok {
+		t.Fatal("second turn's matching reply was lost")
+	}
+	legacy := []lastturn.Turn{{Role: "user"}, {Role: "user"}, {Role: "assistant"}}
+	if _, _, ok := firstAssistantAfter(legacy, 0); !ok {
+		t.Fatal("legacy transcripts without turn IDs must keep existing behavior")
+	}
+}

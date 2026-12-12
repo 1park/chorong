@@ -12,6 +12,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/fake"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
+	"github.com/chorong-sh/chorong/agentbus/internal/hibernate"
 	"github.com/chorong-sh/chorong/agentbus/internal/lastturn"
 	"github.com/chorong-sh/chorong/agentbus/internal/registry"
 )
@@ -1114,5 +1115,54 @@ func TestVerifyDeliveryAgyTranscript(t *testing.T) {
 	w.flush(t, holdTo)
 	if rep := w.box.Report(context.Background(), m5.ID); rep.State != stateDeliveredUnprocessed || rep.Reason != ReasonAuth {
 		t.Fatalf("PLANNER_RESPONSE ERROR Report = %+v, want %s/%s", rep, stateDeliveredUnprocessed, ReasonAuth)
+	}
+}
+
+func TestCodexDeliveryVerificationTracksAbortAndCompletionExactly(t *testing.T) {
+	w := newVerifyWorld(t)
+	const codexHandle = "herdr:local/codex/w1:p9"
+	w.turns[codexHandle] = []lastturn.Turn{}
+	aborted := w.sendTo(t, "ops/codex", "first")
+	w.turns[codexHandle] = append(w.turns[codexHandle],
+		lastturn.Turn{Role: "user", TurnID: "t1", Text: "[agentbus " + aborted.ID + " from tester]\nfirst"},
+		lastturn.Turn{Role: "terminal", TurnID: "t1"},
+		lastturn.Turn{Role: "user", TurnID: "t2", Text: "unrelated"},
+		lastturn.Turn{Role: "assistant", TurnID: "t2", Text: "another turn completed"},
+	)
+	w.flush(t, codexHandle)
+	if rep := w.box.Report(t.Context(), aborted.ID); rep.State != stateDeliveredUnprocessed || rep.Reason != ReasonCodexAborted {
+		t.Fatalf("aborted report = %+v", rep)
+	}
+	if w.box.authOutage[codexHandle].TargetName != "" || isPostErrorResendableState(w.box.msgs[aborted.ID]) {
+		t.Fatal("aborted Codex turn entered auth recovery or automatic resend")
+	}
+	completed := w.sendTo(t, "ops/codex", "third")
+	w.turns[codexHandle] = append(w.turns[codexHandle],
+		lastturn.Turn{Role: "user", TurnID: "t3", Text: "[agentbus " + completed.ID + " from tester]\nthird"},
+		lastturn.Turn{Role: "assistant", TurnID: "t3", Text: "Login expired"},
+	)
+	w.flush(t, codexHandle)
+	if rep := w.box.Report(t.Context(), completed.ID); rep.State != stateDelivered || w.box.msgs[completed.ID].VerifyPending {
+		t.Fatalf("completed report = %+v, pending=%v", rep, w.box.msgs[completed.ID].VerifyPending)
+	}
+}
+
+func TestCodexDeliveryWaitsDuringStopPreflight(t *testing.T) {
+	w := newVerifyWorld(t)
+	const handle = "herdr:local/codex/w1:p9"
+	if _, err := w.reg.BeginHibernation(hibernate.Record{Handle: handle, Kind: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	msg := w.sendTo(t, "ops/codex", "wait until the stop finishes")
+	w.flush(t, handle)
+	if rep := w.box.Report(t.Context(), msg.ID); rep.State != "held" || rep.HeldReason != HeldHibernated {
+		t.Fatalf("message did not wait: %+v", rep)
+	}
+	if _, err := w.reg.EndHibernation(handle, hibernate.StatusStopFailed, "fixture changed"); err != nil {
+		t.Fatal(err)
+	}
+	w.flush(t, handle)
+	if rep := w.box.Report(t.Context(), msg.ID); rep.State != stateDelivered {
+		t.Fatalf("message did not deliver after the refused stop: %+v", rep)
 	}
 }

@@ -279,3 +279,55 @@ func TestForEnvAndTranscriptForEnvDispatch(t *testing.T) {
 		t.Fatal("TranscriptForEnv(codex) = true, want false")
 	}
 }
+
+func TestCodexRolloutScopesFinalOutputToCompletedTurn(t *testing.T) {
+	const id = "01900000-1111-7aaa-8bbb-000000000001"
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions", "2026", "12", "12")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "rollout-2026-12-12T01-02-03-"+id+".jsonl")
+	data := `{"type":"session_meta","payload":{"id":"` + id + `","cwd":"/work","source":"cli"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[agentbus m-aaa from tester]\nhello"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"working"}]}}
+{"type":"turn_context","payload":{"turn_id":"t1","cwd":"/work"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","completed_at":1765500001}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"different question"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"second reply"}]}}
+`
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ag := adapter.Agent{Kind: "codex", SessionID: id, Handle: "herdr:local/" + id + "/w1:p1"}
+	write(data)
+	read := CodexForEnv([]string{"CODEX_HOME=" + home})
+	state, ok := read(ag)
+	if !ok || state.Cwd != "/work" || state.TurnID != "t2" || state.Ready {
+		t.Fatalf("in-progress state = %+v, %v", state, ok)
+	}
+	if len(state.Turns) != 2 || state.Turns[0].TurnID != "t1" || state.Turns[1].TurnID != "t2" {
+		t.Fatalf("in-progress transcript = %+v", state.Turns)
+	}
+	write(data + `{"type":"turn_context","payload":{"turn_id":"t2","cwd":"/work"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","completed_at":1765500002}}
+`)
+	state, ok = read(ag)
+	if !ok || !state.Ready || len(state.Turns) != 3 || state.Turns[2].Text != "second reply" || state.Turns[2].TurnID != "t2" {
+		t.Fatalf("completed state = %+v, %v", state, ok)
+	}
+	wrong := ag
+	wrong.Handle = "herdr:local/01900000-1111-7aaa-8bbb-000000000002/w1:p1"
+	if _, ok := read(wrong); ok {
+		t.Fatal("accepted a registry session that differs from the pane handle")
+	}
+	write(data + `{"type":"event_msg","payload":`)
+	if _, ok := read(ag); ok {
+		t.Fatal("accepted incomplete transcript")
+	}
+}

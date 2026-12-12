@@ -218,3 +218,14 @@ A `turn/start` call can also race with a newly active turn. Only a person
 resumes work in the TUI. Approval waits, local drafts, a newer active turn,
 login changes, other quota windows, and unclear bindings remain manual.
 No real account's natural 5-hour reset has been verified.
+
+
+### Verify Codex delivery
+
+For a readable local Codex rollout, agentbus matches the delivered
+message envelope to a user entry and follows that entry's exact turn
+ID. A final assistant reply in the completed turn confirms processing.
+An explicit abort of the same turn displays `delivered-unprocessed`
+with reason `codex-aborted`. This status does not trigger authentication
+recovery or automatic resend. The rollout alone may leave quota,
+authentication, network, and other failure details ambiguous.

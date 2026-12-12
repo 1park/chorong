@@ -437,6 +437,8 @@ func (m *Mailbox) notifyQueuedEach(ctx context.Context, handle string, text func
 // for a wake, or empty.
 func (m *Mailbox) wakeStatus(msg message) string {
 	switch strings.TrimPrefix(msg.State, "held: ") {
+	case HoldStopping:
+		return "waiting: hibernation in progress\n"
 	case HoldWaking:
 		return "waiting: wake in progress\n"
 	case HoldWakeFailed:

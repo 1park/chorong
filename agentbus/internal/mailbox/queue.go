@@ -54,13 +54,17 @@ const (
 // HoldHibernated is the hold reason of a message to a hibernated agent.
 const HoldHibernated = "hibernated"
 
+// HoldStopping waits for Codex's fenced hibernation transition to finish.
+const HoldStopping = "hibernating"
+
 // HoldLoginExpired is the hold reason when the target's login has expired.
 const HoldLoginExpired = "target login expired"
 
 // Reasons a delivered message was marked delivered-unprocessed.
 const (
-	ReasonAuth   = "auth"
-	ReasonNoTurn = "no-turn"
+	ReasonAuth         = "auth"
+	ReasonNoTurn       = "no-turn"
+	ReasonCodexAborted = "codex-aborted"
 )
 
 // The reasons an expired message closed.
@@ -835,14 +839,27 @@ func (m *Mailbox) noteLiveness(handle string, o outcome) {
 	}
 }
 
+func (m *Mailbox) hibernationHold(ctx context.Context, handle string) (outcome, bool) {
+	rec, ok := m.reg.Hibernation(handle)
+	if !ok {
+		return outcome{}, false
+	}
+	if hibernate.Asleep(rec.Status) {
+		return m.wakeOutcome(ctx, rec), true
+	}
+	if rec.Kind == "codex" && rec.Status == hibernate.StatusStopping {
+		return outcome{reason: HoldStopping, target: HoldStopping}, true
+	}
+	return outcome{}, false
+}
+
 func (m *Mailbox) attempt(ctx context.Context, msg message, deliver bool) outcome {
 	ads, err := m.reg.Usable(ctx)
 	if err != nil {
 		return outcome{reason: "unreachable", target: "unreachable"}
 	}
-	if rec, ok := m.reg.Hibernation(msg.Handle); ok && hibernate.Asleep(rec.Status) {
-		// Its pane runs a shell now. The message waits for a wake.
-		return m.wakeOutcome(ctx, rec)
+	if hold, ok := m.hibernationHold(ctx, msg.Handle); ok {
+		return hold
 	}
 	if held, detail := m.holdForAuthOutage(msg.Handle, deliver); held {
 		return outcome{reason: HoldLoginExpired, target: HoldLoginExpired, heldDetail: detail}
@@ -867,6 +884,9 @@ func (m *Mailbox) attempt(ctx context.Context, msg message, deliver bool) outcom
 		return outcome{deferred: true}
 	}
 	text := render(msg, m.preview(msg.Body))
+	if hold, ok := m.hibernationHold(ctx, msg.Handle); ok {
+		return hold
+	}
 	// Re-read right before the paste: a draft that appeared since the
 	// check means the user is typing. The race narrows but cannot close.
 	if reason, held := composerHold(ctx, ad, msg.Handle); held {

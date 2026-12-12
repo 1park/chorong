@@ -287,6 +287,7 @@ func resting(status string) bool {
 
 // facts are what the checks found about one agent.
 type facts struct {
+	codex   *CodexStopFence
 	proc    herdr.ForegroundProcess
 	rss     int64
 	reasons []string
@@ -315,7 +316,22 @@ func (h *Hibernator) check(ctx context.Context, c candidate, state Reply, procs 
 		f.reasons = append(f.reasons, "agent is "+cmp.Or(a.Status, "in an unknown state"))
 	}
 	h.checkProcesses(ctx, c, procs, memreport.LeasesOf(state.Leases, c.handle), &f)
-	h.checkScreen(ctx, a, &f)
+	if a.Kind == "codex" {
+		if a.Handle != c.handle {
+			f.reasons = append(f.reasons, "Codex hibernation needs a local handle on this daemon")
+		} else if panes, ok := h.Panes.(RestartPanes); ok {
+			fence, err := codexStopFence(ctx, panes, a, f.proc, h.DialogRules)
+			if err != nil {
+				f.reasons = append(f.reasons, err.Error())
+			} else {
+				f.codex = &fence
+			}
+		} else {
+			f.reasons = append(f.reasons, "cannot read the composer of a codex agent")
+		}
+	} else {
+		h.checkScreen(ctx, a, &f)
+	}
 	f.reasons = append(f.reasons, LeaseReasons(state.Leases, c.handle)...)
 	if pattern, ok := h.exempt(c); ok {
 		f.reasons = append(f.reasons, fmt.Sprintf("exempt by hibernate_exempt %q", pattern))
@@ -435,6 +451,9 @@ func (h *Hibernator) stop(ctx context.Context, c candidate, f facts, r Result) R
 		Handle: c.handle, Pane: a.PaneID, Kind: a.Kind, Session: a.SessionID,
 		Cwd: f.proc.Cwd, Argv: f.proc.Argv, Names: c.names, At: h.Clock.Now(), RSSBytes: f.rss, Hold: c.hold,
 	}
+	if f.codex != nil {
+		rec.CodexTurn, rec.CodexSettings = f.codex.Turn, f.codex.Settings
+	}
 	if _, err := h.Bus.Begin(ctx, rec); err != nil {
 		r.Outcome, r.Reasons = OutcomeRefused, []string{err.Error()}
 		return r
@@ -446,15 +465,25 @@ func (h *Hibernator) stop(ctx context.Context, c candidate, f facts, r Result) R
 		r.Outcome, r.Reasons = OutcomeFailed, []string{reason}
 		return r
 	}
-	text, keys, _ := herdr.ExitInput(a.Kind)
-	if err := h.Panes.SendText(ctx, a.PaneID, text); err != nil {
-		return fail("send the exit input: " + err.Error())
-	}
-	if err := h.Panes.SendKeys(ctx, a.PaneID, keys...); err != nil {
-		return fail("send the exit input: " + err.Error())
-	}
-	if err := h.waitExit(ctx, a.PaneID, f.proc.PID); err != nil {
-		return fail(err.Error())
+	if f.codex != nil {
+		panes, ok := h.Panes.(RestartPanes)
+		if !ok {
+			return fail("cannot verify the Codex pane before stopping")
+		}
+		if err := StopPane(ctx, panes, h.Clock, a.Handle, a.Kind, f.proc.PID, h.StopTimeout, f.codex); err != nil {
+			return fail(err.Error())
+		}
+	} else {
+		text, keys, _ := herdr.ExitInput(a.Kind)
+		if err := h.Panes.SendText(ctx, a.PaneID, text); err != nil {
+			return fail("send the exit input: " + err.Error())
+		}
+		if err := h.Panes.SendKeys(ctx, a.PaneID, keys...); err != nil {
+			return fail("send the exit input: " + err.Error())
+		}
+		if err := h.waitExit(ctx, a.PaneID, f.proc.PID); err != nil {
+			return fail(err.Error())
+		}
 	}
 	if err := h.Bus.End(ctx, c.handle, StatusHibernated, ""); err != nil {
 		r.Warning = "the record could not be marked hibernated: " + err.Error()

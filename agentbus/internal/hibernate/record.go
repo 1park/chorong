@@ -42,6 +42,9 @@ type Record struct {
 	Kind string `json:"kind"`
 	// Session is herdr's agent_session.value.
 	Session string `json:"session"`
+	// CodexTurn binds a standalone Codex record to its last completed turn.
+	CodexTurn     string `json:"codex_turn,omitempty"`     //nolint:tagliatelle // record shape
+	CodexSettings string `json:"codex_settings,omitempty"` //nolint:tagliatelle // record shape
 	// Cwd and Argv are the agent's foreground process's, from herdr
 	// pane process-info.
 	Cwd  string   `json:"cwd"`

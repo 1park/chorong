@@ -389,3 +389,56 @@ func TestRecordSamePane(t *testing.T) {
 		})
 	}
 }
+
+const codexSession = "01900000-1111-7aaa-8bbb-000000000001"
+
+func TestCodexResumeKeepsSettingsAndDoesNotReplayPrompt(t *testing.T) {
+	cfg := `model_reasoning_effort="high"`
+	args := []string{
+		"codex", "-c", cfg, "--profile=work", "--cd", "/work", "resume", codexSession,
+		"--sandbox", "read-only", "--ask-for-approval=on-request", "old prompt",
+	}
+	got, err := ResumeArgv("codex", args, codexSession, "keep")
+	want := []string{
+		"codex", "resume", "-c", cfg, "--profile=work", "--cd", "/work",
+		"--sandbox", "read-only", "--ask-for-approval=on-request", codexSession,
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("resume = %q, %v; want %q", got, err, want)
+	}
+	orgctl := []string{"codex", "--no-daemon", "-c", cfg, "--sandbox", "read-only", "--", "Read role instructions, then register."}
+	got, err = ResumeArgv("codex", orgctl, codexSession, "")
+	want = []string{"codex", "resume", "--no-daemon", "-c", cfg, "--sandbox", "read-only", codexSession}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("resume orgctl role = %q, %v; want %q", got, err, want)
+	}
+	for _, args := range [][]string{
+		{"codex", "--no-daemon", "--", "one", "two"},
+		{"codex", "--no-daemon", "one", "--", "two"},
+		{"codex", "--remote", "unix:///tmp/managed.sock"},
+		{"codex", "exec", "work independently"},
+		{"codex", "--cloud"},
+		{"wrapper", "--profile=work"},
+		{"codex", "resume", "01900000-1111-7aaa-8bbb-000000000002"},
+		{"codex", "--unrecognized", "value"},
+	} {
+		if _, err := ResumeArgv("codex", args, codexSession, ""); err == nil {
+			t.Fatalf("accepted ambiguous launch: %v", args)
+		}
+	}
+}
+
+func TestCodexStandaloneRequiresActualNoDaemonFlag(t *testing.T) {
+	for _, argv := range [][]string{
+		{"codex", "--", "--no-daemon"},
+		{"codex", "-c", `model="--no-daemon"`},
+		{"codex", "--config=--no-daemon"},
+	} {
+		if _, err := standaloneCodexResume(argv, codexSession, ""); err == nil {
+			t.Fatalf("recognized a standalone flag in data: %v", argv)
+		}
+	}
+	if _, err := standaloneCodexResume([]string{"codex", "--no-daemon", "--", "role prompt"}, codexSession, ""); err != nil {
+		t.Fatal(err)
+	}
+}

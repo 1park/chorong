@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
+	"github.com/chorong-sh/chorong/agentbus/internal/dialog"
+	"github.com/chorong-sh/chorong/agentbus/internal/lastturn"
 	"github.com/chorong-sh/chorong/pkg/hubcall"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 )
@@ -158,6 +161,9 @@ func (w *Waker) CheckInPlace(ctx context.Context, rec Record) error {
 		return fmt.Errorf("read the pane's agent: %w", paneGone(rec.Handle, err))
 	}
 	if listed && a.Kind != "" {
+		if rec.Kind == "codex" {
+			return errors.New("pane already reports an agent; Codex wake is unconfirmed and its record stays parked")
+		}
 		return &PaneReusedError{
 			Handle: rec.Handle,
 			Reason: fmt.Sprintf("pane runs another session; not waking %s", rec.Handle),
@@ -209,6 +215,8 @@ func (w *Waker) ready(ctx context.Context, rec Record) (bool, string) {
 		return false, "no agent in the pane"
 	case !resting(a.Status):
 		return false, "agent is " + a.Status
+	case rec.Kind == "codex" && (a.Kind != rec.Kind || a.SessionID != rec.Session || a.Handle != rec.Handle):
+		return false, "Codex did not report the exact recorded session"
 	case a.SessionID != "" && rec.Session != "" && a.SessionID != rec.Session:
 		return false, fmt.Sprintf("agent has session %q, not %q", a.SessionID, rec.Session)
 	}
@@ -223,6 +231,27 @@ func (w *Waker) ready(ctx context.Context, rec Record) (bool, string) {
 	}
 	if isAgentbusForeground(info) {
 		return false, "agentbus still has the foreground"
+	}
+	if rec.Kind == "codex" {
+		proc, ok := agentProcess(info)
+		want, err := standaloneCodexResume(rec.Argv, rec.Session, "")
+		if !ok || err != nil || filepath.Clean(proc.Cwd) != filepath.Clean(rec.Cwd) || !slices.Equal(proc.Argv, want) {
+			return false, "Codex foreground argv or cwd differs from the recorded resume"
+		}
+		if err := checkCodexResumeRecord(rec); err != nil {
+			return false, err.Error()
+		}
+		reader, ok := w.Panes.(adapter.LiveScreenReader)
+		if !ok {
+			return false, "the resumed Codex viewport is not observable"
+		}
+		screen, err := reader.ReadLiveScreen(ctx, rec.Handle)
+		if err != nil {
+			return false, err.Error()
+		}
+		if text, ok := dialog.CodexComposerDraftText(screen); !ok || text != "" {
+			return false, "the resumed Codex composer has input, a modal, or an unreadable layout"
+		}
 	}
 	return true, ""
 }
@@ -254,6 +283,15 @@ func foreground(info herdr.ProcessInfo) string {
 // rec with an optional model override (empty or "keep" preserves rec's
 // original model).
 func WakeExecWithModel(rec Record, model string) (WakeExec, error) {
+	if rec.Kind == "codex" {
+		if err := checkCodexResumeRecord(rec); err != nil {
+			return WakeExec{}, err
+		}
+	}
+	return wakeExec(rec, model)
+}
+
+func wakeExec(rec Record, model string) (WakeExec, error) {
 	argv, err := ResumeArgv(rec.Kind, rec.Argv, rec.Session, model)
 	if err != nil {
 		return WakeExec{}, err
@@ -277,11 +315,25 @@ func WakeCommandWithModel(rec Record, model string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return wakeShellLine(spec), nil
+}
+
+// CodexRestartCommand previews argv before a running session is parked.
+// Actual wake separately checks the completed-turn record.
+func CodexRestartCommand(rec Record, model string) (string, error) {
+	spec, err := wakeExec(rec, model)
+	if err != nil {
+		return "", err
+	}
+	return wakeShellLine(spec), nil
+}
+
+func wakeShellLine(spec WakeExec) string {
 	quoted := make([]string, len(spec.Argv))
 	for i, arg := range spec.Argv {
 		quoted[i] = shellQuote(arg)
 	}
-	return "cd " + shellQuote(spec.Cwd) + " && " + strings.Join(quoted, " "), nil
+	return "cd " + shellQuote(spec.Cwd) + " && " + strings.Join(quoted, " ")
 }
 
 // SupportsWakeModel reports whether kind's resume form supports a
@@ -319,6 +371,9 @@ func ArgvModel(kind string, argv []string) string {
 // --model X or --model=X is replaced with --model <model> (or added
 // when absent).
 func ResumeArgv(kind string, argv []string, session, model string) ([]string, error) {
+	if kind == "codex" {
+		return codexResumeArgv(argv, session, model)
+	}
 	switch {
 	case kind != "claude" && kind != "agy":
 		return nil, fmt.Errorf("no resume form for a %s agent", kind)
@@ -363,4 +418,104 @@ func isResumeSessionFlag(kind, name string) bool {
 	default:
 		return false
 	}
+}
+
+type codexLaunch struct {
+	argv       []string
+	standalone bool
+}
+
+func codexResumeArgv(argv []string, session, model string) ([]string, error) {
+	launch, err := parseCodexLaunch(argv, session, model)
+	return launch.argv, err
+}
+
+func standaloneCodexResume(argv []string, session, model string) ([]string, error) {
+	launch, err := parseCodexLaunch(argv, session, model)
+	if err != nil {
+		return nil, err
+	}
+	if !launch.standalone {
+		return nil, errors.New("only standalone Codex launched with --no-daemon can be resumed")
+	}
+	return launch.argv, nil
+}
+
+func parseCodexLaunch(argv []string, session, model string) (codexLaunch, error) {
+	if !lastturn.CodexSessionID(session) || len(argv) == 0 || filepath.Base(argv[0]) != "codex" {
+		return codexLaunch{}, errors.New("cannot identify Codex without a foreground CLI and exact session UUID")
+	}
+	if model != "" && model != WakeModelKeep {
+		return codexLaunch{}, errors.New("cannot override the recorded model on Codex wake")
+	}
+	out := []string{argv[0], "resume"}
+	var resume, consumedSession, last, prompt, standalone bool
+	for i := 1; i < len(argv); i++ {
+		arg := argv[i]
+		name, value, eq := strings.Cut(arg, "=")
+		switch name {
+		case "-c", "--config", "-p", "--profile", "-m", "--model", "-s", "--sandbox",
+			"-a", "--ask-for-approval", "--enable", "--disable", "-C", "--cd", "--add-dir", "--local-provider":
+			if !eq {
+				i++
+				if i >= len(argv) || strings.HasPrefix(argv[i], "-") {
+					return codexLaunch{}, fmt.Errorf("missing value for Codex flag %s", name)
+				}
+				value = argv[i]
+			}
+			if (name == "-C" || name == "--cd" || name == "--add-dir") && !filepath.IsAbs(value) {
+				return codexLaunch{}, fmt.Errorf("an absolute path is required for Codex flag %s", name)
+			}
+			out = append(out, arg)
+			if !eq {
+				out = append(out, value)
+			}
+		case "--oss", "--search", "--no-alt-screen", "--strict-config", "--no-daemon":
+			if eq {
+				return codexLaunch{}, fmt.Errorf("unexpected value on Codex flag %s", name)
+			}
+			out = append(out, arg)
+			standalone = standalone || name == "--no-daemon"
+		case "--":
+			rest := argv[i+1:]
+			if resume && !last && !consumedSession {
+				if len(rest) == 0 || rest[0] != session {
+					return codexLaunch{}, errors.New("original Codex resume target does not match the observed session")
+				}
+				rest = rest[1:]
+			}
+			if len(rest) > 1 || prompt && len(rest) != 0 {
+				return codexLaunch{}, errors.New("ambiguous Codex launch positionals")
+			}
+			i = len(argv)
+		case "resume":
+			if resume || prompt || eq {
+				return codexLaunch{}, errors.New("ambiguous Codex resume command")
+			}
+			resume = true
+		case "--last", "--all", "--include-non-interactive":
+			if !resume || eq {
+				return codexLaunch{}, fmt.Errorf("unexpected Codex resume flag %s", name)
+			}
+			last = last || name == "--last"
+		case "exec", "review", "fork", "agents", "app-server", "remote-control", "sandbox",
+			"app", "login", "logout", "mcp", "plugin", "queue", "archive", "unarchive",
+			"delete", "completion", "debug", "features", "update":
+			return codexLaunch{}, errors.New("only the standalone interactive Codex CLI can be relaunched")
+		default:
+			if strings.HasPrefix(arg, "-") || prompt {
+				return codexLaunch{}, errors.New("unknown Codex launch flag or multiple prompts")
+			}
+			if resume && !last && !consumedSession {
+				if arg != session {
+					return codexLaunch{}, errors.New("original Codex resume target does not match the observed session")
+				}
+				consumedSession = true
+			} else {
+				// An initial prompt has already been submitted. Never replay it.
+				prompt = true
+			}
+		}
+	}
+	return codexLaunch{argv: append(out, session), standalone: standalone}, nil
 }
