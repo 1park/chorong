@@ -1,0 +1,30 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "go_default_library",
+    srcs = [
+        "owner_other.go",
+        "owner_unix.go",
+        "peer_darwin.go",
+        "peer_linux.go",
+        "quota.go",
+        "recover.go",
+        "wire.go",
+    ],
+    importpath = "github.com/chorong-sh/chorong/agentbus/internal/codexrecover",
+    visibility = ["//agentbus:__subpackages__"],
+    deps = [
+        "@com_github_gorilla_websocket//:websocket",
+        "@org_golang_x_sys//unix:go_default_library",
+    ],
+)
+
+go_test(
+    name = "go_default_test",
+    srcs = [
+        "owner_test.go",
+        "recover_test.go",
+    ],
+    embed = [":go_default_library"],
+    deps = ["@com_github_gorilla_websocket//:websocket"],
+)

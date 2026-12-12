@@ -32,6 +32,7 @@ var identityCommands = map[string]bool{
 
 // localCommands run on this machine even in hub mode.
 var localCommands = map[string]bool{
+	"codex-recover": true,
 	"daemon":        true,
 	"install-hooks": true,
 	"service":       true,

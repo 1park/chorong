@@ -4,6 +4,7 @@ go_library(
     name = "go_default_library",
     srcs = [
         "herdr.go",
+        "managed_codex.go",
         "pane.go",
     ],
     importpath = "github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr",
@@ -23,6 +24,7 @@ go_test(
         "herdr_bin_test.go",
         "herdr_test.go",
         "hub_test.go",
+        "managed_codex_test.go",
         "pane_test.go",
         "remote_test.go",
     ],

@@ -4,6 +4,7 @@ go_library(
     name = "go_default_library",
     srcs = [
         "checks.go",
+        "codex_recover.go",
         "daemon.go",
         "discover.go",
         "envelope.go",
@@ -48,6 +49,7 @@ go_library(
         "//agentbus/internal/adapter/herdr:go_default_library",
         "//agentbus/internal/checkout:go_default_library",
         "//agentbus/internal/client:go_default_library",
+        "//agentbus/internal/codexrecover:go_default_library",
         "//agentbus/internal/config:go_default_library",
         "//agentbus/internal/daemon:go_default_library",
         "//agentbus/internal/daemonrun:go_default_library",

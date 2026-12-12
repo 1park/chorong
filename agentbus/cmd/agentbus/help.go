@@ -32,6 +32,14 @@ const sendExitCodes = "Exit 0: stored (queued, delivered, or held); 1: bus, daem
 func commands() []command {
 	return []command{
 		{
+			name:    "codex-recover",
+			summary: "Watch an explicitly managed Codex TUI and report when a quota-blocked turn can be resumed manually.",
+			usage:   "agentbus codex-recover --socket PATH --handle HANDLE --account ID --bucket ID --thread ID (--watch | --turn ID)",
+			flags:   "--watch  observe new failed turns and report readiness after a confirmed natural 5-hour reset\n--turn ID  diagnose one known failure",
+			example: "agentbus codex-recover --watch --socket /private/codex.sock --handle herdr:local/thread/pane --account account --bucket codex --thread thread",
+			run:     noStdin(cmdCodexRecover),
+		},
+		{
 			name:    "register",
 			summary: "Claim a name. --when is required and says what you are doing.",
 			usage:   "agentbus register <name> --when <text>",

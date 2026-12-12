@@ -9,9 +9,11 @@ composer cannot be read, it counts as not empty. A hold for a user draft
 is temporary and expected. It never counts as a retry.
 
 The herdr adapter reads the pane with ~herdr agent read <pane> --source
-visible~ and parses the input box per agent kind. Claude Code is the
-only kind it parses now. The message stays queued, and `status` shows
-one of these:
+visible~ and parses the input box for Claude Code, Antigravity, and Codex.
+Codex delivery requires a readable empty composer in an unfocused pane
+at the bottom of its viewport. Codex has no submission hook that can
+preserve a newly typed draft. Input may still change after the last
+observation. Held messages stay queued, and `status` shows one of these:
 
 - `held: user draft in composer`: the user has typed text and not
   submitted it, or the box is in `!` shell mode.
@@ -33,16 +35,17 @@ one of these:
   `held: user draft in composer`. Set `scrolled_pane = "hold"` in the
   config to hold every scrolled pane, focused or not, until the box is
   visible again. The default is `"unfocused"`. The expiry notice of a
-  queued hub message follows the same setting. The setting applies to
-  Claude panes only: a kind with no parser is delivered unless it is
+  queued hub message follows the same setting. This setting applies to
+  Claude Code and Antigravity. Codex always holds a scrolled pane. A kind with no parser is delivered unless it is
   focused (`held: pane focused`), scrolled or not, as before.
   A box in the buffer is not trusted when more than four lines follow
   its bottom rule, because a menu or dialog is drawn under it. That is
   `held: draft-unknown`. A dialog of four lines or fewer under an old
   box can still be taken for the current box.
 - `held: pane focused`: an agent kind with no parser, while the pane is
-  focused. It is delivered once the pane is unfocused. A pane whose box
-  can be parsed is delivered even while focused.
+  focused. It is delivered once the pane is unfocused. An empty Claude Code or
+  Antigravity composer can be delivered to while focused. A focused
+  Codex pane stays held.
 - `held: ambiguous`: `herdr agent prompt` failed and the text may already
   be on screen. The next pass reads ~herdr agent read <pane> --source
   recent~ and the composer before it pastes again. The composer of a
@@ -164,3 +167,49 @@ Antigravity it emits `injectSteps` with an `errorMessage` and
 injects a `systemMessage` step. If `agentbus` is not on `PATH`, the
 prompt goes through. Running `install-hooks` again updates the entries
 in place. Other hooks and settings are kept.
+
+
+## Codex 5-hour quota watcher
+
+The quota watcher is an opt-in, read-only observer for one managed Codex
+TUI. Start a separate App Server with a private same-user Unix socket. The watcher checks both socket ownership
+and the connected peer UID.
+Attach a TUI you are explicitly enrolling with `codex --remote unix://PATH`
+(or `codex resume --remote unix://PATH THREAD`). The watcher requires
+that exact endpoint in the running Codex process, the local Herdr handle
+for that same thread, the expected App Server account ID, and the quota
+bucket ID. Read the account ID from `account/rateLimits/read` on that
+endpoint. A plan name or quotapace profile does not identify the account
+or the bucket. Leave existing unmanaged TUIs on their current server.
+
+Run the watcher from another terminal. It sends status to stdout.
+
+```sh
+agentbus codex-recover --watch \
+  --socket /absolute/private/codex.sock \
+  --handle herdr:local/THREAD/PANE --thread THREAD \
+  --account ACCOUNT_ID --bucket codex
+```
+
+Use `--turn TURN_ID` in place of `--watch` to diagnose one recent known
+failure. A watcher primes from current history on startup and after a
+lost connection. It observes new terminal usage-limit failures with a
+single text input and no recorded assistant or tool items. It requires
+a uniquely exhausted 5-hour window and an observed weekly window in the
+matching bucket. After the expected reset it verifies a fresh account
+read, ordinary usage permission, the advanced 5-hour window, and all
+previously observed quota windows. Unknown spend-control or usage evidence
+keeps the turn manual. It then checks that the thread is still idle with
+the same failed turn, the App Server queue is empty, and the TUI composer
+passes the existing draft guard. The local state directory deduplicates
+readiness reports for the same failed turn across watcher processes.
+
+A readiness report means the known turn can be considered for manual
+resume. The watcher never sends text, starts a turn, writes the App Server
+queue, consumes a credit, or changes limits. In an isolated 0.177.3 fixture,
+an exact `thread/queue/start` was rejected while another turn was active,
+but the pending item from `thread/queue/add` still ran after that turn.
+A `turn/start` call can also race with a newly active turn. Only a person
+resumes work in the TUI. Approval waits, local drafts, a newer active turn,
+login changes, other quota windows, and unclear bindings remain manual.
+No real account's natural 5-hour reset has been verified.
