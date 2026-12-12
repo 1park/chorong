@@ -66,7 +66,7 @@ func (d *fakeDecider) Ask(_ context.Context, a Ask) (string, error) {
 	id := fmt.Sprintf("X-%d", len(d.asks)+1)
 	d.asks = append(d.asks, a)
 	d.items[id] = &decide.Item{ID: id, State: decide.StateOpen}
-	d.filed = append(d.filed, Filed{ID: id, Handle: a.Handle, Fingerprint: a.Fingerprint})
+	d.filed = append(d.filed, Filed{ID: id, Handle: a.Handle, Fingerprint: a.Fingerprint, ReadOnly: a.ReadOnly})
 	return id, nil
 }
 
@@ -586,5 +586,29 @@ func TestAFailedReadKeepsTheWait(t *testing.T) {
 	h.mustTick(time.Minute)
 	if len(h.decider.asks) != 1 {
 		t.Fatalf("filed %d items at 2m, want 1: a failed read is not a closed dialog", len(h.decider.asks))
+	}
+}
+
+func TestCodexNoticeIsReadOnlyAcrossRestart(t *testing.T) {
+	screen := "\x1b[1m  Would you like to run the following command?\x1b[0m\n\n  $ printf fixture\n\n" +
+		"\x1b[48;5;24m› 1. Yes, proceed (y)\x1b[0m\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel"
+	h := newHarness(t, screen)
+	h.panes.panes[0].Kind = "codex"
+	id := h.file()
+	a := h.decider.asks[0]
+	if !a.ReadOnly || len(a.Options) != 0 || a.Verbatim != "" || !strings.Contains(a.Question, "original Codex terminal") {
+		t.Fatalf("expected a read-only notice with direct TUI instructions: %+v", a)
+	}
+	h.decider.answer(id, "1", decide.ViaUI, "human")
+	h.r = h.newRouter()
+	h.mustTick(0)
+	if len(h.panes.pressed) != 0 || len(h.decider.asks) != 1 {
+		t.Fatalf("pressed %+v or refiled %+v after recovering notice", h.panes.pressed, h.decider.asks)
+	}
+	h.panes.screens[handle] = "› Ask Codex to do anything\n  ? for shortcuts"
+	h.mustTick(0)
+	h.mustTick(0)
+	if len(h.decider.done[id]) != 1 || len(h.panes.pressed) != 0 {
+		t.Fatalf("closing notice wrote to the pane or left it open: %+v %+v", h.panes.pressed, h.decider.done)
 	}
 }

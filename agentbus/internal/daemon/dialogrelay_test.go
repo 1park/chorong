@@ -2,13 +2,16 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/fake"
+	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
 	"github.com/chorong-sh/chorong/agentbus/internal/dialogrelay"
 	"github.com/chorong-sh/chorong/decide"
 )
@@ -200,4 +203,62 @@ func TestDialogRelayKeepsItsItemWhileTheInventoryIsPartial(t *testing.T) {
 	setInventory(func() ([]adapter.Agent, error) { return []adapter.Agent{}, nil })
 	r.tickN(2)
 	waitFor(t, func() bool { return d.count(&d.done) == 1 })
+}
+
+type liveRelayFixture struct {
+	*relayPanes
+}
+
+func (p liveRelayFixture) List(context.Context) ([]dialogrelay.Pane, bool, error) {
+	return []dialogrelay.Pane{{Handle: relayHandle, Kind: "codex"}}, false, nil
+}
+
+func TestCodexRelayReadsOnlyStyledLiveViewport(t *testing.T) {
+	const styled = "\x1b[1m  Would you like to run the following command?\x1b[0m\n\n  $ printf fixture\n\n" +
+		"\x1b[48;5;24m› 1. Yes, proceed (y)\x1b[0m\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel"
+	const plain = "  Would you like to run the following command?\n\n  $ printf fixture\n\n" +
+		"› 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel"
+	for _, tc := range []struct {
+		name, screen string
+		offsets      []int
+		want         int
+	}{
+		{"styled live prompt", styled, []int{0, 0}, 1},
+		{"styled scrollback", styled, []int{3}, 0},
+		{"scroll during read", styled, []int{0, 3}, 0},
+		{"plain prompt imitation", plain, []int{0, 0}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			ad := &herdr.Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+				switch strings.Join(args, " ") {
+				case "pane get w1:p1":
+					offset := tc.offsets[reads%len(tc.offsets)]
+					reads++
+					return fmt.Sprintf(`{"result":{"pane":{"scroll":{"offset_from_bottom":%d}}}}`, offset), "", 0, nil
+				case "agent read w1:p1 --source visible --format ansi":
+					return tc.screen, "", 0, nil
+				default:
+					t.Fatalf("unexpected Herdr call %q", args)
+					return "", "", 1, nil
+				}
+			}}
+			panes := liveRelayFixture{&relayPanes{s: &server{}, targets: map[string]dialogTarget{
+				relayHandle: {ad: ad, sr: ad, ag: adapter.Agent{Kind: "codex"}},
+			}}}
+			now := time.Unix(1, 0)
+			d := &relayDecide{}
+			r := &dialogrelay.Router{Panes: panes, Decider: d, After: time.Second, Now: func() time.Time { return now }}
+			if err := r.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Second)
+			if err := r.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := d.askedCount(); got != tc.want {
+				t.Fatalf("filed %d notices, want %d", got, tc.want)
+			}
+		})
+	}
 }

@@ -240,3 +240,48 @@ func TestParseMenuReadsTheCapturedQuestionPrompt(t *testing.T) {
 		t.Fatalf("Text = %q, want %q", got.Text, wantText)
 	}
 }
+
+func TestParseCodexPrompt(t *testing.T) {
+	const approv = "\x1b[1m  Would you like to run the following command?\x1b[0m\n\n  $ printf demo\n\n" +
+		"\x1b[48;5;24m› 1. Yes, proceed (y)\x1b[0m\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"
+	const question = "\x1b[48;5;24m   \x1b[0m\n\x1b[2m\x1b[48;5;24m  Question 1/2 (2 unanswered)\x1b[0m\n  Choose a color.\n\n" +
+		"  › 1. Blue\n    2. Green\n\n" +
+		"  tab to add notes | enter to submit answer\n  ←/→ to navigate questions | esc to interrupt\n"
+	for _, tc := range []struct {
+		name, screen, want string
+	}{
+		{"approval", approv, "permission prompt"},
+		{"approval reverse selection", strings.Replace(approv, "\x1b[48;5;24m", "\x1b[1;7m", 1), "permission prompt"},
+		{"imitation approval", StripANSI(approv), ""},
+		{"question", question, "question prompt"},
+		{"question reverse selection", "\n  \x1b[2mQuestion 1/1 (1 unanswered)\x1b[0m\n  Choose a color.\n\n  \x1b[1;7m› 1. Blue\x1b[0m\n    2. Green\n\n  enter to submit answer | esc to interrupt", "question prompt"},
+		{"imitation question", StripANSI(question), ""},
+		{"freeform question", "\x1b[48;5;24m   \x1b[0m\n\x1b[2m\x1b[48;5;24m  Question 1/1 (1 unanswered)\x1b[0m\n  Pick a name.\n\n  › Type your answer (optional)\n\n  enter to submit answer | esc to interrupt", "question prompt"},
+		{"scrollback", approv + "\n› Ask Codex to do anything\n  ? for shortcuts\n", ""},
+		{"clipped approval", approv[strings.Index(approv, "$ printf"):], ""},
+		{"missing consent rows", "Would you like to run the following command?\nPress enter to confirm or esc to cancel\n", ""},
+		{"clipped question", question[strings.Index(question, "Choose"):], ""},
+		{"unrelated modal", "Other menu\n› 1. Pick me\n  2. Later\nPress enter to confirm or esc to cancel", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			menu, ok := ParseCodexPrompt(tc.screen)
+			if ok != (tc.want != "") || menu.Rule != tc.want {
+				t.Fatalf("ParseCodexPrompt = %+v, %v, want %q", menu, ok, tc.want)
+			}
+			if menu.Text != "" || len(menu.Options) != 0 {
+				t.Fatalf("notice copied content or exposed answer options: %+v", menu)
+			}
+		})
+	}
+	before, _ := ParseCodexPrompt(approv)
+	moved, _ := ParseCodexPrompt(strings.NewReplacer("\x1b[48;5;24m› 1. Yes, proceed (y)\x1b[0m", "  1. Yes, proceed (y)", "  2. No, and tell Codex what to do differently (esc)", "\x1b[48;5;24m› 2. No, and tell Codex what to do differently (esc)\x1b[0m").Replace(approv))
+	changed, _ := ParseCodexPrompt(strings.Replace(approv, "printf demo", "printf other", 1))
+	if before.Fingerprint == "" || moved.Fingerprint != before.Fingerprint || changed.Fingerprint == before.Fingerprint {
+		t.Fatal("the fingerprint should follow the prompt, independent of selection")
+	}
+	before, _ = ParseCodexPrompt(question)
+	changed, _ = ParseCodexPrompt(strings.Replace(question, "Green", "Red", 1))
+	if before.Fingerprint == changed.Fingerprint {
+		t.Fatal("changed visible question options must start a new watch")
+	}
+}

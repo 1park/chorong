@@ -140,6 +140,18 @@ func AsScreenReader(ad Adapter) (ScreenReader, bool) {
 	return r, ok
 }
 
+// LiveScreenReader captures a styled, visible screen only when the pane
+// is at the live end of its viewport.
+type LiveScreenReader interface {
+	ReadLiveScreen(ctx context.Context, handle string) (string, error)
+}
+
+// AsLiveScreenReader returns ad's live viewport reader when implemented.
+func AsLiveScreenReader(ad Adapter) (LiveScreenReader, bool) {
+	r, ok := ad.(LiveScreenReader)
+	return r, ok
+}
+
 // KeySender is optional. Adapters that can press keys in an agent pane by
 // handle, such as a menu number or esc, implement it.
 type KeySender interface {

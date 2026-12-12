@@ -377,8 +377,20 @@ prints `dialog_relay_after=<d>` or `dialog_relay=off` at start.
   dialog is still there, down to every line of the request and of the
   choices; otherwise it replies on the item that the dialog changed,
   closes it, and types nothing. A key is typed once.
-- Free-text dialogs, `agy` panes, and `dialog_rules` matches are neither
-  filed nor typed.
+- Free-text Claude dialogs, `agy` panes, and `dialog_rules` matches are
+  neither filed nor typed.
+
+Codex permits read-only notifications in the same Inbox. When a supported
+approval or question stays visible past the relay delay, the notice
+identifies the pane. Review the request and respond in the original Codex
+terminal. The notice contains no terminal text or answer controls. The
+relay closes it when the prompt changes or is no longer visible.
+
+Codex detection requires a styled live viewport at the bottom of the
+pane. A scrolled or unreadable viewport leaves any existing notice
+alone. Clipped prompts or a theme or keymap that hides the expected
+modal markers may go undetected. The screen does not provide the live
+App Server request identity needed to deliver an Inbox answer.
 
 `status --json <id>...` is for a UI that shows delivery state per
 message. It takes several ids, message or client ids, in one call, and

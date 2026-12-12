@@ -28,6 +28,25 @@ func (a *Adapter) ReadScreen(ctx context.Context, raw string) (string, error) {
 	return a.paneCallOn(ctx, machine, "agent read", []string{"agent", "read", pane, "--source", "visible"})
 }
 
+// ReadLiveScreen reads the ANSI viewport with scroll confirmation on both sides.
+func (a *Adapter) ReadLiveScreen(ctx context.Context, raw string) (string, error) {
+	machine, _, pane, err := parseHandle(raw)
+	if err != nil {
+		return "", err
+	}
+	if reason := a.codexViewportHold(ctx, machine, pane); reason != "" {
+		return "", fmt.Errorf("live viewport unavailable: %s", reason)
+	}
+	screen, err := a.paneCallOn(ctx, machine, "agent read", []string{"agent", "read", pane, "--source", "visible", "--format", "ansi"})
+	if err != nil {
+		return "", err
+	}
+	if reason := a.codexViewportHold(ctx, machine, pane); reason != "" {
+		return "", fmt.Errorf("live viewport unavailable: %s", reason)
+	}
+	return screen, nil
+}
+
 // SendText types text into the pane with `herdr pane send-text`,
 // without Enter.
 func (a *Adapter) SendText(ctx context.Context, pane, text string) error {

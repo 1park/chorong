@@ -36,12 +36,13 @@ func e2eDialog(first string) string {
 // screenPanes is one pane whose screen a test sets.
 type screenPanes struct {
 	screen   string
+	kind     string
 	pressErr error
 	pressed  []string
 }
 
 func (p *screenPanes) List(context.Context) ([]dialogrelay.Pane, bool, error) {
-	return []dialogrelay.Pane{{Handle: e2eHandle, Name: "dev/one", Kind: "claude"}}, false, nil
+	return []dialogrelay.Pane{{Handle: e2eHandle, Name: "dev/one", Kind: p.kind}}, false, nil
 }
 
 func (p *screenPanes) Read(context.Context, string) (string, error) { return p.screen, nil }
@@ -116,7 +117,7 @@ func TestDialogRelayThroughTheRealDecide(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	panes := &screenPanes{screen: e2eDialog("rm -rf build")}
+	panes := &screenPanes{screen: e2eDialog("rm -rf build"), kind: "claude"}
 	now := time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC)
 	newRouter := func() *dialogrelay.Router {
 		return &dialogrelay.Router{
@@ -230,6 +231,52 @@ func TestDialogRelayThroughTheRealDecide(t *testing.T) {
 	tick(r, 10*time.Minute)
 	if got := len(items()); got != count {
 		t.Fatalf("%d items after a restart, want %d: the snoozed item was filed again", got, count)
+	}
+	settle()
+
+	// A Codex notification survives restart, accepts no answer, and
+	// closes when the visible dialog is replaced or dismissed.
+	toCodex := func(command string) string {
+		return "\x1b[1m  Would you like to run the following command?\x1b[0m\n\n  $ " + command +
+			"\n\n\x1b[48;5;24m› 1. Yes, proceed (y)\x1b[0m\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel"
+	}
+	panes.kind = "codex"
+	panes.screen = toCodex("printf first")
+	count = len(items())
+	tick(r, 0)
+	tick(r, time.Minute)
+	got := items()
+	if len(got) != count+1 {
+		t.Fatalf("Codex notification count = %d, want %d", len(got), count+1)
+	}
+	it = got[len(got)-1]
+	if it.State != decide.StateOpen || len(it.Options) != 0 || it.FreeText ||
+		it.Verbatim != "" || !strings.Contains(it.Question, "original Codex terminal") {
+		t.Fatalf("not a read-only Codex notification: %+v", it)
+	}
+	if _, err := led.Answer(it.ID, "1", decide.ViaUI); err == nil {
+		t.Fatal("Decide ledger accepted an answer to a Codex notification")
+	}
+	r = newRouter()
+	tick(r, 0)
+	tick(r, time.Minute)
+	if len(items()) != count+1 {
+		t.Fatal("Codex notification duplicated after restart")
+	}
+	panes.screen = toCodex("printf replacement")
+	tick(r, 0)
+	if got := fetch(it.ID); !closed(got) {
+		t.Fatalf("replacement did not close first Codex notification: %s", got.State)
+	}
+	tick(r, time.Minute)
+	got = items()
+	if len(got) != count+2 {
+		t.Fatalf("replacement notification count = %d, want %d", len(got), count+2)
+	}
+	it = got[len(got)-1]
+	settle()
+	if got := fetch(it.ID); !closed(got) || len(panes.pressed) != 1 {
+		t.Fatalf("dismissal state = %s, all pressed keys = %q", got.State, panes.pressed)
 	}
 }
 

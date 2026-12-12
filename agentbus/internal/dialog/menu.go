@@ -100,6 +100,143 @@ func ParseMenu(kind, screen string) (Menu, bool) {
 	return menu, true
 }
 
+var (
+	codexNumberedOption = regexp.MustCompile(`^(› +)?[0-9]+\. +\S`)
+	codexApprovalChoice = regexp.MustCompile(`^[0-9]+\. +(Yes, |No(?:[, (]|$))`)
+	codexReverseVideo   = regexp.MustCompile(`\x1b\[(?:[012];)*7(?:;[012])*m`)
+	codexQuestionHeader = regexp.MustCompile(`^(Question [1-9][0-9]*/[1-9][0-9]*) \([0-9]+ unanswered\)(?: · .+)?$`)
+)
+
+// ParseCodexPrompt recognizes a visible Codex approval or question by its
+// built-in TUI title and footer. Its fingerprint is for notice deduplication.
+// A screen cannot establish request identity or authorize a reply.
+func ParseCodexPrompt(screen string) (Menu, bool) {
+	if _, ok := CodexComposerDraftText(screen); ok {
+		return Menu{}, false
+	}
+	raw := strings.Split(screen, "\n")
+	lines := make([]string, len(raw))
+	for i, line := range raw {
+		lines[i] = strings.TrimSpace(StripANSI(line))
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) < 3 {
+		return Menu{}, false
+	}
+	footer := lines[len(lines)-1]
+	body := lines[:len(lines)-1]
+	if footer == "Press enter to confirm or esc to cancel" ||
+		strings.HasSuffix(footer, " to open thread") && strings.HasPrefix(footer, "Press enter to confirm or esc to cancel or ") {
+		return codexApprovalPrompt(body, raw)
+	}
+	if !strings.HasSuffix(footer, "esc to interrupt") {
+		return Menu{}, false
+	}
+	// Codex can wrap the footer onto a second line at narrow widths.
+	if !strings.Contains(footer, "enter to submit ") {
+		if !strings.Contains(body[len(body)-1], "enter to submit ") {
+			return Menu{}, false
+		}
+		body = body[:len(body)-1]
+	}
+	return codexQuestionPrompt(body, raw)
+}
+
+func codexApprovalPrompt(lines, raw []string) (Menu, bool) {
+	for i := len(lines) - 1; i >= 0; i-- {
+		title := lines[i]
+		switch title {
+		case "Would you like to run the following command?",
+			"Would you like to grant these permissions?",
+			"Would you like to make the following edits?",
+			"Would you like to send input to the existing terminal?":
+		default:
+			if !strings.HasPrefix(title, "Do you want to approve network access to \"") &&
+				!strings.HasPrefix(title, "Would you like to send input to terminal ") {
+				continue
+			}
+		}
+		if !strings.Contains(raw[i], "\x1b[1m") {
+			return Menu{}, false
+		}
+		var content []string
+		options, selected := 0, false
+		for j := i; j < len(lines); j++ {
+			line := lines[j]
+			if codexNumberedOption.MatchString(line) {
+				after, cursor := strings.CutPrefix(line, "› ")
+				line = strings.TrimSpace(after)
+				if codexApprovalChoice.MatchString(line) {
+					options++
+					selected = selected || cursor && codexSelectionStyled(raw[j])
+				}
+			}
+			content = append(content, line)
+		}
+		if options >= 2 && selected {
+			return codexNotice("permission prompt", content), true
+		}
+		break
+	}
+	return Menu{}, false
+}
+
+func codexQuestionPrompt(lines, raw []string) (Menu, bool) {
+	for i := len(lines) - 1; i > 0; i-- {
+		header := codexQuestionHeader.FindStringSubmatch(lines[i])
+		if header == nil {
+			continue
+		}
+		if !strings.Contains(raw[i], "\x1b[2m") {
+			return Menu{}, false
+		}
+		background := codexBackground.FindString(raw[i])
+		styled := background != "" && lines[i-1] == "" && strings.Contains(raw[i-1], background)
+		content := []string{header[1]}
+		j := i + 1
+		for ; j < len(lines); j++ {
+			if lines[j] == "" || strings.HasPrefix(lines[j], "›") || codexNumberedOption.MatchString(lines[j]) {
+				break
+			}
+			content = append(content, lines[j])
+		}
+		if len(content) == 1 {
+			return Menu{}, false
+		}
+		// Include visible choices, then stop before any notes or answer input.
+		for ; j < len(lines); j++ {
+			if lines[j] == "" {
+				continue
+			}
+			if !codexNumberedOption.MatchString(lines[j]) {
+				break
+			}
+			if strings.HasPrefix(lines[j], "› ") {
+				styled = styled || codexSelectionStyled(raw[j])
+			}
+			content = append(content, strings.TrimSpace(strings.TrimPrefix(lines[j], "› ")))
+		}
+		if styled {
+			return codexNotice("question prompt", content), true
+		}
+		break
+	}
+	return Menu{}, false
+}
+
+func codexSelectionStyled(line string) bool {
+	return codexBackground.MatchString(line) || codexReverseVideo.MatchString(line)
+}
+
+func codexNotice(rule string, content []string) Menu {
+	return Menu{
+		Rule:        rule,
+		Fingerprint: fingerprint(Menu{Rule: "codex " + rule, Text: strings.Join(content, "\n")}),
+	}
+}
+
 // lastOptionOne is the index of the last line that is choice 1, or -1.
 // An older numbered list in the output above is not the menu.
 func lastOptionOne(lines []string) int {

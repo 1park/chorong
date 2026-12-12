@@ -20,6 +20,7 @@ const (
 	relayTopic            = "agentbus-dialog"
 	relayPaneTopic        = "pane:"
 	relayFingerprintTopic = "dialog-fp:"
+	relayReadOnlyTopic    = "dialog-read-only"
 )
 
 // relayDecider is the dialog relay's Decider over the decide command. Show
@@ -36,22 +37,23 @@ func dialogRelayDecider(lookPath func(string) (string, error), output func(ctx c
 	return relayDecider{decideGate{decide: path, output: output}}
 }
 
-// Ask files a request the owner pane does not get: the pull target keeps
-// decide from typing the answer into the pane that is stuck. The relay
-// reads the answer itself. The question is a short note that passes
-// decide's inbox shape checks; the dialog is the verbatim block, which has
-// none.
+// Ask files a request. A read-only request has no options or free text
+// and is marked as read-only so the router can recover that mode.
 func (d relayDecider) Ask(ctx context.Context, a dialogrelay.Ask) (string, error) {
 	args := []string{
 		"ask", "--class", "request", "--owner", a.Owner, "--kind", "relay",
 		"--notify-pane", "pull", "--options-only",
 		"--topic", relayTopic, "--topic", relayPaneTopic + a.Handle, "--topic", relayFingerprintTopic + a.Fingerprint,
 	}
-	for _, o := range a.Options {
-		args = append(args, "--option", o.Key+":"+o.Label)
-	}
-	if a.Verbatim != "" {
-		args = append(args, "--verbatim", a.Verbatim)
+	if a.ReadOnly {
+		args = append(args, "--topic", relayReadOnlyTopic)
+	} else {
+		for _, o := range a.Options {
+			args = append(args, "--option", o.Key+":"+o.Label)
+		}
+		if a.Verbatim != "" {
+			args = append(args, "--verbatim", a.Verbatim)
+		}
 	}
 	args = append(args, "--json", a.Question)
 	var it decide.Item
@@ -85,6 +87,10 @@ func (d relayDecider) Filed(ctx context.Context) ([]dialogrelay.Filed, error) {
 			return nil, err
 		}
 		for _, it := range items {
+			// Decide's open list also includes done-unread items.
+			if it.State != decide.StateOpen && it.State != decide.StateAnswered {
+				continue
+			}
 			if f, ok := filedFrom(it); ok {
 				out = append(out, f)
 			}
@@ -116,6 +122,8 @@ func filedFrom(it decide.Item) (dialogrelay.Filed, bool) {
 		switch {
 		case topic == relayTopic:
 			mine = true
+		case topic == relayReadOnlyTopic:
+			f.ReadOnly = true
 		case strings.HasPrefix(topic, relayPaneTopic):
 			f.Handle = strings.TrimPrefix(topic, relayPaneTopic)
 		case strings.HasPrefix(topic, relayFingerprintTopic):

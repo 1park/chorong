@@ -1,5 +1,5 @@
-// Package dialogrelay sends a dialog that has stayed open on an agent pane
-// to the decide inbox, and types the person's answer back into the pane.
+// Package dialogrelay sends dialogs that have stayed open on agent panes
+// to the decide inbox.
 package dialogrelay
 
 import (
@@ -46,6 +46,7 @@ type Ask struct {
 	Options     []dialog.Option
 	Handle      string
 	Fingerprint string
+	ReadOnly    bool
 }
 
 // Filed is an open item the router filed earlier.
@@ -53,6 +54,7 @@ type Filed struct {
 	ID          string
 	Handle      string
 	Fingerprint string
+	ReadOnly    bool
 }
 
 // Decider files and reads decide items.
@@ -99,9 +101,10 @@ type closeItem struct {
 
 // watch is the dialog the router last saw on one pane.
 type watch struct {
-	fp     string
-	since  time.Time
-	missed int
+	fp       string
+	since    time.Time
+	missed   int
+	readOnly bool
 	// id is the item filed for the dialog, empty before it is filed.
 	id string
 	// closed means the item is done or withdrawn: the dialog is not filed
@@ -192,7 +195,7 @@ func (r *Router) recover(ctx context.Context) error {
 	}
 	r.watches = make(map[string]*watch, len(filed))
 	for _, f := range filed {
-		r.watches[f.Handle] = &watch{fp: f.Fingerprint, since: r.now(), id: f.ID}
+		r.watches[f.Handle] = &watch{fp: f.Fingerprint, since: r.now(), id: f.ID, readOnly: f.ReadOnly}
 	}
 	r.recovered = true
 	return nil
@@ -215,6 +218,9 @@ func (r *Router) scan(ctx context.Context, p Pane) error {
 	}
 	delete(r.readErrs, p.Handle)
 	menu, ok := dialog.ParseMenu(p.Kind, screen)
+	if p.Kind == "codex" {
+		menu, ok = dialog.ParseCodexPrompt(screen)
+	}
 	w := r.watches[p.Handle]
 	if !ok {
 		if w == nil {
@@ -228,7 +234,7 @@ func (r *Router) scan(ctx context.Context, p Pane) error {
 		w = nil
 	}
 	if w == nil {
-		w = &watch{fp: menu.Fingerprint, since: r.now()}
+		w = &watch{fp: menu.Fingerprint, since: r.now(), readOnly: p.Kind == "codex"}
 		r.watches[p.Handle] = w
 	}
 	w.missed = 0
@@ -262,10 +268,14 @@ func (r *Router) file(ctx context.Context, p Pane, w *watch, menu dialog.Menu) e
 	if owner == "" {
 		owner = "agentbus"
 	}
-	question := fmt.Sprintf("%s is waiting on a %s\n\n- pane: %s\n- open for more than %s\n- the choice you pick is typed into the pane",
-		oneLine(owner, 40), menu.Rule, oneLine(p.Handle, 100), strings.Replace(r.After.String(), "m0s", "m", 1))
+	instruction := "the choice you pick is typed into the pane"
+	if w.readOnly {
+		instruction = "Open the original Codex terminal to review and respond."
+	}
+	question := fmt.Sprintf("%s is waiting on a %s\n\n- pane: %s\n- open for more than %s\n- %s",
+		oneLine(owner, 40), menu.Rule, oneLine(p.Handle, 100), strings.Replace(r.After.String(), "m0s", "m", 1), instruction)
 	id, err := r.Decider.Ask(ctx, Ask{
-		Owner: owner, Question: question, Verbatim: menu.Text, Options: menu.Options, Handle: p.Handle, Fingerprint: w.fp,
+		Owner: owner, Question: question, Verbatim: menu.Text, Options: menu.Options, Handle: p.Handle, Fingerprint: w.fp, ReadOnly: w.readOnly,
 	})
 	if err != nil {
 		return fmt.Errorf("file the dialog of %s: %w", p.Handle, err)
@@ -289,6 +299,9 @@ func (r *Router) answer(ctx context.Context, p Pane, handle string, w *watch) er
 		return nil
 	case decide.StateAnswered:
 	default:
+		return nil
+	}
+	if w.readOnly || p.Kind != "claude" {
 		return nil
 	}
 	res := decide.VerifyAnswer(&it)

@@ -54,6 +54,13 @@ func (p *relayPanes) Read(ctx context.Context, handle string) (string, error) {
 	}
 	readCtx, cancel := context.WithTimeout(ctx, cmp.Or(p.s.dialogsReadTimeout, DefaultDialogsReadTimeout))
 	defer cancel()
+	if t.ag.Kind == "codex" {
+		reader, ok := adapter.AsLiveScreenReader(t.ad)
+		if !ok {
+			return "", fmt.Errorf("the %s adapter cannot confirm a live viewport", t.ad.Name())
+		}
+		return reader.ReadLiveScreen(readCtx, handle) //nolint:wrapcheck // the adapter names the failed call
+	}
 	return t.sr.ReadScreen(readCtx, handle) //nolint:wrapcheck // the adapter names the failed call
 }
 
