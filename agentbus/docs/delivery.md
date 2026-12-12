@@ -195,7 +195,9 @@ Use `--turn TURN_ID` in place of `--watch` to diagnose one recent known
 failure. A watcher primes from current history on startup. After a transient
 observation error, it keeps its latest good observation and rechecks the
 same thread and account before accepting a recent failure newer than that
-observation. A changed binding stops the watcher. It accepts terminal
+observation. A failure in the same second qualifies only when the watcher
+previously observed the exact turn in progress. A changed binding stops
+the watcher. It accepts terminal
 usage-limit failures with one text input and no recorded assistant or tool
 items. It requires
 a uniquely exhausted 5-hour window and an observed weekly window in the

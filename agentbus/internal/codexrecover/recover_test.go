@@ -390,15 +390,39 @@ func TestRecoveryAfterReconnectRejectsChangedIdentityAndOlderFailure(t *testing.
 	prior := time.Unix(200, 500_000_000)
 	failed := &recovered.Turns[len(recovered.Turns)-1]
 	failed.CompletedAt = 199
-	if recovered.failureObservedSince(prior) {
+	if recovered.failureObservedSince(prior, false) {
 		t.Fatal("reconnect accepted a failure older than the last good sample")
 	}
 	failed.CompletedAt = 200
-	if recovered.failureObservedSince(prior) {
+	if recovered.failureObservedSince(prior, false) {
 		t.Fatal("reconnect accepted an ambiguous same-second failure")
 	}
 	failed.CompletedAt = 201
-	if recovered.failureObservedSince(time.Time{}) || !recovered.failureObservedSince(prior) {
+	if recovered.failureObservedSince(time.Time{}, false) || !recovered.failureObservedSince(prior, false) {
 		t.Fatal("failure eligibility must be fenced by a prior good sample, at wire precision")
+	}
+}
+
+func TestWatchSameSecondDirectTransition(t *testing.T) {
+	prior := time.Unix(200, 500_000_000)
+	for _, tc := range []struct {
+		name, id, status string
+		completed        int64
+		accepted         bool
+	}{
+		{"same running turn", "target", "inProgress", 200, true},
+		{"new turn", "other", "inProgress", 200, false},
+		{"same already finished turn", "target", "completed", 200, false},
+		{"same running turn but older failure", "target", "inProgress", 199, false},
+		{"new later turn", "other", "completed", 201, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursor := observed{id: tc.id, status: tc.status}
+			tHistory := thread{Turns: []turn{{ID: "target", Status: "failed", CompletedAt: tc.completed}}}
+			eligible := cursor.advance(tHistory, prior) != ""
+			if eligible != tc.accepted {
+				t.Fatalf("eligible = %t, want %t", eligible, tc.accepted)
+			}
+		})
 	}
 }

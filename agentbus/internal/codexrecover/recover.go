@@ -36,7 +36,7 @@ type observed struct {
 
 // advance reports transitions into a failed turn. The watch loop uses
 // the first observation after attachment as a baseline.
-func (o *observed) advance(t thread) string {
+func (o *observed) advance(t thread, sampledAt time.Time) string {
 	next := observed{}
 	if len(t.Turns) != 0 {
 		last := t.Turns[len(t.Turns)-1]
@@ -44,7 +44,8 @@ func (o *observed) advance(t thread) string {
 	}
 	previous := *o
 	*o = next
-	if next.status == "failed" && next != previous {
+	direct := previous.id == next.id && previous.status == "inProgress"
+	if next.status == "failed" && next != previous && t.failureObservedSince(sampledAt, direct) {
 		return next.id
 	}
 	return ""
@@ -101,7 +102,7 @@ func (r Request) watch(ctx context.Context) error {
 		}
 		verifyIdentity = false
 		delay = observeInterval
-		if id := cursor.advance(t); id != "" && t.failureObservedSince(lastObservation) {
+		if id := cursor.advance(t, lastObservation); id != "" {
 			pending = id
 		}
 		lastObservation = sampledAt
@@ -139,14 +140,16 @@ func (r Request) watch(ctx context.Context) error {
 	}
 }
 
-func (t thread) failureObservedSince(previous time.Time) bool {
+func (t thread) failureObservedSince(previous time.Time, direct bool) bool {
 	if previous.IsZero() || len(t.Turns) == 0 {
 		return false
 	}
-	// App Server timestamps have second precision. The same second
-	// is ambiguous and does not prove the failure followed the sample.
+	// App Server timestamps have second precision. A directly observed
+	// in-progress turn can fail within that second. A newly discovered
+	// turn needs a timestamp strictly beyond the prior sample.
 	completed := time.Unix(t.Turns[len(t.Turns)-1].CompletedAt, 0)
-	return completed.After(previous.Truncate(time.Second))
+	sample := previous.Truncate(time.Second)
+	return completed.After(sample) || (direct && completed.Equal(sample))
 }
 
 func (r Request) confirmAccount(ctx context.Context, client *rpc) error {
