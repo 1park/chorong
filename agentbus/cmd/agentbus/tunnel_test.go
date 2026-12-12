@@ -62,6 +62,8 @@ func newTunnelSetup(t *testing.T) *tunnelSetup {
 	herdrFake := herdrtest.InstallInEnv(t, &env)
 	herdrFake.Write("local.agents", agentsJSON("w1:p1=idle", "w1:p2=idle"))
 	herdrFake.Write("linux2.agents", agentsJSON("w1:p1=idle"))
+	setIdleCodexComposer(herdrFake, "local")
+	setIdleCodexComposer(herdrFake, "linux2")
 	return &tunnelSetup{
 		ssh:    sshFake,
 		herdr:  herdrFake,

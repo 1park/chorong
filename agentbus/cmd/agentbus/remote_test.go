@@ -34,6 +34,15 @@ func agentsJSON(panes ...string) string {
 	return `{"result":{"agents":[` + strings.Join(items, ",") + `]}}`
 }
 
+// setIdleCodexComposer lets these transport fixtures model a readable idle pane.
+func setIdleCodexComposer(fake *herdrtest.Fake, machine string) {
+	fake.Write(machine+".pane-get", `{"result":{"pane":{"scroll":{"offset_from_bottom":0}}}}`)
+	const box = "\x1b[48;2;59;64;76m"
+	fake.Write(machine+".screen", box+"     \x1b[0m\n"+
+		"\x1b[1m"+box+"›\x1b[0m"+box+" "+"\x1b[2mAsk Codex to do anything\x1b[0m\n"+
+		box+"     \x1b[0m\n  GPT-6-Luna high · ~/fixture\n  ← for agents · ? for shortcuts\n")
+}
+
 type remoteBus struct {
 	base []string
 	dirs paths.Dirs
@@ -52,6 +61,8 @@ func startRemoteBus(t *testing.T, timeout, poll time.Duration) *remoteBus {
 	fake := herdrtest.InstallInEnv(t, &base)
 	fake.Write("local.agents", agentsJSON("w1:p1=idle", "w1:p2=idle"))
 	fake.Write("m2.agents", agentsJSON("w2:p3=idle"))
+	setIdleCodexComposer(fake, "local")
+	setIdleCodexComposer(fake, "m2")
 	dirs, err := paths.FromEnv(base)
 	if err != nil {
 		t.Fatal(err)

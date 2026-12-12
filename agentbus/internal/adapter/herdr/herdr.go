@@ -228,11 +228,16 @@ func (a *Adapter) State(ctx context.Context, raw string) (adapter.State, error) 
 var composerMatchers = map[string]func(screen string) (empty, ok bool){
 	"claude": claudeComposerEmpty,
 	"agy":    agyComposerEmpty,
+	"codex": func(screen string) (bool, bool) {
+		text, ok := dialog.CodexComposerDraftText(screen)
+		return text == "" && ok, ok
+	},
 }
 
 // ComposerEmpty reads the pane's visible screen and parses the composer.
 // A kind with no matcher cannot be read, so it holds while the pane is
-// focused, where the user may be typing.
+// focused, where the user may be typing. Codex requires a readable empty
+// composer in an unfocused pane at the bottom of its viewport.
 func (a *Adapter) ComposerEmpty(ctx context.Context, raw string) (bool, string, error) {
 	machine, _, pane, err := parseHandle(raw)
 	if err != nil {
@@ -253,6 +258,11 @@ func (a *Adapter) ComposerEmpty(ctx context.Context, raw string) (bool, string, 
 			}
 			return true, "", nil
 		}
+		if item.Agent == "codex" {
+			if reason := a.codexViewportHold(ctx, machine, pane); reason != "" {
+				return false, reason, nil
+			}
+		}
 		stdout, stderr, code, err := a.exec(ctx, machine, []string{"agent", "read", pane, "--source", "visible", "--format", "ansi"})
 		if err != nil {
 			return false, adapter.HoldDraftUnknown, err
@@ -262,10 +272,14 @@ func (a *Adapter) ComposerEmpty(ctx context.Context, raw string) (bool, string, 
 		}
 		empty, parsed := a.parseComposer(item.Agent, match, stdout)
 		switch {
+		case !parsed && item.Agent == "codex":
+			return false, adapter.HoldDraftUnknown, nil
 		case !parsed:
 			return a.scrolledOrUnknown(ctx, machine, pane, item.Agent, item.Focused, match)
 		case !empty:
 			return false, adapter.HoldDraft, nil
+		case item.Agent == "codex" && item.Focused:
+			return false, adapter.HoldFocused, nil
 		default:
 			return true, "", nil
 		}
@@ -295,6 +309,9 @@ func (a *Adapter) ComposerInfo(ctx context.Context, raw string) (string, string,
 		if labels, lerr := a.tabLabels(ctx, machine); lerr == nil && labels[item.TabID] != "" {
 			tabLabel = labels[item.TabID]
 		}
+		if item.Agent == "codex" && a.codexViewportHold(ctx, machine, pane) != "" {
+			return "", tabLabel, false, nil
+		}
 		stdout, stderr, code, err := a.exec(ctx, machine, []string{"agent", "read", pane, "--source", "visible", "--format", "ansi"})
 		if err != nil {
 			return "", tabLabel, false, err
@@ -303,7 +320,7 @@ func (a *Adapter) ComposerInfo(ctx context.Context, raw string) (string, string,
 			return "", tabLabel, false, fmt.Errorf("herdr agent read: exit %d: %s", code, firstText(stderr, stdout))
 		}
 		text, ok := a.draftText(item.Agent, stdout)
-		if !ok {
+		if !ok && item.Agent != "codex" {
 			// ComposerEmpty judges a scrolled pane by the box at the
 			// bottom of the buffer, so the draft is read from there too.
 			if recent, scrolled := a.scrolledRecent(ctx, machine, pane); scrolled {
@@ -427,20 +444,41 @@ const maxBelowBox = 4
 // scrolledUp reads `herdr pane get` output: scroll.offset_from_bottom is
 // above zero. A missing or null scroll is not scrolled up.
 func scrolledUp(out string) bool {
+	offset, _ := paneScrollOffset(out)
+	return offset > 0
+}
+
+func paneScrollOffset(out string) (int, bool) {
 	var res struct {
 		Result struct {
 			Pane struct {
 				Scroll *struct {
-					Offset int `json:"offset_from_bottom"` //nolint:tagliatelle // herdr wire format
+					Offset *int `json:"offset_from_bottom"` //nolint:tagliatelle // herdr wire format
 				} `json:"scroll"`
 			} `json:"pane"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		return false
+		return 0, false
 	}
 	scroll := res.Result.Pane.Scroll
-	return scroll != nil && scroll.Offset > 0
+	if scroll == nil || scroll.Offset == nil {
+		return 0, false
+	}
+	return *scroll.Offset, true
+}
+
+func (a *Adapter) codexViewportHold(ctx context.Context, machine, pane string) string {
+	out, err := a.paneCallOn(ctx, machine, "pane get", []string{"pane", "get", pane})
+	offset, ok := paneScrollOffset(out)
+	switch {
+	case err != nil || !ok || offset < 0:
+		return adapter.HoldDraftUnknown
+	case offset > 0:
+		return adapter.HoldScrolled
+	default:
+		return ""
+	}
 }
 
 // Probe reads the recent scrollback and the visible composer. A kind
@@ -451,6 +489,9 @@ func (a *Adapter) Probe(ctx context.Context, raw, _ string) (string, string, boo
 	machine, pane, kind, ok := a.probeTarget(ctx, raw)
 	if !ok {
 		return "", "", true, nil
+	}
+	if kind == "codex" {
+		return a.probeCodex(ctx, machine, pane)
 	}
 	recent, err := a.readPane(ctx, machine, pane, "recent")
 	if err != nil {
@@ -472,6 +513,30 @@ func (a *Adapter) Probe(ctx context.Context, raw, _ string) (string, string, boo
 		return recent, "", true, nil
 	}
 	return recent, text, false, nil
+}
+
+// Codex can fold a paste, hiding whether it includes a user's draft or
+// the full envelope. Only offer scrollback confirmation with an empty
+// composer on both sides of the read. A busy or obscured composer cannot
+// confirm delivery or authorize Enter.
+func (a *Adapter) probeCodex(ctx context.Context, machine, pane string) (string, string, bool, error) {
+	if !a.codexComposerClear(ctx, machine, pane) {
+		return "", "", true, nil
+	}
+	recent, err := a.readPane(ctx, machine, pane, "recent")
+	if err != nil || !a.codexComposerClear(ctx, machine, pane) {
+		return "", "", true, nil
+	}
+	return recent, "", false, nil
+}
+
+func (a *Adapter) codexComposerClear(ctx context.Context, machine, pane string) bool {
+	if a.codexViewportHold(ctx, machine, pane) != "" {
+		return false
+	}
+	out, err := a.paneCallOn(ctx, machine, "agent read", []string{"agent", "read", pane, "--source", "visible", "--format", "ansi"})
+	text, ok := dialog.CodexComposerDraftText(out)
+	return err == nil && ok && text == ""
 }
 
 // Submit presses Enter in the pane. It does not send the text again.
@@ -518,6 +583,8 @@ func (a *Adapter) draftText(kind, screen string) (string, bool) {
 		return dialog.ClaudeComposerDraftText(screen, a.placeholders())
 	case "agy":
 		return dialog.AgyComposerDraftText(screen, a.placeholders())
+	case "codex":
+		return dialog.CodexComposerDraftText(screen)
 	default:
 		return "", false
 	}

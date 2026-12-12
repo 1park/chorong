@@ -214,6 +214,36 @@ func TestComposerInfoReadsTheScrolledBox(t *testing.T) {
 	}
 }
 
+// Codex 0.177.1 as read by Herdr, with long right padding shortened.
+const codexEmptyScreen = "\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[1m\u001b[48;2;59;64;76m›\u001b[0m\u001b[48;2;59;64;76m \u001b[0m\u001b[2m\u001b[48;2;59;64;76mAsk Codex to do anything\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"  \u001b[0m\u001b[38;2;246;226;183mGPT-6-Luna high\u001b[0m\u001b[38;2;151;153;158m · \u001b[0m\u001b[38;2;171;223;167m~/projects/chorong-wt-8\u001b[0m\n" +
+	"  \u001b[0m\u001b[1m\u001b[38;2;230;230;230m←\u001b[0m\u001b[38;2;151;153;158m for agents · \u001b[0m\u001b[1m\u001b[38;2;230;230;230m?\u001b[0m\u001b[38;2;151;153;158m for shortcuts\u001b[0m\n"
+const codexMultilineScreen = "\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[1m\u001b[48;2;59;64;76m›\u001b[0m\u001b[48;2;59;64;76m R012 draft first line     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m  second line of the same draft     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"  \u001b[0m\u001b[38;2;246;226;183mGPT-6-Luna high\u001b[0m\u001b[38;2;151;153;158m · \u001b[0m\u001b[38;2;171;223;167m~/projects/chorong-wt-8\u001b[0m\n" +
+	" \n"
+const codexFoldedScreen = "\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[1m\u001b[48;2;59;64;76m›\u001b[0m\u001b[48;2;59;64;76m \u001b[0m\u001b[38;5;6m\u001b[48;2;59;64;76m[Pasted Content 3900 chars]\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"  \u001b[0m\u001b[38;2;246;226;183mGPT-6-Luna high\u001b[0m\u001b[38;2;151;153;158m · \u001b[0m\u001b[38;2;171;223;167m~/projects/chorong-wt-8\u001b[0m\n" +
+	" \n"
+const codexFormScreen = "\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[1m\u001b[38;2;0;0;46m\u001b[48;2;99;168;248m› [x] Use theme colors      \u001b[0m\u001b[38;2;0;0;46m\u001b[48;2;99;168;248mApply colors from the active /theme\u001b[0m\u001b[1m\u001b[38;2;0;0;46m\u001b[48;2;99;168;248m     \u001b[0m\n" +
+	"\u001b[0m\u001b[2m\u001b[48;2;59;64;76m  ───────────────────────\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m  [x] model-with-reasoning  \u001b[0m\u001b[2m\u001b[48;2;59;64;76mCurrent model name with reasoning level\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m  [x] current-dir     \u001b[0m\u001b[2m\u001b[48;2;59;64;76mCurrent working directory\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m  [x] thread-name     \u001b[0m\u001b[2m\u001b[48;2;59;64;76mCurrent thread name (omitted when unnamed)\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m  [ ] model     \u001b[0m\u001b[2m\u001b[48;2;59;64;76mCurrent model name\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m  [ ] reasoning     \u001b[0m\u001b[2m\u001b[48;2;59;64;76mCurrent reasoning level\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[48;2;59;64;76m  [ ] project-name     \u001b[0m\u001b[2m\u001b[48;2;59;64;76mProject name (omitted when unavailable)\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"\u001b[0m\u001b[38;2;111;175;248m\u001b[48;2;59;64;76m↓\u001b[0m\u001b[48;2;59;64;76m     \u001b[0m\n" +
+	"  \u001b[0m\u001b[38;2;246;226;183mGPT-6-Luna high\u001b[0m\u001b[38;2;151;153;158m · \u001b[0m\u001b[38;2;171;223;167m~/projects/chorong-wt-8\u001b[0m\u001b[38;2;151;153;158m · \u001b[0m\u001b[38;2;245;194;231mthread name\u001b[0m\n" +
+	"  \u001b[0m\u001b[1m\u001b[38;2;230;230;230mspace\u001b[0m\u001b[2m toggle · \u001b[0m\u001b[1m\u001b[38;2;230;230;230m←/→\u001b[0m\u001b[2m reorder · \u001b[0m\u001b[1m\u001b[38;2;230;230;230menter\u001b[0m\u001b[2m save · \u001b[0m\u001b[1m\u001b[38;2;230;230;230mesc\u001b[0m\u001b[2m cancel     \u001b[0m\n"
+
 func TestComposerEmpty(t *testing.T) {
 	const handle = "herdr:local/default/w2:p3"
 	tests := []struct {
@@ -258,8 +288,23 @@ func TestComposerEmpty(t *testing.T) {
 		{name: "claude box in recent, pane get has no scroll", kind: "claude", focused: "false", screen: "garbage\n", noScroll: true, recent: claudeScreen("❯ "), reason: adapter.HoldDraftUnknown},
 		{name: "claude box in recent, pane get fails", kind: "claude", focused: "false", screen: "garbage\n", getErr: true, recent: claudeScreen("❯ "), reason: adapter.HoldDraftUnknown},
 		{name: "claude read fails", kind: "claude", focused: "false", readErr: true, reason: adapter.HoldDraftUnknown, wantErr: true},
-		{name: "unknown kind focused", kind: "codex", focused: "true", reason: adapter.HoldFocused},
-		{name: "unknown kind unfocused", kind: "codex", focused: "false", empty: true},
+		{name: "unknown kind focused", kind: "other", focused: "true", reason: adapter.HoldFocused},
+		{name: "unknown kind unfocused", kind: "other", focused: "false", empty: true},
+		{name: "codex empty unfocused", kind: "codex", focused: "false", screen: codexEmptyScreen, empty: true},
+		{name: "codex empty with native warning", kind: "codex", focused: "false", screen: strings.Replace(codexEmptyScreen, " for shortcuts", " for shortcuts\x1b[0m             ⚠ 1 warning · f2 to view", 1), empty: true},
+		{name: "codex empty with plural warnings", kind: "codex", focused: "false", screen: strings.Replace(codexEmptyScreen, " for shortcuts", " for shortcuts\x1b[0m             ⚠ 12 warnings · f2 to view", 1), empty: true},
+		{name: "codex warning count must be positive", kind: "codex", focused: "false", screen: strings.Replace(codexEmptyScreen, " for shortcuts", " for shortcuts\x1b[0m             ⚠ 0 warnings · f2 to view", 1), reason: adapter.HoldDraftUnknown},
+		{name: "codex warning grammar must match count", kind: "codex", focused: "false", screen: strings.Replace(codexEmptyScreen, " for shortcuts", " for shortcuts\x1b[0m             ⚠ 1 warnings · f2 to view", 1), reason: adapter.HoldDraftUnknown},
+		{name: "codex draft with native warning", kind: "codex", focused: "false", screen: strings.Replace(strings.ReplaceAll(codexEmptyScreen, "\x1b[2m", ""), " for shortcuts", " for shortcuts\x1b[0m             ⚠ 1 warning · f2 to view", 1), reason: adapter.HoldDraft},
+		{name: "codex unknown shortcuts suffix", kind: "codex", focused: "false", screen: strings.Replace(codexEmptyScreen, " for shortcuts", " for shortcuts\x1b[0m             press enter to approve", 1), reason: adapter.HoldDraftUnknown},
+		{name: "codex empty focused", kind: "codex", focused: "true", screen: codexEmptyScreen, reason: adapter.HoldFocused},
+		{name: "codex multiline draft unfocused", kind: "codex", focused: "false", screen: codexMultilineScreen, reason: adapter.HoldDraft},
+		{name: "codex folded draft unfocused", kind: "codex", focused: "false", screen: codexFoldedScreen, reason: adapter.HoldDraft},
+		{name: "codex form unfocused", kind: "codex", focused: "false", screen: codexFormScreen, reason: adapter.HoldDraftUnknown},
+		{name: "codex empty only in scrolled viewport", kind: "codex", focused: "false", screen: codexEmptyScreen, offset: 2, reason: adapter.HoldScrolled},
+		{name: "codex missing scroll metadata", kind: "codex", focused: "false", screen: codexEmptyScreen, noScroll: true, reason: adapter.HoldDraftUnknown},
+		{name: "codex unstyled empty", kind: "codex", focused: "false", screen: stripANSI(codexEmptyScreen), reason: adapter.HoldDraftUnknown},
+		{name: "codex typed prompt placeholder", kind: "codex", focused: "false", screen: strings.ReplaceAll(codexEmptyScreen, "\x1b[2m", ""), reason: adapter.HoldDraft},
 		{name: "dim placeholder on empty input", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2mOnce fixed, resend your message\x1b[0m"), empty: true},
 		{name: "known placeholder without style info", kind: "claude", focused: "false", screen: claudeScreen("❯ Once fixed, resend your message"), empty: true},
 		{name: "dim post-error resend placeholder", kind: "claude", focused: "false", screen: claudeScreen("❯ \x1b[2mResend your message to try again\x1b[0m"), empty: true},
@@ -682,4 +727,84 @@ func TestAgyComposerInfoAndProbe(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestCodexComposerObservationAndAmbiguousPaste(t *testing.T) {
+	const handle = "herdr:local/default/w2:p3"
+	const header = "[agentbus m-1 from fixture]"
+	for _, tc := range []struct {
+		name, screen, recent, draft string
+		offset                      int
+		unreadable                  bool
+	}{
+		{name: "multiline draft", screen: codexMultilineScreen, draft: "R012 draft first line\nsecond line of the same draft", unreadable: true},
+		{name: "folded draft", screen: codexFoldedScreen, draft: "[Pasted Content 3900 chars]", unreadable: true},
+		{name: "form hides composer", screen: codexFormScreen, unreadable: true},
+		{name: "scrolled empty", screen: codexEmptyScreen, offset: 1, unreadable: true},
+		{name: "submitted envelope and empty composer", screen: codexEmptyScreen, recent: header + "\n"},
+		{name: "envelope mixed with draft", screen: strings.Replace(codexMultilineScreen, "R012 draft first line", header, 1), draft: header + "\nsecond line of the same draft", unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ad := &Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+				switch strings.Join(args, " ") {
+				case "agent list":
+					return `{"result":{"agents":[{"pane_id":"w2:p3","agent":"codex","tab_id":"w2:t1","agent_status":"idle","focused":false}]}}`, "", 0, nil
+				case "tab list":
+					return `{"result":{"tabs":[{"tab_id":"w2:t1","label":"fixture"}]}}`, "", 0, nil
+				case "pane get w2:p3":
+					return paneGet(tc.offset, false, false)
+				case "agent read w2:p3 --source visible --format ansi":
+					return tc.screen, "", 0, nil
+				case "agent read w2:p3 --source recent":
+					return tc.recent, "", 0, nil
+				default:
+					t.Fatalf("unexpected command %q", args)
+					return "", "", 1, nil
+				}
+			}}
+			text, _, _, err := ad.ComposerInfo(t.Context(), handle)
+			if text != tc.draft || err != nil {
+				t.Fatalf("ComposerInfo = %q, %v; want %q", text, err, tc.draft)
+			}
+			recent, composer, unreadable, err := ad.Probe(t.Context(), handle, header)
+			if err != nil || unreadable != tc.unreadable || composer != "" || recent != tc.recent {
+				t.Fatalf("Probe = %q, %q, %v, %v", recent, composer, unreadable, err)
+			}
+		})
+	}
+}
+
+func TestCodexProbeDiscardsScrollbackWhenComposerChanges(t *testing.T) {
+	const header = "[agentbus m-1 from fixture]"
+	ad := &Adapter{Run: func(_ context.Context, args []string) (string, string, int, error) {
+		switch strings.Join(args, " ") {
+		case "agent list":
+			return `{"result":{"agents":[{"pane_id":"w2:p3","agent":"codex"}]}}`, "", 0, nil
+		case "pane get w2:p3":
+			return paneGet(0, false, false)
+		default:
+			t.Fatalf("unexpected command %q", args)
+			return "", "", 1, nil
+		}
+	}}
+	run := ad.Run
+	recentRead := false
+	ad.Run = func(ctx context.Context, args []string) (string, string, int, error) {
+		switch strings.Join(args, " ") {
+		case "agent read w2:p3 --source visible --format ansi":
+			if recentRead {
+				return strings.Replace(codexMultilineScreen, "R012 draft first line", header, 1), "", 0, nil
+			}
+			return codexEmptyScreen, "", 0, nil
+		case "agent read w2:p3 --source recent":
+			recentRead = true
+			return header, "", 0, nil
+		default:
+			return run(ctx, args)
+		}
+	}
+	recent, composer, unreadable, err := ad.Probe(t.Context(), "herdr:local/default/w2:p3", header)
+	if !recentRead || recent != "" || composer != "" || !unreadable || err != nil {
+		t.Fatalf("Probe = %q, %q, %v, %v; recent read %v", recent, composer, unreadable, err, recentRead)
+	}
 }

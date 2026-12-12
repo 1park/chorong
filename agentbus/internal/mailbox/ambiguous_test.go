@@ -72,6 +72,27 @@ func logText(t *testing.T, log *eventlog.Log) string {
 	return strings.Join(lines, "\n")
 }
 
+func TestDraftOrFocusAppearingBeforePasteHoldsDelivery(t *testing.T) {
+	for _, reason := range []string{adapter.HoldDraft, adapter.HoldFocused} {
+		t.Run(reason, func(t *testing.T) {
+			ad := ambiguousFake()
+			checks := 0
+			ad.Composer = func(string) (bool, string, error) {
+				checks++
+				if checks == 1 {
+					return true, "", nil
+				}
+				return false, reason, nil
+			}
+			box, _ := openAmbiguous(t, ad)
+			res := sendAmbiguous(t, box)
+			if checks < 2 || res.State != "held: "+reason || ad.Calls != 0 || ad.Submits != 0 {
+				t.Fatalf("state %q checks %d pastes %d submits %d", res.State, checks, ad.Calls, ad.Submits)
+			}
+		})
+	}
+}
+
 func TestDeliverErrorConfirmsFromScrollback(t *testing.T) {
 	ad := ambiguousFake()
 	ad.OnDeliver = func(text string) { ad.Screen = text }

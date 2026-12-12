@@ -260,6 +260,62 @@ func AgyComposerDraftText(screen string, placeholders []string) (string, bool) {
 	return composerDraftText(screen, AgyPromptMarker, maxAgyBelowBox, placeholders)
 }
 
+// CodexComposerDraftText reads the ANSI-styled composer at the bottom of
+// a Codex viewport. A prompt glyph alone can also appear in menus.
+func CodexComposerDraftText(screen string) (string, bool) {
+	rows := strings.Split(strings.TrimRight(screen, "\r\n"), "\n")
+	for prompt := len(rows) - 1; prompt > 0; prompt-- {
+		head, ok := strings.CutPrefix(StripANSI(rows[prompt]), "›")
+		if !ok {
+			continue
+		}
+		background := codexBackground.FindString(rows[prompt])
+		if background == "" || !strings.Contains(rows[prompt-1], background) || !blank(StripANSI(rows[prompt-1])) {
+			return "", false
+		}
+		lines := []string{strings.TrimSpace(head)}
+		bottom := prompt + 1
+		for ; bottom < len(rows) && strings.Contains(rows[bottom], background); bottom++ {
+			lines = append(lines, strings.TrimSpace(StripANSI(rows[bottom])))
+		}
+		if bottom == prompt+1 || lines[len(lines)-1] != "" {
+			return "", false
+		}
+		footer := codexFooter(rows[bottom:])
+		if len(footer) == 0 || len(footer) > 2 {
+			return "", false
+		}
+		text := strings.TrimSpace(strings.Join(lines, "\n"))
+		switch {
+		case text == "":
+			return "", false
+		case text != "Ask Codex to do anything" || !rawLinePlaceholderStyleOK(rows[prompt], "›", true):
+			return text, true
+		case codexIdleFooter.MatchString(footer[len(footer)-1]):
+			return "", true
+		default:
+			return "", false
+		}
+	}
+	return "", false
+}
+
+var codexBackground = regexp.MustCompile(`\x1b\[48(?:;2;[0-9]+;[0-9]+;[0-9]+|;5;[0-9]+|:[0-9:]+)m`)
+
+func codexFooter(rows []string) []string {
+	var footer []string
+	for _, row := range rows {
+		if line := strings.TrimSpace(StripANSI(row)); line != "" {
+			footer = append(footer, line)
+		}
+	}
+	return footer
+}
+
+// The warning is right-aligned after the shortcuts. Recognize only the
+// status-line form with a positive count and matching singular/plural.
+var codexIdleFooter = regexp.MustCompile(`^(?:← for agents · )?\? for shortcuts(?: {2,}⚠ (?:1 warning|(?:[2-9]|[1-9][0-9]+) warnings) · f2 to view)?$`)
+
 func composerEmpty(screen, marker string, maxBelow int, placeholders []string) (empty, ok bool) {
 	text, ok := composerDraftText(screen, marker, maxBelow, placeholders)
 	if !ok {
