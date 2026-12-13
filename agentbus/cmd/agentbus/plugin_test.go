@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/pkg/toolcli"
 )
 
@@ -62,8 +64,24 @@ func TestDoctorPluginTransportWithoutHerdr(t *testing.T) {
 		"XDG_STATE_HOME=" + t.TempDir(),
 		"PATH=" + t.TempDir(),
 	}
+	const daemonPID = 4242
+	fakeDaemonBin := filepath.Join(t.TempDir(), "agentbusd")
+	ctx := withCmdHooks(context.Background(), cmdHooks{
+		dialDaemon: func(context.Context, string, daemon.Request) (daemon.Response, error) {
+			return daemon.Response{}, os.ErrNotExist
+		},
+		listDoctorProcs: func(context.Context) ([]doctorProc, error) {
+			return []doctorProc{{PID: daemonPID, UID: os.Getuid(), Name: fakeDaemonBin}}, nil
+		},
+		daemonLockHolder: func(string) (int, bool, error) {
+			return daemonPID, true, nil
+		},
+		daemonShow: func(context.Context) (string, error) {
+			return "", errors.New("no supervisor")
+		},
+	})
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"doctor", "--json", "--offline"}, env, strings.NewReader(""), &stdout, &stderr)
+	code := run(ctx, []string{"doctor", "--json", "--offline"}, env, strings.NewReader(""), &stdout, &stderr)
 	var out toolcli.DoctorOutput
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("doctor json error: %v (stdout=%q stderr=%q)", err, stdout.String(), stderr.String())
@@ -90,7 +108,7 @@ func TestDoctorPluginTransportWithoutHerdr(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	_ = run(context.Background(), []string{"doctor", "--json", "--offline"}, env, strings.NewReader(""), &stdout, &stderr)
+	_ = run(ctx, []string{"doctor", "--json", "--offline"}, env, strings.NewReader(""), &stdout, &stderr)
 	out = toolcli.DoctorOutput{}
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("doctor json error: %v", err)
