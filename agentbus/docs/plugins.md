@@ -242,6 +242,64 @@ Response:
 { "screen": "", "error": "" }
 ```
 
+## Paseo (`agentbus-paseo-plugin`)
+
+`agentbus-paseo-plugin` adapts [Paseo](https://paseo.sh) (`paseo >= 0.21.1`) to
+the v1 JSON-over-stdio transport protocol.
+
+Install the plugin binary alongside `agentbus`:
+
+```bash
+go install github.com/chorong-sh/chorong/agentbus/cmd/agentbus-paseo-plugin@latest
+# or from a repo checkout:
+make install
+```
+
+### Side-by-side (`herdr` + `paseo`)
+
+To message both `herdr` panes and Paseo agents from the same daemon, register
+`paseo` in `$XDG_CONFIG_HOME/agentbus/config.toml` (or
+`~/.config/agentbus/config.toml`):
+
+```toml
+[transports]
+paseo = ["~/go/bin/agentbus-paseo-plugin"]
+```
+
+### Paseo-only (without `herdr`)
+
+On machines without `herdr`, suppress the built-in `herdr` transport so
+`agentbus doctor`, `agentbus health`, and caller identification do not require
+`herdr`:
+
+```toml
+disabled_transports = ["herdr"]
+
+[transports]
+paseo = ["~/go/bin/agentbus-paseo-plugin"]
+```
+
+### Plugin flags and handles
+
+- `--paseo <path>`: override the `paseo` CLI binary (defaults to `PASEO_CLI`,
+  else `paseo` on `PATH`).
+- `--home <path>`: pass `--home <path>` to `paseo` for the local daemon.
+- `--host <label>=<endpoint>`: repeatable remote Paseo daemon endpoint
+  (TCP, socket, `ssh://user@host`, or `wss://...`), exposed as handles of the
+  form `paseo:<label>/<agent-id>` alongside local `paseo:local/<agent-id>`.
+- `--timeout <duration>`: per-CLI call timeout (default `5s`).
+
+Example with a custom `paseo` home and a remote Paseo host:
+
+```toml
+[transports]
+paseo = [
+  "~/go/bin/agentbus-paseo-plugin",
+  "--home", "~/.paseo",
+  "--host", "linux2=ssh://me@linux2",
+]
+```
+
 ## Non-pane lifecycle commands
 
 Pane lifecycle commands (`hibernate`, `wake`, `restart`) are specific to `herdr`

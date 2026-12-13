@@ -52,6 +52,7 @@ generate-pkl:
 
 INSTALL_CMDS := \
 	./agentbus/cmd/agentbus \
+	./agentbus/cmd/agentbus-paseo-plugin \
 	./agentbus/cmd/agentbusd \
 	./decide/cmd/decide \
 	./docsync/cmd/docsync \
