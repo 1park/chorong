@@ -28,9 +28,40 @@ func TestMain(m *testing.M) {
 	if os.Getenv("AGENTBUS_TEST_LOCK") == "1" {
 		os.Exit(holdDaemonLockForTest())
 	}
+	// Isolate HOME and XDG dirs so no CLI test can accidentally touch the
+	// developer's live agentbusd socket, config, or LaunchAgent/systemd units.
+	// Child test helpers (AGENTBUS_TEST_SERVICE_CHILD=1) receive their parent
+	// test's isolated env and must keep it intact.
+	var root string
+	if os.Getenv("AGENTBUS_TEST_SERVICE_CHILD") != "1" {
+		var err error
+		root, err = os.MkdirTemp("", "ab-test-")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentbus test root: %v\n", err)
+			os.Exit(1)
+		}
+		for _, kv := range [][2]string{
+			{"HOME", filepath.Join(root, "home")},
+			{"XDG_CONFIG_HOME", filepath.Join(root, "cfg")},
+			{"XDG_STATE_HOME", filepath.Join(root, "state")},
+			{"XDG_RUNTIME_DIR", filepath.Join(root, "run")},
+		} {
+			if err := os.MkdirAll(kv[1], 0o700); err != nil {
+				fmt.Fprintf(os.Stderr, "mkdir %s: %v\n", kv[0], err)
+				os.Exit(1)
+			}
+			if err := os.Setenv(kv[0], kv[1]); err != nil {
+				fmt.Fprintf(os.Stderr, "setenv %s: %v\n", kv[0], err)
+				os.Exit(1)
+			}
+		}
+	}
 	code := m.Run()
 	if leaseTmpl.dir != "" {
 		_ = os.RemoveAll(leaseTmpl.dir)
+	}
+	if root != "" {
+		_ = os.RemoveAll(root)
 	}
 	os.Exit(code)
 }

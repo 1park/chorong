@@ -53,6 +53,12 @@ These instructions apply to every coding agent working in `chorong-sh/chorong`.
 - **Keep standard Go working:** End users never need Bazel. Keep `go.mod` tidy and ensure `GOPACKAGESDRIVER= go test ./...` and `make install` work cleanly.
 - **Documentation:** All docs use GitHub Flavored Markdown (`*.md`).
 
+## Testing & Host Isolation
+
+- **Never touch live host supervisors or daemons in tests:** Tests must never invoke `launchctl`, `systemctl`, detached live daemons (`agentbusd`, `prsync` loop), host-wide process scans (`ps -ax`), or the macOS Keychain (`/usr/bin/security`)—doing so conflicts with daemons already running on the host and diverges between macOS (`darwin-sandbox` shares PIDs/`launchd`) and Linux CI.
+- **Inject fakes & isolate env:** Always inject fake runners/hooks and isolate `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `XDG_RUNTIME_DIR` to temp directories in CLI `TestMain` / tests.
+- **Guard new host boundaries:** Any new production wrapper invoking a host supervisor, detached daemon, host process probe, or keychain must call `pkg/testguard.ForbidInTest` before execution (also enforced statically by the `tools/lint/hostexec` `nogo` analyzer).
+
 ## Git Workflow
 
 - **Keep `main` history flat** (squash-merge PRs, no merge commits).

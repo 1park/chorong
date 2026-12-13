@@ -67,6 +67,7 @@ func newTunnelSetup(t *testing.T) *tunnelSetup {
 		herdr:  herdrFake,
 		tunnel: filepath.Join(runtime, "agentbus", "tunnel.sock"),
 		env:    env,
+		hooks:  isolatedDoctorHooks(),
 	}
 }
 

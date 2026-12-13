@@ -322,7 +322,7 @@ func TestDoctorListsAnExtraDaemon(t *testing.T) {
 	holder := 10
 	h.hooks.listDoctorProcs = func(context.Context) ([]doctorProc, error) {
 		return []doctorProc{
-			{PID: holder, UID: os.Getuid(), Start: start, Name: "agentbusd"},
+			{PID: holder, UID: os.Getuid(), Start: start, Name: "/usr/local/bin/agentbusd"},
 			{PID: 4242, UID: os.Getuid(), Start: start.Add(time.Minute), Name: "agentbusd"},
 			{PID: 7, UID: os.Getuid(), Start: start, Name: "launchd"},
 			{PID: 8, UID: os.Getuid() + 1, Start: start, Name: "agentbusd"},

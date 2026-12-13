@@ -2,8 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/chorong-sh/chorong/decide/web"
 )
 
 func TestWebRefusesOpenPublicBind(t *testing.T) {
@@ -38,6 +43,18 @@ func TestWebSetupDryRunCLI(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home+"/.config")
 	t.Setenv("PATH", t.TempDir())
+	orig := newWebSetupEnv
+	newWebSetupEnv = func(stdin io.Reader, stdout, stderr io.Writer) web.SetupEnv {
+		return web.SetupEnv{
+			Stdin:  stdin,
+			Stdout: stdout,
+			Stderr: stderr,
+			RunCmd: func(context.Context, string, ...string) (string, string, error) {
+				return "", "", errors.New("not loaded")
+			},
+		}
+	}
+	t.Cleanup(func() { newWebSetupEnv = orig })
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"web", "setup", "--dry-run"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, stderr.String())

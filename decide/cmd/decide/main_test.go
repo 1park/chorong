@@ -32,6 +32,11 @@ func TestMain(m *testing.M) {
 	agentbusWhoami = func(context.Context) (string, error) {
 		return "", errors.New("agentbus is not run in tests")
 	}
+	home, err := os.MkdirTemp("", "decide-cli-home")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cli home dir: %v\n", err)
+		os.Exit(1)
+	}
 	cfg, err := os.MkdirTemp("", "decide-cli-config")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cli config dir: %v\n", err)
@@ -42,6 +47,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "cli state dir: %v\n", err)
 		os.Exit(1)
 	}
+	runtimeDir, err := os.MkdirTemp("", "dc-run")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cli runtime dir: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		fmt.Fprintf(os.Stderr, "cli home env: %v\n", err)
+		os.Exit(1)
+	}
 	if err := os.Setenv("XDG_CONFIG_HOME", cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "cli config env: %v\n", err)
 		os.Exit(1)
@@ -50,9 +64,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "cli state env: %v\n", err)
 		os.Exit(1)
 	}
+	if err := os.Setenv("XDG_RUNTIME_DIR", runtimeDir); err != nil {
+		fmt.Fprintf(os.Stderr, "cli runtime env: %v\n", err)
+		os.Exit(1)
+	}
 	code := m.Run()
+	_ = os.RemoveAll(home)
 	_ = os.RemoveAll(cfg)
 	_ = os.RemoveAll(state)
+	_ = os.RemoveAll(runtimeDir)
 	os.Exit(code)
 }
 

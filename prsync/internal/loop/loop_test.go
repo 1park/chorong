@@ -350,3 +350,17 @@ func TestInspectStates(t *testing.T) {
 		t.Fatalf("dead pid = %+v, want stale heartbeat", got)
 	}
 }
+
+func TestDefaultSpawnerForbiddenInTests(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected testguard panic")
+		}
+		if msg, ok := r.(string); !ok || !strings.Contains(msg, "testguard:") {
+			t.Fatalf("unexpected panic %v", r)
+		}
+	}()
+	_, _ = DefaultSpawner([]string{"loop"})
+}

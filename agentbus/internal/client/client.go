@@ -20,6 +20,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"github.com/chorong-sh/chorong/pkg/testguard"
 )
 
 const (
@@ -29,6 +30,7 @@ const (
 
 // supervisorRun starts an installed supervisor unit. Tests replace it.
 var supervisorRun = func(ctx context.Context, argv []string) error {
+	testguard.ForbidInTest("agentbus supervisor command "+strings.Join(argv, " "), "stub supervisorRun or isolate HOME/XDG_CONFIG_HOME in tests")
 	// argv is launchctl or systemctl with fixed arguments, not a shell line.
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G702: fixed supervisor command, no shell
@@ -278,6 +280,11 @@ func envValue(env []string, key string) string {
 }
 
 func startDetached(bin string, env []string) error {
+	// Allow self-reexec test harnesses (bin == os.Args[0]) while forbidding
+	// tests from spawning a live external agentbusd binary.
+	if bin != os.Args[0] {
+		testguard.ForbidInTest("spawning detached daemon "+bin, "stub spawnDetached or pass os.Args[0] with a test harness")
+	}
 	// The path is the agentbusd binary the caller chose, not a shell line.
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.Command(bin) //nolint:gosec // G702: fixed binary path, no shell

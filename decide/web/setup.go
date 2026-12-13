@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/chorong-sh/chorong/decide"
+	"github.com/chorong-sh/chorong/pkg/testguard"
 )
 
 const (
@@ -150,6 +151,7 @@ func (e *SetupEnv) fillRuntimeDefaults() {
 }
 
 func defaultRunCmd(ctx context.Context, name string, args ...string) (string, string, error) {
+	testguard.ForbidInTest("decide/web live command "+name, "inject RunCmd on DoctorEnv or SetupEnv in tests")
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: fixed system commands invoked by setup/doctor
 	var outBuf, errBuf bytes.Buffer
@@ -161,6 +163,7 @@ func defaultRunCmd(ctx context.Context, name string, args ...string) (string, st
 
 func defaultRunSudoCmd(stdin io.Reader, stdout, stderr io.Writer) func(context.Context, string, ...string) error {
 	return func(ctx context.Context, name string, args ...string) error {
+		testguard.ForbidInTest("decide/web live sudo command "+name, "inject RunSudoCmd on SetupEnv in tests")
 		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: explicit user-confirmed sudo command
 		cmd.Stdin = stdin

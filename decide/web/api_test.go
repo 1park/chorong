@@ -25,7 +25,11 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// No test may run a live notify command from the user's config.
+	// No test may run a live notify command or inspect real LaunchAgents from the user's HOME/config.
+	if err := os.Setenv("HOME", dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

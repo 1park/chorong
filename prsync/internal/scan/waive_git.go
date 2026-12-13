@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -266,6 +267,7 @@ func runGit(ctx context.Context, repoDir string, args ...string) ([]byte, error)
 	gctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(gctx, "git", append([]string{"-C", repoDir}, args...)...) //nolint:gosec // fixed git binary with arg list
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

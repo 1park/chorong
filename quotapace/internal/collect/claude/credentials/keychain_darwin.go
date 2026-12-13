@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os/exec"
 	"time"
+
+	"github.com/chorong-sh/chorong/pkg/testguard"
 )
 
 // defaultKeychainTimeout bounds Keychain lookups so a stuck security(1)
@@ -17,6 +19,7 @@ const defaultKeychainTimeout = 3 * time.Second
 // defaultKeychainLoader reads a generic password via /usr/bin/security.
 // The secret is returned only to the caller and must not be logged.
 func defaultKeychainLoader(ctx context.Context, service, account string) (string, error) {
+	testguard.ForbidInTest("macOS Keychain lookup via /usr/bin/security", "inject Keychain loader in tests")
 	if service == "" {
 		return "", fmt.Errorf("keychain service name is empty")
 	}

@@ -76,6 +76,10 @@ func TestSendToAReachableTransportStaysQueued(t *testing.T) {
 	}
 }
 
+func doctorTestCtx() context.Context {
+	return withCmdHooks(context.Background(), isolatedDoctorHooks())
+}
+
 func TestDoctorPrintsLiveHerdrDownWhenTheLogHasNoEvent(t *testing.T) {
 	t.Parallel()
 	env, ad, dirs := heldWorldDirs(t, nil)
@@ -85,7 +89,7 @@ func TestDoctorPrintsLiveHerdrDownWhenTheLogHasNoEvent(t *testing.T) {
 		t.Fatal("setup logged adapter_error before herdr went down")
 	}
 	ad.SelfTestErr = errors.New(reason)
-	code, stdout, stderr := runCmd([]string{"doctor"}, env(""))
+	code, stdout, stderr := runCmdCtx(doctorTestCtx(), []string{"doctor"}, env(""))
 	if stderr != "" || code > 2 {
 		t.Fatalf("doctor = %d, stderr %q", code, stderr)
 	}
@@ -103,7 +107,7 @@ func TestDoctorTrustsLiveStatusOverAStaleLog(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	code, stdout, stderr := runCmd([]string{"doctor"}, env(""))
+	code, stdout, stderr := runCmdCtx(doctorTestCtx(), []string{"doctor"}, env(""))
 	if stderr != "" || code > 2 {
 		t.Fatalf("doctor = %d, stderr %q", code, stderr)
 	}
@@ -137,7 +141,7 @@ func TestDoctorFallsBackWhenTheDaemonIsDown(t *testing.T) {
 	}
 	t.Cleanup(func() { doctorHerdrProbe = orig })
 
-	code, stdout, stderr := runCmd([]string{"doctor"}, base)
+	code, stdout, stderr := runCmdCtx(doctorTestCtx(), []string{"doctor"}, base)
 	if stderr != "" || code > 2 {
 		t.Fatalf("doctor = %d, stderr %q", code, stderr)
 	}

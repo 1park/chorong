@@ -377,3 +377,30 @@ func TestEnsureRefusesToSpawnWhenLockHeldWithoutAnsweringSocket(t *testing.T) {
 		t.Fatalf("Ensure = %v, want lock-held error naming daemon.lock and pid %d", err, cmd.Process.Pid)
 	}
 }
+
+func TestLiveDaemonGuardsPanicInTests(t *testing.T) {
+	expectGuardPanic := func(t *testing.T, fn func()) {
+		t.Helper()
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("expected testguard panic")
+			}
+			if msg, ok := r.(string); !ok || !strings.Contains(msg, "testguard:") {
+				t.Fatalf("unexpected panic %v", r)
+			}
+		}()
+		fn()
+	}
+
+	t.Run("supervisorRun", func(t *testing.T) {
+		expectGuardPanic(t, func() {
+			_ = supervisorRun(context.Background(), []string{"launchctl", "kickstart", "gui/501/com.agentbus.agentbusd"})
+		})
+	})
+	t.Run("startDetachedExternalBinary", func(t *testing.T) {
+		expectGuardPanic(t, func() {
+			_ = startDetached("/usr/local/bin/agentbusd", nil)
+		})
+	})
+}

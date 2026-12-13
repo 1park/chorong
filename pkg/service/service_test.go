@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -605,4 +606,35 @@ func TestIntervalToCronAndLaunchdCap(t *testing.T) {
 	if _, err := parsed.launchdCalendarIntervals(); err == nil {
 		t.Fatal("expected error for 1440-entry launchd calendar expansion")
 	}
+}
+
+func TestOSRunnerForbiddenInTests(t *testing.T) {
+	t.Parallel()
+
+	expectPanic := func(t *testing.T, fn func()) {
+		t.Helper()
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("expected testguard panic")
+			}
+			if msg, ok := r.(string); !ok || !strings.Contains(msg, "testguard:") {
+				t.Fatalf("unexpected panic %v", r)
+			}
+		}()
+		fn()
+	}
+
+	t.Run("LookPath", func(t *testing.T) {
+		t.Parallel()
+		expectPanic(t, func() {
+			_, _ = (osRunner{}).LookPath("launchctl")
+		})
+	})
+	t.Run("Run", func(t *testing.T) {
+		t.Parallel()
+		expectPanic(t, func() {
+			_, _, _ = (osRunner{}).Run(context.Background(), "launchctl", []string{"print"}, nil)
+		})
+	})
 }

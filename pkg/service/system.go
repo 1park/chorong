@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/chorong-sh/chorong/pkg/testguard"
 )
 
 // Env provides host OS and user environment queries.
@@ -76,9 +78,13 @@ func (osFS) WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
 
 type osRunner struct{}
 
-func (osRunner) LookPath(file string) (string, error) { return exec.LookPath(file) }
+func (osRunner) LookPath(file string) (string, error) {
+	testguard.ForbidInTest("pkg/service live LookPath "+file, "inject a fake service.Runner via service.System")
+	return exec.LookPath(file)
+}
 
 func (osRunner) Run(ctx context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+	testguard.ForbidInTest("pkg/service live command "+name, "inject a fake service.Runner via service.System")
 	cmd := exec.CommandContext(ctx, name, args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)

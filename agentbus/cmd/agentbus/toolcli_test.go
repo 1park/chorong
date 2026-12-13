@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +11,13 @@ import (
 )
 
 func TestAgentbusToolCLIConformance(t *testing.T) {
+	origProcs, origShow, origTunnel := listDoctorProcs, daemonShow, tunnelExitStatus
+	listDoctorProcs = func(context.Context) ([]doctorProc, error) { return nil, nil }
+	daemonShow = func(context.Context) (string, error) { return "", errors.New("no supervisor") }
+	tunnelExitStatus = func(context.Context, []string) (int, bool) { return 0, false }
+	t.Cleanup(func() {
+		listDoctorProcs, daemonShow, tunnelExitStatus = origProcs, origShow, origTunnel
+	})
 	toolcli.RunConformance(t, toolcli.ConformanceConfig{
 		NewTool: func(homeDir, workDir string, inst toolcli.Installer) toolcli.Tool {
 			t.Setenv("HOME", homeDir)

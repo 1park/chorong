@@ -9,6 +9,7 @@ go_library(
         "//agentbus/internal/config:go_default_library",
         "//agentbus/internal/daemon:go_default_library",
         "//agentbus/internal/paths:go_default_library",
+        "//pkg/testguard:go_default_library",
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )

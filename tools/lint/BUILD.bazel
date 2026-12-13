@@ -26,6 +26,7 @@ ADDITIONAL_GOVET = [
 ]
 
 EXTRA_ANALYZERS = [
+    "//tools/lint/hostexec:go_default_library",
     "//tools/lint/testnow:go_default_library",
     "//tools/lint/testsynctest:go_default_library",
     "@com_github_gordonklaus_ineffassign//pkg/ineffassign:go_default_library",

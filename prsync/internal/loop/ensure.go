@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/chorong-sh/chorong/pkg/testguard"
 	"github.com/chorong-sh/chorong/prsync/internal/config"
 	"golang.org/x/sys/unix"
 )
@@ -48,6 +49,7 @@ func ProcessAlive(pid int) bool {
 // DefaultSpawner starts the current prsync binary detached in a new session
 // without keeping stdio pipes open.
 func DefaultSpawner(args []string) (int, error) {
+	testguard.ForbidInTest("prsync detached loop spawn", "inject EnsureOptions.Spawner in tests")
 	exe, err := os.Executable()
 	if err != nil {
 		return 0, fmt.Errorf("resolve prsync executable: %w", err)

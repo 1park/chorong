@@ -28,7 +28,7 @@ func CheckTestCalls(pass *analysis.Pass, analyzerName string, check CallChecker)
 		return nil
 	}
 
-	suppressions := make(map[*ast.File]suppressionSet)
+	suppressions := make(map[*ast.File]SuppressionSet)
 	nodeTypes := []ast.Node{
 		(*ast.File)(nil),
 		(*ast.CallExpr)(nil),
@@ -40,7 +40,7 @@ func CheckTestCalls(pass *analysis.Pass, analyzerName string, check CallChecker)
 			return true
 		}
 		if file, ok := n.(*ast.File); ok {
-			if !isTestFile(pass, file) {
+			if !IsTestFile(pass, file) {
 				return false
 			}
 			curFile = file
@@ -59,10 +59,10 @@ func CheckTestCalls(pass *analysis.Pass, analyzerName string, check CallChecker)
 		}
 		sup, ok := suppressions[curFile]
 		if !ok {
-			sup = buildSuppressionSet(pass.Fset, curFile, analyzerName)
+			sup = BuildSuppressionSet(pass.Fset, curFile, analyzerName)
 			suppressions[curFile] = sup
 		}
-		if sup.contains(pass.Fset, pos) {
+		if sup.Contains(pass.Fset, pos) {
 			return true
 		}
 		pass.Reportf(pos, "%s", msg)
@@ -130,7 +130,8 @@ func IsIdleTimeAfter(info *types.Info, stack []ast.Node, call *ast.CallExpr) boo
 	return true
 }
 
-func isTestFile(pass *analysis.Pass, file *ast.File) bool {
+// IsTestFile reports whether file is a *_test.go file.
+func IsTestFile(pass *analysis.Pass, file *ast.File) bool {
 	tf := pass.Fset.File(file.Pos())
 	if tf == nil {
 		return false
@@ -143,11 +144,14 @@ type lineRange struct {
 	to   int
 }
 
-type suppressionSet struct {
+// SuppressionSet tracks line ranges suppressed by //nolint directives for a
+// specific analyzer in one file.
+type SuppressionSet struct {
 	ranges []lineRange
 }
 
-func (s suppressionSet) contains(fset *token.FileSet, pos token.Pos) bool {
+// Contains reports whether pos falls on a suppressed line.
+func (s SuppressionSet) Contains(fset *token.FileSet, pos token.Pos) bool {
 	if !pos.IsValid() {
 		return false
 	}
@@ -160,7 +164,9 @@ func (s suppressionSet) contains(fset *token.FileSet, pos token.Pos) bool {
 	return false
 }
 
-func buildSuppressionSet(fset *token.FileSet, file *ast.File, analyzerName string) suppressionSet {
+// BuildSuppressionSet collects all //nolint directives targeting analyzerName
+// in file.
+func BuildSuppressionSet(fset *token.FileSet, file *ast.File, analyzerName string) SuppressionSet {
 	var ranges []lineRange
 	commentMap := ast.NewCommentMap(fset, file, file.Comments)
 	for node, groups := range commentMap {
@@ -181,7 +187,7 @@ func buildSuppressionSet(fset *token.FileSet, file *ast.File, analyzerName strin
 			}
 		}
 	}
-	return suppressionSet{ranges: ranges}
+	return SuppressionSet{ranges: ranges}
 }
 
 func anyGroupSuppresses(groups []*ast.CommentGroup, analyzerName string) bool {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -23,6 +24,14 @@ type hubSetup struct {
 	env     []string
 	runtime string
 	hooks   cmdHooks
+}
+
+func isolatedDoctorHooks() cmdHooks {
+	return cmdHooks{
+		listDoctorProcs:  func(context.Context) ([]doctorProc, error) { return nil, nil },
+		daemonShow:       func(context.Context) (string, error) { return "", errors.New("no supervisor") },
+		tunnelExitStatus: func(context.Context, []string) (int, bool) { return 0, false },
+	}
 }
 
 // startHub puts a fake ssh and a fake hub agentbus on env's PATH and writes
@@ -52,6 +61,7 @@ func startHub(t *testing.T, configLines ...string) *hubSetup {
 		ssh:     fake,
 		runtime: runtime,
 		env:     env,
+		hooks:   isolatedDoctorHooks(),
 	}
 }
 

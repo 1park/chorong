@@ -18,6 +18,7 @@ go_library(
     visibility = ["//prsync:__subpackages__"],
     deps = [
         "//pkg/service:go_default_library",
+        "//pkg/testguard:go_default_library",
         "//prsync/internal/config:go_default_library",
         "//prsync/internal/dispatch:go_default_library",
         "//prsync/internal/ledger:go_default_library",

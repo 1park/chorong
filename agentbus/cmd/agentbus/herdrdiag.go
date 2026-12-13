@@ -20,6 +20,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 	"github.com/chorong-sh/chorong/agentbus/internal/registry"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
+	"github.com/chorong-sh/chorong/pkg/testguard"
 )
 
 // herdrFacts is what doctor knows about herdr without asking the network.
@@ -125,6 +126,7 @@ func diagnoseDaemon(f daemonFacts) string {
 var daemonShow = defaultDaemonShow
 
 func defaultDaemonShow(ctx context.Context) (string, error) {
+	testguard.ForbidInTest("live agentbus supervisor probe", "inject cmdHooks.daemonShow in tests")
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	switch runtime.GOOS {
@@ -420,6 +422,9 @@ func runningExe(ctx context.Context, pid int, name string) string {
 	}
 	if pid <= 0 {
 		return ""
+	}
+	if pid != os.Getpid() {
+		testguard.ForbidInTest("live process exe probe for pid "+strconv.Itoa(pid), "use an absolute path in fake doctorProc.Name")
 	}
 	if runtime.GOOS == "linux" {
 		p, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")

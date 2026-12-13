@@ -108,6 +108,7 @@ go_test(
         "//decide:go_default_library",
         "//decide/tui:go_default_library",
         "//decide/tui/avatar:go_default_library",
+        "//decide/web:go_default_library",
         "//pkg/herdrtest:go_default_library",
         "//pkg/hubcall:go_default_library",
         "//pkg/hubcall/sshtest:go_default_library",

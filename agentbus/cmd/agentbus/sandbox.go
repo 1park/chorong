@@ -31,6 +31,7 @@ import (
 	"github.com/chorong-sh/chorong/pkg/hubcall"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 	"github.com/chorong-sh/chorong/pkg/remotecall"
+	"github.com/chorong-sh/chorong/pkg/testguard"
 	"github.com/chorong-sh/chorong/pkg/toolcli"
 )
 
@@ -663,6 +664,7 @@ func readTunnelExitStatus(ctx context.Context, env []string) (int, bool) {
 }
 
 func launchdExitStatus(ctx context.Context) (int, bool) {
+	testguard.ForbidInTest("live launchctl tunnel probe", "inject cmdHooks.tunnelExitStatus in tests")
 	target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + tunnelLaunchdLabel
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	out, err := exec.CommandContext(ctx, "launchctl", "print", target).CombinedOutput() //nolint:gosec // G204: launchctl prints this machine's tunnel job
@@ -689,6 +691,7 @@ func parseLaunchdExit(text string) (int, bool) {
 }
 
 func systemdExitStatus(ctx context.Context) (int, bool) {
+	testguard.ForbidInTest("live systemctl tunnel probe", "inject cmdHooks.tunnelExitStatus in tests")
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "-p", "ExecMainStatus", tunnelUnitName).Output() //nolint:gosec // G204: systemctl shows this machine's tunnel unit
 	if err != nil && len(out) == 0 {
@@ -1096,6 +1099,7 @@ type doctorProc struct {
 
 // listDoctorProcs lists processes. Tests replace it.
 var listDoctorProcs = func(ctx context.Context) ([]doctorProc, error) {
+	testguard.ForbidInTest("live host process scan (ps -ax)", "inject cmdHooks.listDoctorProcs in tests")
 	out, err := procinfo.Run(ctx, "ps", "-ax", "-o", "pid=,uid=,etime=,comm=")
 	if err != nil {
 		return nil, fmt.Errorf("list processes: %w", err)

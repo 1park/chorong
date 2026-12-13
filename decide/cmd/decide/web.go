@@ -107,6 +107,14 @@ func localQuietArchive() (time.Duration, error) {
 	return cfg.AutoArchiveQuiet(), nil
 }
 
+var newWebSetupEnv = func(stdin io.Reader, stdout, stderr io.Writer) web.SetupEnv {
+	return web.SetupEnv{
+		Stdin:  stdin,
+		Stdout: stdout,
+		Stderr: stderr,
+	}
+}
+
 func cmdWebSetup(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("web setup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -118,11 +126,7 @@ func cmdWebSetup(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(fs.Args()) != 0 {
 		return fail(stderr, fmt.Errorf("decide web setup takes no arguments"), 2)
 	}
-	env := web.SetupEnv{
-		Stdin:  stdin,
-		Stdout: stdout,
-		Stderr: stderr,
-	}
+	env := newWebSetupEnv(stdin, stdout, stderr)
 	if err := web.RunSetup(context.Background(), env, web.SetupOptions{
 		Yes:    *yes,
 		DryRun: *dryRun,

@@ -79,6 +79,7 @@ go_library(
         "//decide:go_default_library",
         "//decide/inboxrpc:go_default_library",
         "//decide/tui:go_default_library",
+        "//pkg/testguard:go_default_library",
         "//pkg/toolcli:go_default_library",
         "@com_github_google_renameio_v2//:go_default_library",
     ],

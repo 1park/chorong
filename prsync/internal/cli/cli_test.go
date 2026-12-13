@@ -17,7 +17,10 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	_ = os.Setenv("HOME", dir)
+	_ = os.Setenv("XDG_CONFIG_HOME", dir)
 	_ = os.Setenv("XDG_STATE_HOME", dir)
+	_ = os.Setenv("GIT_TERMINAL_PROMPT", "0")
 	useFakeGateProbes()
 	code := m.Run()
 	_ = os.RemoveAll(dir)

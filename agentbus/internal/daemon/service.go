@@ -15,6 +15,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
 	"github.com/chorong-sh/chorong/agentbus/internal/registry"
 	"github.com/chorong-sh/chorong/pkg/hubcall"
+	"github.com/chorong-sh/chorong/pkg/testguard"
 )
 
 // SendOnlyService is the State of a refused send, reply, or wake addressed to
@@ -145,6 +146,7 @@ func readProcCgroup(pid int) (string, error) {
 }
 
 func probeSystemdUnit(ctx context.Context, unit string) string {
+	testguard.ForbidInTest("systemctl --user show "+unit, "inject Config.ServiceLiveness in tests")
 	if runtime.GOOS != "linux" || unit == "" {
 		return "unreachable"
 	}
