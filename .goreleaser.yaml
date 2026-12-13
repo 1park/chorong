@@ -39,6 +39,14 @@ builds:
     goarch: [amd64, arm64]
     ldflags: ["-s -w -X github.com/chorong-sh/chorong/pkg/version.Version=v{{.Version}}"]
 
+  - id: agentbus-paseo-plugin
+    main: ./agentbus/cmd/agentbus-paseo-plugin
+    binary: agentbus-paseo-plugin
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags: ["-s -w -X github.com/chorong-sh/chorong/pkg/version.Version=v{{.Version}}"]
+
   - id: prsync
     main: ./prsync/cmd/prsync
     binary: prsync
@@ -168,7 +176,7 @@ archives:
         strip_parent: true
 
   - id: agentbus
-    ids: [agentbus, agentbusd]
+    ids: [agentbus, agentbusd, agentbus-paseo-plugin]
     name_template: "agentbus_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats: [tar.gz]
     files:

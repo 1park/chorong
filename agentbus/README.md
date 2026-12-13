@@ -1,10 +1,13 @@
 # agentbus
 
 agentbus lets coding agents in separate [herdr](https://herdr.dev/) panes
-message each other. It requires herdr. Agents in different panes cannot
-talk, and Claude Code's SendMessage only reaches its own subagents. It
-is for people who run several agents at once. A bus message is never
-the user's approval.
+or executable [transport plugins](docs/plugins.md) (such as
+[Paseo](https://paseo.sh) via `agentbus-paseo-plugin`) message each other.
+`herdr` is built in and can run alongside plugins or be disabled with
+`disabled_transports = ["herdr"]`. Agents in separate sessions cannot talk
+directly, and Claude Code's SendMessage only reaches its own subagents. It
+is for people who run several agents at once. A bus message is never the
+user's approval.
 
 A small daemon, `agentbusd`, stores and delivers the messages. The
 `agentbus` CLI talks to it. Anything that needs the user's OK still
@@ -16,7 +19,7 @@ After a host reboot, follow [the reboot runbook](reboot.md).
 | Term        | Meaning                                                                                 |
 |-------------|-----------------------------------------------------------------------------------------|
 | name        | A short name an agent claims, such as `ops/inbox`.                                      |
-| handle      | `herdr:<machine>/<session>/<pane>`. `<machine>` is `local` or a saved herdr machine.    |
+| handle      | `<scheme>:<machine>/<rest>`, e.g. `herdr:local/<session>/<pane>` or `paseo:local/<agent-id>`. |
 | `--when`    | What the agent is actually doing. `register` and `describe` require it.                 |
 | composer    | The input box. A message is held while that box is not empty.                           |
 | delivery    | `queued`, `held: <reason>`, `delivered`, or `expired`.                                  |
@@ -32,17 +35,21 @@ terminal multiplexer the panes run in.
 
 ## Quick start
 
-You need herdr running, on Linux or macOS. On Linux, `XDG_RUNTIME_DIR`
-must be set. Install both binaries into the same directory. `agentbus`
-starts `agentbusd` from that directory when the daemon is down.
+You need `herdr` running or a configured [transport plugin](docs/plugins.md),
+on Linux or macOS. On Linux, `XDG_RUNTIME_DIR` must be set. Install
+`agentbus` and `agentbusd` into the same directory (`agentbus` starts
+`agentbusd` from that directory when the daemon is down).
 
 ```bash
 go install github.com/chorong-sh/chorong/agentbus/cmd/agentbus@latest github.com/chorong-sh/chorong/agentbus/cmd/agentbusd@latest
+# Optional: Paseo transport plugin
+go install github.com/chorong-sh/chorong/agentbus/cmd/agentbus-paseo-plugin@latest
 ```
 
-From a checkout of this repo, install `./devtools/agentbus/cmd/agentbus`
-and `./devtools/agentbus/cmd/agentbusd`. ~bazel build
-//devtools/agentbus/...~ builds both.
+From a checkout of this repo, run `make install` or install
+`./agentbus/cmd/agentbus`, `./agentbus/cmd/agentbusd`, and
+`./agentbus/cmd/agentbus-paseo-plugin`. `bazel build //agentbus/...` builds
+them all.
 
 `agentbus service install` (or `agentbus install`) writes the supervisor
 and loads it. On macOS that is

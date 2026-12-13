@@ -87,7 +87,7 @@ go install github.com/chorong-sh/chorong/factory/cmd/factory@latest
 | :--- | :--- | :--- |
 | `factory` | Mirror Jira/GitHub issues, rank ready work, enforce start gates, dispatch & settle coding agents | [factory/README.md](factory/README.md) |
 | `decide` | Human-in-the-loop inbox (TUI, Web/PWA, CLI, optional Emacs UI) for agent questions and approvals | [decide/README.md](decide/README.md) |
-| `agentbus` | Local message bus (`agentbus` + `agentbusd`) and checkout leases between coding agents | [agentbus/README.md](agentbus/README.md) |
+| `agentbus` | Local message bus (`agentbus`, `agentbusd`, `agentbus-paseo-plugin`) and checkout leases between coding agents | [agentbus/README.md](agentbus/README.md) |
 | `prsync` | Match your open pull requests to live agent tabs | [prsync/README.md](prsync/README.md) |
 | `orgctl` | Diff a declarative agent-team spec against live tabs, names, and scheduled jobs | [orgctl/README.md](orgctl/README.md) |
 | `quotapace` | Track rolling quota windows, project burn rate against a pacing plan, and gate dispatch loops | [quotapace/README.md](quotapace/README.md) |
