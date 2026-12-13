@@ -30,10 +30,11 @@ func ParseHandle(raw string) (machine, session, pane string, err error) {
 	return machine, session, pane, nil
 }
 
-// RemoteCaller accepts raw only as a herdr handle on a machine other
-// than local: a caller that reached the hub from another machine.
+// RemoteCaller accepts raw only as a <scheme>:<machine>/<rest> handle on
+// a machine other than local: a caller that reached the hub from another
+// machine.
 func RemoteCaller(raw string) (string, error) {
-	machine, _, _, err := ParseHandle(raw)
+	_, machine, _, err := parseGenericHandle(raw)
 	if err != nil {
 		return "", err
 	}
@@ -43,16 +44,58 @@ func RemoteCaller(raw string) (string, error) {
 	return raw, nil
 }
 
-// OnMachine rewrites a herdr:local/... handle to herdr:<machine>/....
+// OnMachine rewrites a <scheme>:local/<rest> handle to <scheme>:<machine>/<rest>.
 func OnMachine(raw, machine string) (string, error) {
-	m, session, pane, err := ParseHandle(raw)
+	scheme, m, rest, err := parseGenericHandle(raw)
 	if err != nil {
 		return "", err
 	}
 	if m != LocalMachine {
 		return "", fmt.Errorf("handle %q is not local", raw)
 	}
-	return Handle(machine, session, pane), nil
+	return scheme + ":" + machine + "/" + rest, nil
+}
+
+func parseGenericHandle(raw string) (scheme, machine, rest string, err error) {
+	scheme, body, ok := strings.Cut(raw, ":")
+	if !ok || !validScheme(scheme) {
+		return "", "", "", fmt.Errorf("handle %q has an invalid scheme", raw)
+	}
+	if scheme == "herdr" {
+		m, session, pane, err := ParseHandle(raw)
+		if err != nil {
+			return "", "", "", err
+		}
+		return scheme, m, session + "/" + pane, nil
+	}
+	machine, rest, ok = strings.Cut(body, "/")
+	if !ok || machine == "" {
+		return "", "", "", fmt.Errorf("handle %q is missing a machine", raw)
+	}
+	if rest == "" {
+		return "", "", "", fmt.Errorf("handle %q is missing a target", raw)
+	}
+	return scheme, machine, rest, nil
+}
+
+func validScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !alnum {
+				return false
+			}
+			continue
+		}
+		if !alnum && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // TrustedCaller returns the hub-mode caller handle in env[key], or ""

@@ -139,7 +139,14 @@ func (a *Adapter) Identify(ctx context.Context, env []string) (string, error) {
 	if caller, ok := adapter.ForwardedCaller(ctx); ok {
 		return caller, nil
 	}
-	if envValue(env, AsHandleEnv) != "" {
+	if raw := envValue(env, AsHandleEnv); raw != "" {
+		if envValue(env, "SSH_CONNECTION") != "" {
+			if _, anonErr := hubcall.AnonCaller(raw); anonErr != nil {
+				if _, _, _, parseErr := hubcall.ParseHandle(raw); parseErr != nil {
+					return "", fmt.Errorf("%s: %w", AsHandleEnv, parseErr)
+				}
+			}
+		}
 		return hubcall.TrustedCaller(env, AsHandleEnv) //nolint:wrapcheck // the shared trust rule names the variable
 	}
 	pane := envValue(env, "HERDR_PANE_ID")
@@ -169,6 +176,9 @@ const AsHandleEnv = "AGENTBUS_AS_HANDLE"
 // a machine other than local: a caller that reached the hub from
 // another machine.
 func RemoteCaller(raw string) (string, error) {
+	if _, _, _, err := hubcall.ParseHandle(raw); err != nil {
+		return "", err //nolint:wrapcheck // the shared parser's message names the handle
+	}
 	return hubcall.RemoteCaller(raw) //nolint:wrapcheck // the shared rule's message names the handle
 }
 
@@ -190,6 +200,9 @@ func LocalHandle(ctx context.Context, env []string) (string, error) {
 
 // OnMachine rewrites a herdr:local/... handle to herdr:<machine>/....
 func OnMachine(raw, machine string) (string, error) {
+	if _, _, _, err := hubcall.ParseHandle(raw); err != nil {
+		return "", err //nolint:wrapcheck // the shared parser's message names the handle
+	}
 	return hubcall.OnMachine(raw, machine) //nolint:wrapcheck // the shared rule's message names the handle
 }
 

@@ -322,15 +322,17 @@ func (m *Mailbox) agentForHandle(ctx context.Context, handle string) (adapter.Ag
 	if err != nil {
 		return adapter.Agent{}, false
 	}
-	for _, ad := range ads {
-		agents, err := ad.Inventory(ctx)
-		if err != nil {
-			continue
-		}
-		for _, ag := range agents {
-			if ag.Handle == handle {
-				return ag, true
-			}
+	ad, ok := adapter.ForHandle(ads, handle)
+	if !ok {
+		return adapter.Agent{}, false
+	}
+	agents, err := ad.Inventory(ctx)
+	if err != nil {
+		return adapter.Agent{}, false
+	}
+	for _, ag := range agents {
+		if ag.Handle == handle {
+			return ag, true
 		}
 	}
 	return adapter.Agent{}, false

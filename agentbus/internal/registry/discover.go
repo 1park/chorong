@@ -396,8 +396,7 @@ func (r *Registry) transport(handle string) string {
 			}
 		}
 	}
-	scheme, _, _, ok := splitHandle(handle)
-	if ok {
+	if scheme, ok := adapter.Scheme(handle); ok {
 		return scheme
 	}
 	return ""
@@ -417,26 +416,14 @@ func (r *Registry) displayLiveness(ctx context.Context, handle string) string {
 	return probeLiveness(ctx, ads, handle, r.snaps)
 }
 
-// probeLiveness asks every adapter in ads about handle and merges the
-// answers. It does not need r.mu.
+// probeLiveness asks the adapter owning handle's scheme about handle.
+// It does not need r.mu.
 func probeLiveness(ctx context.Context, ads []adapter.Adapter, handle string, snaps map[string][]adapter.Agent) string {
-	if len(ads) == 0 {
+	ad, ok := adapter.ForHandle(ads, handle)
+	if !ok {
 		return "unreachable"
 	}
-	blocked, alive, gone, unreach := false, false, false, false
-	for _, ad := range ads {
-		switch oneLiveness(ctx, ad, handle, snaps[ad.Name()]) {
-		case "blocked":
-			blocked = true
-		case "alive":
-			alive = true
-		case "gone":
-			gone = true
-		default:
-			unreach = true
-		}
-	}
-	return pickLiveness(blocked, alive, gone, unreach)
+	return oneLiveness(ctx, ad, handle, snaps[ad.Name()])
 }
 
 func pickLiveness(blocked, alive, gone, unreach bool) string {
@@ -453,6 +440,10 @@ func pickLiveness(blocked, alive, gone, unreach bool) string {
 }
 
 func oneLiveness(ctx context.Context, ad adapter.Adapter, handle string, agents []adapter.Agent) string {
+	scheme, ok := adapter.Scheme(handle)
+	if !ok || scheme != ad.Name() {
+		return "unreachable"
+	}
 	if sessionReplaced(handle, agents) {
 		return "gone"
 	}

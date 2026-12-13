@@ -241,7 +241,7 @@ func (r *Registry) hibernatedDead(ctx context.Context, oldHandle, callerHandle s
 	if err != nil {
 		return false
 	}
-	for _, ad := range ads {
+	if ad, ok := adapter.ForHandle(ads, oldHandle); ok {
 		agents, invErr := ad.Inventory(ctx)
 		if invErr == nil && sessionReplaced(oldHandle, agents) {
 			return true
@@ -287,7 +287,7 @@ func (r *Registry) hibernatedRows(query string) []Row {
 		if _, listed := r.agentByHandle(handle); listed {
 			continue
 		}
-		scheme, _, _, _ := splitHandle(handle)
+		scheme, _ := adapter.Scheme(handle)
 		for _, binding := range r.namesFor(handle) {
 			rows = appendMatch(rows, query, Row{
 				Name: binding.Name, When: binding.When, Liveness: r.asleepWord(handle),

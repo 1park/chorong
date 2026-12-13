@@ -37,6 +37,7 @@ go_test(
         "hold_test.go",
         "liveness_test.go",
         "move_test.go",
+        "multischeme_test.go",
         "recent_test.go",
         "render_test.go",
         "replies_test.go",

@@ -291,3 +291,153 @@ func TestAnyCallerReleasesANameWhoseHolderIsGone(t *testing.T) {
 		t.Fatalf("event = %+v, want actor %s and detail naming %s", ev, other, holder)
 	}
 }
+
+func TestSessionReplacedIgnoresTwoPartAndOtherSchemeHandles(t *testing.T) {
+	agents := []adapter.Agent{
+		{Handle: "herdr:local/other/w1:p1", PaneID: "w1:p1", SessionID: "other"},
+		{Handle: "paseo:local/ag-2", PaneID: "ag-2", SessionID: "s2"},
+		{Handle: "", PaneID: "ag-1", SessionID: "s2"},
+	}
+	if sessionReplaced("paseo:local/ag-1", agents) {
+		t.Fatal("2-part handle matched sessionReplaced")
+	}
+	if sessionReplaced("paseo:local/s1/ag-1", agents) {
+		t.Fatal("non-herdr 3-part handle matched agent with empty handle or different scheme")
+	}
+	if sessionReplaced("herdr:local/default/w1:p1", []adapter.Agent{{Handle: "paseo:local/other/w1:p1", PaneID: "w1:p1", SessionID: "other"}}) {
+		t.Fatal("paseo agent replaced herdr handle")
+	}
+}
+
+type strictSchemeAdapter struct {
+	*fake.Adapter
+	envKey string
+}
+
+func (s *strictSchemeAdapter) Identify(_ context.Context, env []string) (string, error) {
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok && k == s.envKey && v != "" {
+			if h, exists := s.PaneHandles[v]; exists {
+				return h, nil
+			}
+			return "", errTest("unknown id " + v)
+		}
+	}
+	return "", errTest("missing " + s.envKey)
+}
+
+func (s *strictSchemeAdapter) State(ctx context.Context, handle string) (adapter.State, error) {
+	scheme, ok := adapter.Scheme(handle)
+	if !ok || scheme != s.AdapterName {
+		return adapter.StateUnknown, errTest("handle " + handle + " is not a " + s.AdapterName + " handle")
+	}
+	return s.Adapter.State(ctx, handle)
+}
+
+type errTest string
+
+func (e errTest) Error() string { return string(e) }
+
+func TestMultiSchemeRegisterListAndLiveness(t *testing.T) {
+	herdrHandle := "herdr:local/default/w1:p1"
+	paseoHandle1 := "paseo:local/ag-1"
+	paseoHandle2 := "paseo:local/ag-2"
+
+	herdrAd := &strictSchemeAdapter{
+		Adapter: &fake.Adapter{
+			AdapterName: "herdr",
+			Reach:       map[string]adapter.State{herdrHandle: adapter.StateIdle},
+			PaneHandles: map[string]string{"p1": herdrHandle},
+			InventoryAgents: []adapter.Agent{
+				{Handle: herdrHandle, PaneID: "p1", SessionID: "default", Status: "idle"},
+			},
+		},
+		envKey: "HERDR_PANE_ID",
+	}
+	paseoAd := &strictSchemeAdapter{
+		Adapter: &fake.Adapter{
+			AdapterName: "paseo",
+			Reach:       map[string]adapter.State{paseoHandle1: adapter.StateIdle, paseoHandle2: adapter.StateIdle},
+			PaneHandles: map[string]string{"ag-1": paseoHandle1, "ag-2": paseoHandle2},
+			InventoryAgents: []adapter.Agent{
+				{Handle: paseoHandle1, Status: "idle", Title: "Paseo One"},
+				{Handle: paseoHandle2, Status: "idle", Title: "Paseo Two"},
+			},
+		},
+		envKey: "PASEO_AGENT_ID",
+	}
+
+	reg, err := Open(t.TempDir(), []adapter.Adapter{herdrAd, paseoAd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	if _, err := reg.Register(ctx, []string{"HERDR_PANE_ID=p1"}, "ops/herdr", "herdr agent"); err != nil {
+		t.Fatalf("register herdr: %v", err)
+	}
+	if _, err := reg.Register(ctx, []string{"PASEO_AGENT_ID=ag-1"}, "ops/paseo", "paseo agent"); err != nil {
+		t.Fatalf("register paseo: %v", err)
+	}
+
+	// Unknown caller across multiple adapters reports a clear error.
+	if _, err := reg.Register(ctx, nil, "ops/nobody", "nope"); err == nil || !strings.Contains(err.Error(), "cannot register") {
+		t.Fatalf("unknown caller err = %v", err)
+	}
+
+	// List shows both transports as alive.
+	rows, err := reg.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Row{}
+	for _, row := range rows {
+		byName[row.Name] = row
+	}
+	if byName["ops/herdr"].Liveness != "alive" || byName["ops/herdr"].Transport != "herdr" {
+		t.Fatalf("herdr row = %+v", byName["ops/herdr"])
+	}
+	if byName["ops/paseo"].Liveness != "alive" || byName["ops/paseo"].Transport != "paseo" {
+		t.Fatalf("paseo row = %+v", byName["ops/paseo"])
+	}
+
+	// Unreachable paseo handle cannot be stolen and lists as unreachable.
+	paseoAd.StateErr = map[string]error{paseoHandle1: errTest("paseo rpc timeout")}
+	if _, err := reg.Register(ctx, []string{"PASEO_AGENT_ID=ag-2"}, "ops/paseo", "steal"); err == nil {
+		t.Fatal("claim succeeded while holder was unreachable")
+	}
+	rows, err = reg.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[1].Name != "ops/paseo" || rows[1].Liveness != "unreachable" {
+		t.Fatalf("unreachable list row = %+v", rows[1])
+	}
+
+	// Gone paseo handle is unaffected by herdr returning an error for paseo: handles.
+	paseoAd.StateErr = nil
+	delete(paseoAd.Reach, paseoHandle1)
+	paseoAd.InventoryAgents = []adapter.Agent{{Handle: paseoHandle2, Status: "idle", Title: "Paseo Two"}}
+	rows, err = reg.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[1].Name != "ops/paseo" || rows[1].Liveness != "gone" || rows[1].Transport != "paseo" {
+		t.Fatalf("gone list row = %+v", rows[1])
+	}
+
+	// New paseo holder can claim the gone name.
+	if _, err := reg.Register(ctx, []string{"PASEO_AGENT_ID=ag-2"}, "ops/paseo", "takeover"); err != nil {
+		t.Fatalf("takeover gone paseo name: %v", err)
+	}
+	_, bindings, err := reg.WhoAmI(ctx, []string{"PASEO_AGENT_ID=ag-2"})
+	if err != nil || len(bindings) != 1 || bindings[0].Handle != paseoHandle2 {
+		t.Fatalf("whoami ag-2 = %+v, %v", bindings, err)
+	}
+
+	// Any caller can release a gone paseo holder's name.
+	delete(paseoAd.Reach, paseoHandle2)
+	if _, err := reg.Release(ctx, []string{"HERDR_PANE_ID=p1"}, "ops/paseo", ""); err != nil {
+		t.Fatalf("release gone paseo holder: %v", err)
+	}
+}

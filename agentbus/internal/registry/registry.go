@@ -465,7 +465,7 @@ func (r *Registry) identify(ctx context.Context, env []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	outside := errors.New("a caller outside herdr cannot register")
+	outside := r.outsideError()
 	if len(ads) == 0 {
 		return "", outside
 	}
@@ -474,12 +474,30 @@ func (r *Registry) identify(ctx context.Context, env []string) (string, error) {
 		if idErr != nil || handle == "" {
 			continue
 		}
-		if !strings.HasPrefix(handle, "herdr:") {
-			return "", outside
+		scheme, ok := adapter.Scheme(handle)
+		if !ok || scheme != ad.Name() {
+			continue
 		}
 		return handle, nil
 	}
 	return "", outside
+}
+
+func (r *Registry) outsideError() error {
+	names := make([]string, 0, len(r.adapters))
+	for _, ad := range r.adapters {
+		if ad != nil && ad.Name() != "" {
+			names = append(names, ad.Name())
+		}
+	}
+	switch len(names) {
+	case 0:
+		return errors.New("a caller outside any active transport cannot register")
+	case 1:
+		return fmt.Errorf("a caller outside %s cannot register", names[0])
+	default:
+		return fmt.Errorf("a caller outside any active transport (%s) cannot register", strings.Join(names, ", "))
+	}
 }
 
 // liveness reports alive, gone, or unreachable. The caller holds r.mu.
@@ -489,22 +507,18 @@ func (r *Registry) liveness(ctx context.Context, handle string) string {
 	if err != nil || len(ads) == 0 {
 		return "unreachable"
 	}
-	sawGone := false
-	sawUnreachable := false
-	for _, ad := range ads {
-		switch judge(ctx, ad, handle) {
-		case liveAlive:
-			return "alive"
-		case liveGone:
-			sawGone = true
-		default:
-			sawUnreachable = true
-		}
-	}
-	if sawUnreachable || !sawGone {
+	ad, ok := adapter.ForHandle(ads, handle)
+	if !ok {
 		return "unreachable"
 	}
-	return "gone"
+	switch judge(ctx, ad, handle) {
+	case liveAlive:
+		return "alive"
+	case liveGone:
+		return "gone"
+	default:
+		return "unreachable"
+	}
 }
 
 type live int
@@ -516,6 +530,10 @@ const (
 )
 
 func judge(ctx context.Context, ad adapter.Adapter, handle string) live {
+	scheme, ok := adapter.Scheme(handle)
+	if !ok || scheme != ad.Name() {
+		return liveUnreachable
+	}
 	agents, invErr := ad.Inventory(ctx)
 	var warn *adapter.InventoryWarning
 	if (invErr == nil || errors.As(invErr, &warn)) && sessionReplaced(handle, agents) {
@@ -538,7 +556,7 @@ func judge(ctx context.Context, ad adapter.Adapter, handle string) live {
 // sessionReplaced is true when the pane is occupied by a different session
 // on the same machine. Pane ids repeat across machines.
 func sessionReplaced(handle string, agents []adapter.Agent) bool {
-	_, session, pane, ok := splitHandle(handle)
+	scheme, session, pane, ok := splitHandle(handle)
 	if !ok {
 		return false
 	}
@@ -554,6 +572,9 @@ func sessionReplaced(handle string, agents []adapter.Agent) bool {
 			continue
 		}
 		if agent.Handle != "" && !strings.HasPrefix(agent.Handle, prefix) {
+			continue
+		}
+		if agent.Handle == "" && scheme != "herdr" {
 			continue
 		}
 		return true

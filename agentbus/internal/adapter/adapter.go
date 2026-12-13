@@ -169,6 +169,29 @@ type Adapter interface {
 	SelfTest(ctx context.Context) error
 }
 
+// Scheme returns the transport scheme prefix before ":" in handle.
+func Scheme(handle string) (string, bool) {
+	scheme, rest, ok := strings.Cut(handle, ":")
+	if !ok || scheme == "" || rest == "" {
+		return "", false
+	}
+	return scheme, true
+}
+
+// ForHandle returns the adapter in ads whose Name matches handle's scheme.
+func ForHandle(ads []Adapter, handle string) (Adapter, bool) {
+	scheme, ok := Scheme(handle)
+	if !ok {
+		return nil, false
+	}
+	for _, ad := range ads {
+		if ad != nil && ad.Name() == scheme {
+			return ad, true
+		}
+	}
+	return nil, false
+}
+
 // Set tries adapters in order. A failed self-test logs adapter_error and
 // that adapter is skipped. With nobody left who can take the message, it is held.
 type Set struct {
@@ -178,25 +201,27 @@ type Set struct {
 	tested   bool
 }
 
-// Deliver runs self-tests once, then the first adapter that accepts the text.
+// Deliver runs self-tests once, then delivers through the adapter owning handle's scheme.
 func (s *Set) Deliver(ctx context.Context, handle, text string) (Result, error) {
 	if err := s.test(ctx); err != nil {
 		return "", err
 	}
+	usable := make([]Adapter, 0, len(s.Adapters))
 	for _, item := range s.Adapters {
-		if _, skip := s.broken[item.Name()]; skip {
-			continue
+		if _, skip := s.broken[item.Name()]; !skip {
+			usable = append(usable, item)
 		}
+	}
+	if item, ok := ForHandle(usable, handle); ok {
 		state, err := item.State(ctx, handle)
-		if err != nil || state == StateGone || state == StateUnknown {
-			continue
-		}
-		result, err := item.Deliver(ctx, handle, text)
-		if err != nil {
-			return "", fmt.Errorf("deliver through %s: %w", item.Name(), err)
-		}
-		if result == ResultAccepted {
-			return ResultAccepted, nil
+		if err == nil && state != StateGone && state != StateUnknown {
+			result, err := item.Deliver(ctx, handle, text)
+			if err != nil {
+				return "", fmt.Errorf("deliver through %s: %w", item.Name(), err)
+			}
+			if result == ResultAccepted {
+				return ResultAccepted, nil
+			}
 		}
 	}
 	if s.Log != nil {

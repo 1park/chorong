@@ -543,7 +543,7 @@ func (m *Mailbox) stamp(ctx context.Context, env []string, peerPID int) (string,
 		if strings.HasPrefix(handle, "anon:") {
 			return handle, handle, nil, false, false
 		}
-		if !strings.HasPrefix(handle, "herdr:") {
+		if scheme, ok := adapter.Scheme(handle); !ok || scheme != ad.Name() {
 			continue
 		}
 		names := m.reg.NamesOf(handle)

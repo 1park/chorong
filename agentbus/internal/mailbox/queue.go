@@ -1055,42 +1055,30 @@ func (m *Mailbox) holdOutcome(state adapter.State, err error) outcome {
 	return outcome{reason: holdReason(state), target: string(state)}
 }
 
-// observe asks ads, the adapters that pass their self-test, for
-// handle's state. With every adapter down the target is unreachable.
-// answered is true when at least one adapter was asked and every one
-// answered without an error.
+// observe asks the adapter owning handle's scheme (among ads, the adapters
+// that pass their self-test) for handle's state. When that adapter is
+// down the target is unreachable. answered is true when the owning adapter
+// answered without an error (or when no adapter owns the scheme and at
+// least one adapter is reachable).
 func (m *Mailbox) observe(ctx context.Context, ads []adapter.Adapter, handle string) (adapter.State, adapter.Adapter, bool, error) {
 	if len(ads) == 0 && len(m.adapters) > 0 {
 		return "", nil, false, errors.New("no adapter is reachable")
 	}
-	var fallback adapter.State
-	var sawErr error
-	for _, item := range ads {
-		state, err := item.State(ctx, handle)
-		if err != nil {
-			sawErr = err
-			continue
+	item, ok := adapter.ForHandle(ads, handle)
+	if !ok {
+		if _, configured := adapter.ForHandle(m.adapters, handle); configured {
+			return "", nil, false, errors.New("no adapter is reachable")
 		}
-		if state == adapter.StateGone || state == adapter.StateUnknown {
-			fallback = prefer(fallback, state)
-			continue
-		}
-		return state, item, true, nil
+		return adapter.StateGone, nil, len(ads) > 0, nil
 	}
-	if fallback == "" && sawErr != nil {
-		return "", nil, false, sawErr
+	state, err := item.State(ctx, handle)
+	if err != nil {
+		return "", nil, false, err
 	}
-	if fallback == "" {
-		fallback = adapter.StateGone
+	if state == adapter.StateGone || state == adapter.StateUnknown {
+		return state, nil, true, nil
 	}
-	return fallback, nil, len(ads) > 0 && sawErr == nil, nil
-}
-
-func prefer(current, next adapter.State) adapter.State {
-	if current == "" || next == adapter.StateUnknown {
-		return next
-	}
-	return current
+	return state, item, true, nil
 }
 
 func canDeliver(state adapter.State) bool {
