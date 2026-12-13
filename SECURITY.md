@@ -34,7 +34,7 @@ If you discover a security vulnerability in this repository, please report it re
 ## Security Practices
 
 This repository enforces:
-- Hermetic static analysis and security scanning in Bazel (`nogo` with `vet`, `staticcheck`, `gosec`, `ineffassign`, `iface`, `godernize`; `shellcheck`; full-history `gitleaks`)
+- Hermetic static analysis and security scanning in Bazel (`nogo` with `vet`, `staticcheck`, `gosec`, `ineffassign`, `iface`, `godernize`, `testsynctest`, `testnow`; `shellcheck`; full-history `gitleaks`)
 - Pre-commit secret scanning via `.githooks/pre-commit/gitleaks.sh`
 - 40-character commit-SHA pinning for all GitHub Actions workflows
 - Automated CI checks on pull requests and `main` (`.github/workflows/bazel-test.yml`)

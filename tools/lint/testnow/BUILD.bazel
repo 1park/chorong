@@ -1,0 +1,28 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "go_default_library",
+    srcs = ["testnow.go"],
+    importpath = "github.com/chorong-sh/chorong/tools/lint/testnow",
+    visibility = ["//tools/lint:__pkg__"],
+    deps = [
+        "//tools/lint/internal/testtime:go_default_library",
+        "@org_golang_x_tools//go/analysis:go_default_library",
+        "@org_golang_x_tools//go/analysis/passes/inspect:go_default_library",
+    ],
+)
+
+go_test(
+    name = "go_default_test",
+    size = "small",
+    srcs = ["testnow_test.go"],
+    data = [
+        "@go_sdk//:bin/go",
+        "@go_sdk//:files",
+    ],
+    env = {"GO_BIN": "$(rootpath @go_sdk//:bin/go)"},
+    deps = [
+        ":go_default_library",
+        "//tools/lint/internal/testtimeutil:go_default_library",
+    ],
+)

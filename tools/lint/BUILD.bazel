@@ -26,6 +26,8 @@ ADDITIONAL_GOVET = [
 ]
 
 EXTRA_ANALYZERS = [
+    "//tools/lint/testnow:go_default_library",
+    "//tools/lint/testsynctest:go_default_library",
     "@com_github_gordonklaus_ineffassign//pkg/ineffassign:go_default_library",
     "@com_github_jaeyeom_godernize//oserrors:go_default_library",
     "@com_github_securego_gosec_v2//goanalysis:go_default_library",
