@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "checks.go",
         "daemon.go",
+        "dialogrelay.go",
         "hibernate.go",
         "inode_darwin.go",
         "inode_linux.go",
@@ -37,6 +38,7 @@ go_library(
         "//agentbus/internal/paths:go_default_library",
         "//agentbus/internal/registry:go_default_library",
         "//pkg/hubcall:go_default_library",
+        "//pkg/notify:go_default_library",
         "//pkg/procinfo:go_default_library",
         "//pkg/remotecall:go_default_library",
         "//pkg/service:go_default_library",
@@ -51,6 +53,7 @@ go_test(
         "checkin_test.go",
         "checks_test.go",
         "daemon_test.go",
+        "dialogrelay_test.go",
         "hibernate_test.go",
         "hub_test.go",
         "jobs_test.go",
@@ -83,6 +86,7 @@ go_test(
         "//agentbus/internal/paths:go_default_library",
         "//decide:go_default_library",
         "//pkg/herdrtest:go_default_library",
+        "//pkg/notify:go_default_library",
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )

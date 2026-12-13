@@ -65,6 +65,9 @@ func IsPostErrorResendPlaceholder(s string) bool {
 // tailLines is how many of the last screen lines a dialog is looked for in.
 const tailLines = 20
 
+// maxExcerptLines bounds how many trailing lines Excerpt includes.
+const maxExcerptLines = 40
+
 // maxMatchRunes limits the single-line matched text returned by Detect.
 const maxMatchRunes = 120
 
@@ -143,15 +146,24 @@ func Detect(kind, screen string, extra []Rule) (Match, bool) {
 	return Match{}, false
 }
 
+// detectClaudeBuiltins tells a question from a permission prompt. Both
+// footers can say "Esc to cancel" (a permission prompt adds "Tab to
+// amend"), so that line decides last: only a question's footer offers
+// "Enter to select", and a permission prompt asks "Do you want to".
 func detectClaudeBuiltins(lines []string) (Match, bool) {
 	for _, line := range lines {
-		if strings.Contains(line, "Esc to cancel") {
+		if strings.Contains(line, "Enter to select") || strings.Contains(line, "↑/↓ to navigate") {
 			return Match{Rule: "question prompt", Text: truncateLine(line, maxMatchRunes)}, true
 		}
 	}
 	for _, line := range lines {
 		if strings.Contains(line, "Do you want to") {
 			return Match{Rule: "permission prompt", Text: truncateLine(line, maxMatchRunes)}, true
+		}
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "Esc to cancel") {
+			return Match{Rule: "question prompt", Text: truncateLine(line, maxMatchRunes)}, true
 		}
 	}
 	for _, line := range lines {
@@ -595,4 +607,55 @@ func lastRule(lines []string, before int) int {
 
 func blank(s string) bool {
 	return strings.TrimFunc(s, unicode.IsSpace) == ""
+}
+
+// Excerpt returns the visible dialog portion of screen as plain text suitable
+// for notifications and deduplication. When a solid horizontal rule opens the
+// dialog within maxExcerptLines of the bottom, Excerpt starts after that rule;
+// otherwise it returns the trailing dialog lines. Menu cursor markers are
+// replaced with spaces so moving the selection does not change the excerpt.
+func Excerpt(screen string) string {
+	lines := strings.Split(StripANSI(strings.TrimRight(screen, "\r\n")), "\n")
+	end := len(lines)
+	for end > 0 && blank(lines[end-1]) {
+		end--
+	}
+	lines = lines[:end]
+	if len(lines) == 0 {
+		return ""
+	}
+	start := max(0, len(lines)-tailLines)
+	for rule := lastRule(lines, len(lines)); rule >= 0; rule = lastRule(lines, rule) {
+		if len(lines)-(rule+1) > maxExcerptLines {
+			start = max(0, len(lines)-maxExcerptLines)
+			break
+		}
+		if countNonBlankAfter(lines, rule) >= 2 {
+			start = rule + 1
+			break
+		}
+	}
+	rows := make([]string, 0, len(lines)-start)
+	for _, l := range lines[start:] {
+		l = normalizeDialogCursor(l)
+		l = strings.TrimRightFunc(l, unicode.IsSpace)
+		if l == "" && (len(rows) == 0 || rows[len(rows)-1] == "") {
+			continue
+		}
+		rows = append(rows, l)
+	}
+	return strings.Join(rows, "\n")
+}
+
+func normalizeDialogCursor(line string) string {
+	trimmed := strings.TrimLeft(line, " ")
+	indent := len(line) - len(trimmed)
+	switch {
+	case strings.HasPrefix(trimmed, PromptMarker):
+		return strings.Repeat(" ", indent) + " " + trimmed[len(PromptMarker):]
+	case agyMenuOption.MatchString(line):
+		return strings.Repeat(" ", indent) + " " + trimmed[len(AgyPromptMarker):]
+	default:
+		return line
+	}
 }

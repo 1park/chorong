@@ -359,6 +359,26 @@ returns partial results.
   `machine`, matched `rule`, and one-line truncated `text`. Invalid
   regexes in `dialog_rules` fail loud on config load with exit `2`.
 
+#### Dialog notifications
+
+An agent pane stopped on a dialog or input prompt holds messages sent to
+it. When the same dialog has been open for `dialog_relay_after` (default
+`2m`, `"0s"` turns it off), the daemon emits one `dialog_waiting`
+notification through the configured `[[notify]]` sinks (defaulting to a
+Decide inbox note when `decide` is on `PATH`). Read the notice there and
+answer in the original terminal. The daemon prints
+`dialog_relay_after=<d>` or `dialog_relay=off` at start.
+
+- The watcher reuses the same detector as `agentbus dialogs` (built-in
+  Claude Code and Antigravity prompts plus any `dialog_rules`) and scans
+  panes concurrently using `dialogs_parallel` and `dialogs_read_timeout`.
+- Each notification includes the pane handle, dialog rule, and a plain-text
+  excerpt of the visible dialog (passed via `--verbatim` for Decide notes).
+- One notification is sent per dialog while it stays open. Moving the menu
+  cursor does not re-notify; a different dialog on the same pane waits
+  `dialog_relay_after` before notifying. Partial inventory and transient
+  read errors preserve active watches.
+
 `status --json <id>...` is for a UI that shows delivery state per
 message. It takes several ids, message or client ids, in one call, and
 prints one object per line in the order given:
