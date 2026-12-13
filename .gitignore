@@ -9,6 +9,7 @@
 .roomodes
 .saved-claude-sessions
 docs/superpowers/
+paseo.json
 
 # Bazel
 .bazel_output
