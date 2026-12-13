@@ -488,3 +488,17 @@ func TestHibernatesAnIdleAgyAgent(t *testing.T) {
 		t.Fatalf("inputs = %q, want %q", got, wantInputs)
 	}
 }
+
+func TestHibernateRefusesNonHerdrTarget(t *testing.T) {
+	w := newWorld()
+	w.bus.state.Names["paseo:local/ag-1"] = []string{"ops/paseo"}
+	results := w.run(t, Request{Targets: []string{"ops/paseo", "paseo:local/ag-2"}})
+	if len(results) != 2 {
+		t.Fatalf("len(results) = %d, want 2: %+v", len(results), results)
+	}
+	for i, wantHandle := range []string{"paseo:local/ag-1", "paseo:local/ag-2"} {
+		if results[i].Outcome != OutcomeRefused || results[i].Handle != wantHandle || len(results[i].Reasons) == 0 || !strings.Contains(results[i].Reasons[0], "not supported for paseo handle") {
+			t.Errorf("results[%d] = %+v, want refused unsupported for %s", i, results[i], wantHandle)
+		}
+	}
+}

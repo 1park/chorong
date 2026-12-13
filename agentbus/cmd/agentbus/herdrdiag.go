@@ -151,11 +151,15 @@ func defaultDaemonShow(ctx context.Context) (string, error) {
 func reportInstallHealth(ctx context.Context, env []string, dirs paths.Dirs, stdout io.Writer, transport []string) {
 	cfg, cfgErr := hubSettings(env)
 	hub := ""
+	herdrDisabled := false
 	if cfgErr == nil {
 		hub = cfg.Hub
+		herdrDisabled = cfg.IsTransportDisabled("herdr")
 	}
-	if msg := diagnoseHerdr(gatherHerdrFacts(ctx, env, dirs.StateDir, cfgErr == nil, cfg.HerdrPath, transport)); msg != "" {
-		fmt.Fprint(stdout, msg)
+	if !herdrDisabled {
+		if msg := diagnoseHerdr(gatherHerdrFacts(ctx, env, dirs.StateDir, cfgErr == nil, cfg.HerdrPath, transport)); msg != "" {
+			fmt.Fprint(stdout, msg)
+		}
 	}
 	if msg := diagnoseSandbox(gatherSandbox(env, dirs.TunnelSocketPath)); msg != "" {
 		fmt.Fprint(stdout, msg)
@@ -204,7 +208,7 @@ func gatherHerdrFacts(ctx context.Context, env []string, stateDir string, haveCf
 	}
 	f.DaemonHerdrOK = executableFile(f.DaemonHerdr)
 	noteMissing := func(line string) {
-		if strings.Contains(line, "executable file not found") {
+		if strings.HasPrefix(line, "herdr ") && strings.Contains(line, "executable file not found") {
 			f.ExecNotFound = true
 		}
 	}

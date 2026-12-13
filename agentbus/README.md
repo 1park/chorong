@@ -477,6 +477,14 @@ dialogs_read_timeout = "3s"       # per-pane read timeout in dialogs
 # Send-only systemd user service callers (daemon side, Linux only).
 # services = { "ops/bot" = { unit = "bot.service", when = "runs bot" } }
 # services = { "ops/sync" = { units = ["a.service", "b.service"], when = "syncs repos" } }
+
+# Optional: suppress built-in transports (currently "herdr").
+# disabled_transports = ["herdr"]
+
+# Custom executable JSON-over-stdio transport plugins (machine-local).
+# See docs/plugins.md for the v1 protocol.
+# [transports]
+# paseo = ["/usr/local/bin/agentbus-paseo-plugin"]
 ```
 
 For `wake_model` and `wake_model_by_name`, the daemon that performs
@@ -532,6 +540,7 @@ Socket paths, the state directory, and the sandbox allowlist are in
 ## Further reading
 
 - [Delivery](docs/delivery.md): drafts, holds, retries, and the prompt guard.
+- [Transport plugins](docs/plugins.md): executable JSON-over-stdio transport adapters (v1) and `[transports]` config.
 - [Other machines and hub mode](docs/multi-machine.md).
 - [Workdir lease](docs/lease.md).
 - [Job queue](docs/jobs.md): the jobs CLI, states, the gate policy and ask gate, kinds, anomaly rules and their config keys, the hold, and the per-machine runner with its example unit files.

@@ -85,7 +85,7 @@ func leaseHubRoute(ctx context.Context, cfg config.Config, env []string, bound b
 		r.hub.ConnectTimeout = timeout / 3
 		r.hub.Deadline = timeout / 2
 	}
-	if envGet(env, "HERDR_PANE_ID") != "" {
+	if mayIdentifyCaller(cfg, env) {
 		caller, err := callerHandle(ctx, cfg, env)
 		if err != nil {
 			return ctx, err

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
+	"github.com/chorong-sh/chorong/agentbus/internal/adapter/plugin"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
@@ -222,7 +224,7 @@ func runDoctorSandbox(ctx context.Context, env []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "agentbus doctor: %s\n", err)
 		return 1
 	}
-	sockets := doctorSockets(env, dirs, cfg.Hub)
+	sockets := doctorSockets(env, dirs, cfg)
 	network := map[string][]string{"allowUnixSockets": {}}
 	for _, s := range sockets {
 		if s.path != "" {
@@ -422,8 +424,16 @@ func collectTransportLines(ctx context.Context, env []string, dir string, probe 
 			lines = logged
 		}
 		if probe {
-			if err := doctorHerdrProbe(ctx, env); err != nil {
-				lines = appendTransport(lines, "herdr transport unreachable: "+err.Error())
+			cfg, _ := hubSettings(env)
+			if !cfg.IsTransportDisabled("herdr") {
+				if err := doctorHerdrProbe(ctx, env); err != nil {
+					lines = appendTransport(lines, "herdr transport unreachable: "+err.Error())
+				}
+			}
+			for _, scheme := range slices.Sorted(maps.Keys(cfg.Transports)) {
+				if err := doctorPluginProbe(ctx, scheme, cfg.Transports[scheme]); err != nil {
+					lines = appendTransport(lines, scheme+" transport unreachable: "+err.Error())
+				}
 			}
 		}
 	}
@@ -878,12 +888,13 @@ func sandboxWritePaths(env []string, dirs paths.Dirs) []string {
 }
 
 // doctorSockets is the sandbox allowlist. Hub mode has no local daemon.
-func doctorSockets(env []string, dirs paths.Dirs, hub string) []doctorSocket {
-	sockets := []doctorSocket{
-		{"herdr socket", envGet(env, herdrSocketEnv)},
-		{"tunnel socket", dirs.TunnelSocketPath},
+func doctorSockets(env []string, dirs paths.Dirs, cfg config.Config) []doctorSocket {
+	var sockets []doctorSocket
+	if !cfg.IsTransportDisabled("herdr") {
+		sockets = append(sockets, doctorSocket{"herdr socket", envGet(env, herdrSocketEnv)})
 	}
-	if hub == "" {
+	sockets = append(sockets, doctorSocket{"tunnel socket", dirs.TunnelSocketPath})
+	if cfg.Hub == "" {
 		sockets = append(sockets, doctorSocket{"daemon socket", dirs.SocketPath})
 	}
 	return sockets
@@ -951,6 +962,17 @@ var doctorHerdrProbe = func(ctx context.Context, env []string) error {
 		path = cfg.HerdrPath
 	}
 	if err := (&herdr.Adapter{HerdrPath: path, Env: env}).SelfTest(ctx); err != nil {
+		return err //nolint:wrapcheck // doctor prints this text as the reason
+	}
+	return nil
+}
+
+// doctorPluginProbe checks a configured plugin transport when the daemon
+// cannot be asked. Tests replace it.
+var doctorPluginProbe = func(ctx context.Context, scheme string, argv []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := (&plugin.Adapter{Scheme: scheme, Argv: argv, Timeout: 2 * time.Second}).SelfTest(ctx); err != nil {
 		return err //nolint:wrapcheck // doctor prints this text as the reason
 	}
 	return nil

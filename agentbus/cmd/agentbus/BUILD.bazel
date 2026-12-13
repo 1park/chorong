@@ -46,6 +46,7 @@ go_library(
     deps = [
         "//agentbus/internal/adapter:go_default_library",
         "//agentbus/internal/adapter/herdr:go_default_library",
+        "//agentbus/internal/adapter/plugin:go_default_library",
         "//agentbus/internal/checkout:go_default_library",
         "//agentbus/internal/client:go_default_library",
         "//agentbus/internal/config:go_default_library",
@@ -110,6 +111,7 @@ go_test(
         "lease_user_test.go",
         "main_test.go",
         "mem_test.go",
+        "plugin_test.go",
         "policy_test.go",
         "prompthook_test.go",
         "queue_test.go",

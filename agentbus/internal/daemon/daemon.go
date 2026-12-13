@@ -1316,6 +1316,9 @@ func (s *server) leaseAdopt(req Request, args lease.Args) Response {
 func (s *server) adoptCaller(env []string) (string, error) {
 	_, forwarded := adapter.ForwardedCaller(s.ctx)
 	if !forwarded && envValue(env, "HERDR_PANE_ID") == "" && envValue(env, "AGENTBUS_AS_HANDLE") == "" {
+		if caller := s.identifyNonHerdrCaller(env); caller != "" {
+			return caller, nil
+		}
 		return lease.UserHolder, nil
 	}
 	caller, _, err := s.reg.WhoAmI(s.ctx, env)
@@ -1328,6 +1331,23 @@ func (s *server) adoptCaller(env []string) (string, error) {
 		}
 	}
 	return caller, nil
+}
+
+func (s *server) identifyNonHerdrCaller(env []string) string {
+	for _, ad := range s.adapters {
+		if ad == nil || ad.Name() == "herdr" {
+			continue
+		}
+		if handle, err := ad.Identify(s.ctx, env); err == nil && handle != "" {
+			if scheme, ok := adapter.Scheme(handle); ok && scheme == ad.Name() {
+				if state, sErr := ad.State(s.ctx, handle); sErr == nil && state == adapter.StateNoAgent {
+					return ""
+				}
+				return handle
+			}
+		}
+	}
+	return ""
 }
 
 // leaseUser handles the user's ops: pause, unshare, and resume's begin,

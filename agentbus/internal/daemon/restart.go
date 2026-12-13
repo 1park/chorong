@@ -86,6 +86,9 @@ func (s *server) restartAgent(req Request) Response {
 		return Response{Error: err.Error()}
 	}
 	panes := s.restartPanes()
+	if err := s.checkRestartUnsupportedScheme(args.Target); err != nil {
+		return *err
+	}
 	if panes == nil {
 		return Response{Error: "park: no pane adapter can control panes for restart", Restart: &RestartReply{FailedStep: "park"}}
 	}
@@ -355,6 +358,12 @@ func (s *server) resolveRestartTarget(req Request, args RestartArgs, panes hiber
 		if err == nil {
 			handle = resolved
 			registeredName = args.Target
+			if scheme, ok := unsupportedHandleScheme(handle); ok {
+				return restartTarget{}, &Response{
+					Error:   fmt.Sprintf("restart is not supported for %s handle %s", scheme, handle),
+					Restart: &RestartReply{Name: args.Target, OldHandle: handle, FailedStep: "park"},
+				}
+			}
 			if machineFilter != "" && handleMachine(handle) != machineFilter {
 				return restartTarget{}, &Response{Error: fmt.Sprintf("%s is on machine %s, not %s", args.Target, handleMachine(handle), machineFilter)}
 			}
@@ -608,6 +617,32 @@ func (s *server) relaunchAndWait(tgt restartTarget, args RestartArgs, panes hibe
 			return "", "wait", err
 		}
 	}
+}
+
+func (s *server) checkRestartUnsupportedScheme(target string) *Response {
+	if scheme, ok := unsupportedHandleScheme(target); ok {
+		return &Response{
+			Error:   fmt.Sprintf("restart is not supported for %s handle %s", scheme, target),
+			Restart: &RestartReply{Name: target, OldHandle: target, FailedStep: "park"},
+		}
+	}
+	if resolved, err := s.reg.Resolve(target); err == nil {
+		if scheme, ok := unsupportedHandleScheme(resolved); ok {
+			return &Response{
+				Error:   fmt.Sprintf("restart is not supported for %s handle %s", scheme, resolved),
+				Restart: &RestartReply{Name: target, OldHandle: resolved, FailedStep: "park"},
+			}
+		}
+	}
+	return nil
+}
+
+func unsupportedHandleScheme(handle string) (string, bool) {
+	if !strings.Contains(handle, "/") {
+		return "", false
+	}
+	scheme, ok := adapter.Scheme(handle)
+	return scheme, ok && scheme != "herdr"
 }
 
 func (s *server) restartPanes() hibernate.RestartPanes {

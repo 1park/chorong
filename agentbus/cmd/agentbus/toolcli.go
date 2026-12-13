@@ -40,7 +40,7 @@ func newAgentbusToolWithEnv(env []string) toolcli.Tool {
 		LookPath: func(file string) (string, error) {
 			return lookPathIn(env, file)
 		},
-		RequiredCommands:  []string{"herdr"},
+		RequiredCommands:  requiredCommands(env),
 		ExtraDoctorChecks: agentbusDoctorChecks(env),
 		DoctorUsage:       "agentbus doctor [--sandbox] [--json] [--offline]",
 		RegisterDoctorFlags: func(fs *flag.FlagSet) func(context.Context, io.Writer, io.Writer) (int, bool) {
@@ -53,6 +53,13 @@ func newAgentbusToolWithEnv(env []string) toolcli.Tool {
 			}
 		},
 	}
+}
+
+func requiredCommands(env []string) []string {
+	if cfg, err := config.HubSettings(env); err == nil && cfg.IsTransportDisabled("herdr") {
+		return nil
+	}
+	return []string{"herdr"}
 }
 
 func shouldHandleToolCLI(args []string) bool {

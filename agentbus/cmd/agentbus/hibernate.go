@@ -52,6 +52,10 @@ func cmdHibernate(ctx context.Context, args, env []string, stdout, stderr io.Wri
 		fmt.Fprintf(stderr, "agentbus hibernate: %s\n", err)
 		return 1
 	}
+	if cfg.IsTransportDisabled("herdr") {
+		fmt.Fprintln(stderr, "agentbus hibernate: hibernate is not supported when herdr transport is disabled")
+		return 1
+	}
 	machine := ""
 	if cfg.Hub != "" {
 		if machine, err = leaseMachine(cfg, env); err != nil {
@@ -174,8 +178,8 @@ func hibernateHubRoute(ctx context.Context, cfg config.Config, env []string, std
 		return routed, nil
 	}
 	r := sshRoute{hub: agentHub(cfg, env)}
-	if envGet(env, "HERDR_PANE_ID") != "" {
-		if caller, err := callerHandle(ctx, cfg, env); err == nil {
+	if mayIdentifyCaller(cfg, env) {
+		if caller, err := callerHandle(ctx, cfg, env); err == nil && caller != "" {
 			r.handle = caller
 		}
 	}

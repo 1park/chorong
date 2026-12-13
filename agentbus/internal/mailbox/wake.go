@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
 	"github.com/chorong-sh/chorong/agentbus/internal/hibernate"
@@ -138,6 +139,9 @@ func (m *Mailbox) wakeTarget(target string) (string, hibernate.Record, error) {
 			return "", hibernate.Record{}, err //nolint:wrapcheck // SendOnlyError already carries the exact message
 		}
 		return "", hibernate.Record{}, fmt.Errorf("resolve %s: %w: %w", target, ErrUnknownTarget, err)
+	}
+	if scheme, ok := adapter.Scheme(handle); ok && scheme != "herdr" {
+		return handle, hibernate.Record{}, fmt.Errorf("wake is not supported for %s handle %s", scheme, handle)
 	}
 	rec, ok := m.reg.Hibernation(handle)
 	switch {

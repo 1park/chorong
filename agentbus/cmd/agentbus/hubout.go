@@ -16,6 +16,7 @@ import (
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
+	"github.com/chorong-sh/chorong/agentbus/internal/adapter/plugin"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
@@ -476,8 +477,14 @@ func withoutBool(args []string, flagName string) []string {
 }
 
 func outboxHandle(ctx context.Context, cfg config.Config, env []string) (string, error) {
-	if envGet(env, "HERDR_PANE_ID") != "" {
-		return callerHandle(ctx, cfg, env)
+	if mayIdentifyCaller(cfg, env) {
+		caller, err := callerHandle(ctx, cfg, env)
+		if err != nil {
+			return "", err
+		}
+		if caller != "" {
+			return caller, nil
+		}
 	}
 	return localAnon(), nil
 }
@@ -715,11 +722,28 @@ func notifyExpiry(ctx context.Context, cfg config.Config, env []string, handle, 
 	if strings.HasPrefix(handle, "anon:") || handle == "" {
 		return
 	}
-	ad := &herdr.Adapter{
-		Timeout:           5 * time.Second,
-		Env:               env,
-		Placeholders:      cfg.ComposerPlaceholders,
-		HoldScrolledPanes: cfg.HoldScrolledPanes(),
+	var ad adapter.Adapter
+	scheme, ok := adapter.Scheme(handle)
+	if !ok {
+		return
+	}
+	switch {
+	case scheme == "herdr" && !cfg.IsTransportDisabled("herdr"):
+		ad = &herdr.Adapter{
+			Timeout:           5 * time.Second,
+			Env:               env,
+			Placeholders:      cfg.ComposerPlaceholders,
+			HoldScrolledPanes: cfg.HoldScrolledPanes(),
+		}
+	case len(cfg.Transports[scheme]) > 0:
+		ad = &plugin.Adapter{
+			Scheme:  scheme,
+			Argv:    cfg.Transports[scheme],
+			Timeout: 5 * time.Second,
+			Env:     env,
+		}
+	default:
+		return
 	}
 	state, err := ad.State(ctx, handle)
 	if err != nil || !canPaste(state) {

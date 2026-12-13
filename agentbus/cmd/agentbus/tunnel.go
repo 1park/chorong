@@ -85,7 +85,7 @@ func runHubMode(ctx context.Context, cfg config.Config, cmd command, args, env [
 	if len(args) == 0 {
 		return runOnHub(ctx, cfg, args, env, stdin, stdout, stderr)
 	}
-	if args[0] == "register" && envGet(env, "HERDR_PANE_ID") != "" && cfg.Machine != "" {
+	if args[0] == "register" && !cfg.IsTransportDisabled("herdr") && envGet(env, "HERDR_PANE_ID") != "" && cfg.Machine != "" {
 		refreshPaneHandle(ctx, env, stderr)
 	}
 	tunnelled, ok, err := openTunnel(ctx, cfg, args[0], env, stderr)
@@ -135,7 +135,7 @@ func hubCommand(ctx context.Context, cfg config.Config, args, env []string, stdi
 // connect the OS denies counts as a sandbox. A protocol mismatch is
 // reported on stderr.
 func openTunnel(ctx context.Context, cfg config.Config, name string, env []string, stderr io.Writer) (context.Context, bool, error) {
-	if !tunnelCommands[name] || cfg.Machine == "" || envGet(env, "HERDR_PANE_ID") == "" {
+	if !tunnelCommands[name] || cfg.Machine == "" || !mayIdentifyCaller(cfg, env) {
 		return ctx, false, nil
 	}
 	dirs, err := paths.FromEnv(env)
@@ -157,6 +157,9 @@ func openTunnel(ctx context.Context, cfg config.Config, name string, env []strin
 		if sandboxed {
 			return ctx, false, err
 		}
+		return ctx, false, nil
+	}
+	if caller == "" {
 		return ctx, false, nil
 	}
 	t := tunnel{socket: dirs.TunnelSocketPath, handle: caller}

@@ -997,7 +997,7 @@ func (m *Mailbox) deliverOutcome(ctx context.Context, ad adapter.Adapter, id, ha
 	defer cancel()
 	m.setPasting(id, true)
 	defer m.setPasting(id, false)
-	result, err := ad.Deliver(paste, handle, text)
+	result, err := ad.Deliver(adapter.WithMessageID(paste, id), handle, text)
 	if ue := remotecall.AsUnreachable(err); ue != nil {
 		return unreachableOutcome(ue)
 	}

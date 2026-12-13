@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
+	"github.com/chorong-sh/chorong/agentbus/internal/adapter/plugin"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/pkg/hubcall"
 )
@@ -110,13 +113,15 @@ func runOnHub(ctx context.Context, cfg config.Config, args, env []string, stdin 
 			return code
 		}
 	}
-	if identityCommands[name] && envGet(env, "HERDR_PANE_ID") != "" {
+	if identityCommands[name] && mayIdentifyCaller(cfg, env) {
 		caller, err := callerHandle(ctx, cfg, env)
 		if err != nil {
 			fmt.Fprintf(stderr, "agentbus: %s\n", err)
 			return 1
 		}
-		call.Env = []string{herdr.AsHandleEnv + "=" + caller}
+		if caller != "" {
+			call.Env = []string{herdr.AsHandleEnv + "=" + caller}
+		}
 	}
 	hub := agentHub(cfg, env)
 	if hookCommands[name] {
@@ -211,24 +216,82 @@ func messageFileOnStdin(call hubcall.Call, stderr io.Writer) (hubcall.Call, int)
 	return call, 0
 }
 
-// callerHandle is herdr:<machine>/<session>/<pane> for this pane.
-func callerHandle(ctx context.Context, cfg config.Config, env []string) (string, error) {
-	if cfg.Machine == "" {
-		path, _ := config.Path(env)
-		return "", fmt.Errorf("hub mode needs machine = \"<label>\" in %s, this machine's herdr label on the hub", path)
+func mayIdentifyCaller(cfg config.Config, env []string) bool {
+	if !cfg.IsTransportDisabled("herdr") && envGet(env, "HERDR_PANE_ID") != "" {
+		return true
 	}
-	local, ok := cachedPaneHandle(env)
-	if !ok {
-		var err error
-		if local, err = lookupPaneHandle(ctx, env); err != nil {
+	return len(cfg.Transports) > 0
+}
+
+// callerHandle is <scheme>:<machine>/<rest> for this pane or plugin caller.
+// Returns "" with nil error when no configured transport identifies the caller.
+func callerHandle(ctx context.Context, cfg config.Config, env []string) (string, error) {
+	if !cfg.IsTransportDisabled("herdr") && envGet(env, "HERDR_PANE_ID") != "" {
+		if cfg.Machine == "" {
+			path, _ := config.Path(env)
+			return "", fmt.Errorf("hub mode needs machine = \"<label>\" in %s, this machine's herdr label on the hub", path)
+		}
+		local, ok := cachedPaneHandle(env)
+		if !ok {
+			var err error
+			if local, err = lookupPaneHandle(ctx, env); err != nil {
+				return "", fmt.Errorf("identify this pane: %w", err)
+			}
+		}
+		caller, err := hubcall.OnMachine(local, cfg.Machine)
+		if err != nil {
 			return "", fmt.Errorf("identify this pane: %w", err)
 		}
+		return caller, nil
 	}
-	caller, err := herdr.OnMachine(local, cfg.Machine)
+	local, err := lookupPluginHandle(ctx, cfg, env)
+	if err != nil || local == "" {
+		return "", err
+	}
+	if cfg.Machine == "" {
+		path, _ := config.Path(env)
+		return "", fmt.Errorf("hub mode needs machine = \"<label>\" in %s, this machine's label on the hub", path)
+	}
+	caller, err := hubcall.OnMachine(local, cfg.Machine)
 	if err != nil {
-		return "", fmt.Errorf("identify this pane: %w", err)
+		return "", fmt.Errorf("identify this caller: %w", err)
 	}
 	return caller, nil
+}
+
+func lookupPluginHandle(ctx context.Context, cfg config.Config, env []string) (string, error) {
+	if len(cfg.Transports) == 0 {
+		return "", nil
+	}
+	cleanEnv := withoutEnvKey(env, herdr.AsHandleEnv)
+	for _, scheme := range slices.Sorted(maps.Keys(cfg.Transports)) {
+		idCtx, cancel := context.WithTimeout(ctx, identifyTimeout)
+		ad := &plugin.Adapter{
+			Scheme:  scheme,
+			Argv:    cfg.Transports[scheme],
+			Timeout: identifyTimeout,
+			Env:     env,
+		}
+		local, err := ad.Identify(idCtx, cleanEnv)
+		cancel()
+		if err != nil {
+			return "", fmt.Errorf("identify %s caller: %w", scheme, err)
+		}
+		if local != "" {
+			return local, nil
+		}
+	}
+	return "", nil
+}
+
+func withoutEnvKey(env []string, key string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if name, _, _ := strings.Cut(entry, "="); name != key {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // lookupPaneHandle asks the local herdr server for this pane's handle,

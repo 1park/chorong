@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
+	"github.com/chorong-sh/chorong/agentbus/internal/adapter/plugin"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/dialog"
@@ -20,8 +23,10 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/jobs"
 	"github.com/chorong-sh/chorong/agentbus/internal/lastturn"
 	"github.com/chorong-sh/chorong/agentbus/internal/lease"
+	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
 	"github.com/chorong-sh/chorong/agentbus/internal/memreport"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"github.com/chorong-sh/chorong/pkg/hubcall"
 	"github.com/chorong-sh/chorong/pkg/notify"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 )
@@ -91,18 +96,7 @@ func Run(ctx context.Context, opts Options, env []string, stderr io.Writer) int 
 	if opts.SSHAgentSocket != "" {
 		sshAgentSocket = opts.SSHAgentSocket
 	}
-	ad := &herdr.Adapter{
-		Machines:       cfg.Machines,
-		Timeout:        cfg.RemoteTimeout,
-		HerdrPath:      cfg.HerdrPath,
-		Placeholders:   cfg.ComposerPlaceholders,
-		SSHAgentSocket: sshAgentSocket,
-		Env:            env,
-		Log: func(format string, a ...any) {
-			fmt.Fprintf(stderr, prefix+": "+format+"\n", a...)
-		},
-		HoldScrolledPanes: cfg.HoldScrolledPanes(),
-	}
+	adapters, waker := buildAdapters(cfg, sshAgentSocket, env, prefix, stderr)
 	notifier, err := buildDaemonNotifier(cfg.Notify, notify.BuildOptions{Stderr: stderr})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
@@ -111,8 +105,8 @@ func Run(ctx context.Context, opts Options, env []string, stderr io.Writer) int 
 	notifyFn := notifyCallback(prefix, notifier, stderr)
 	if err := daemon.Serve(ctx, dirs, daemon.Config{
 		RetentionDays:      days,
-		Adapters:           []adapter.Adapter{ad},
-		Waker:              &hibernate.Waker{Panes: ad, Clock: hibernate.RealClock{}, Timeout: cfg.WakeTimeout},
+		Adapters:           adapters,
+		Waker:              waker,
 		WakeModel:          cfg.WakeModel,
 		WakeModelByName:    cfg.WakeModelByName,
 		WakeTimeout:        cfg.WakeTimeout,
@@ -121,7 +115,7 @@ func Run(ctx context.Context, opts Options, env []string, stderr io.Writer) int 
 		RestartPrompt:      cfg.RestartPrompt,
 		InlineBytes:        inline,
 		ListLivenessMaxAge: cfg.ListLivenessMaxAge,
-		HubCaller:          herdr.HubCaller,
+		HubCaller:          buildHubCaller(adapters),
 		LeaseTiming:        leaseTiming(prefix, cfg, stderr),
 		LeaseNotify:        cfg.LeaseNotify,
 		Notify:             notifyFn,
@@ -176,6 +170,51 @@ func leaseTiming(prefix string, cfg config.Config, stderr io.Writer) lease.Timin
 	}
 }
 
+func buildAdapters(cfg config.Config, sshAgentSocket string, env []string, prefix string, stderr io.Writer) ([]adapter.Adapter, mailbox.Waker) {
+	var adapters []adapter.Adapter
+	var waker mailbox.Waker
+	if !cfg.IsTransportDisabled("herdr") {
+		ad := &herdr.Adapter{
+			Machines:       cfg.Machines,
+			Timeout:        cfg.RemoteTimeout,
+			HerdrPath:      cfg.HerdrPath,
+			Placeholders:   cfg.ComposerPlaceholders,
+			SSHAgentSocket: sshAgentSocket,
+			Env:            env,
+			Log: func(format string, a ...any) {
+				fmt.Fprintf(stderr, prefix+": "+format+"\n", a...)
+			},
+			HoldScrolledPanes: cfg.HoldScrolledPanes(),
+		}
+		adapters = append(adapters, ad)
+		waker = &hibernate.Waker{Panes: ad, Clock: hibernate.RealClock{}, Timeout: cfg.WakeTimeout}
+	}
+	for _, scheme := range slices.Sorted(maps.Keys(cfg.Transports)) {
+		adapters = append(adapters, &plugin.Adapter{
+			Scheme: scheme,
+			Argv:   slices.Clone(cfg.Transports[scheme]),
+		})
+	}
+	return adapters, waker
+}
+
+func buildHubCaller(adapters []adapter.Adapter) func(string) (string, error) {
+	return func(raw string) (string, error) {
+		if _, err := hubcall.AnonCaller(raw); err == nil {
+			return raw, nil
+		}
+		checked, err := hubcall.RemoteCaller(raw)
+		if err != nil {
+			return "", err //nolint:wrapcheck // hubcall names the invalid handle
+		}
+		if _, ok := adapter.ForHandle(adapters, checked); !ok {
+			scheme, _ := adapter.Scheme(checked)
+			return "", fmt.Errorf("transport %q is not active on this hub", scheme)
+		}
+		return checked, nil
+	}
+}
+
 // hibernatePolicy makes the memory-pressure policy, or is nil when
 // hibernate_policy is off. It prints the effective mode to stderr. The
 // policy reads this machine's memory and stops only this machine's
@@ -184,6 +223,10 @@ func hibernatePolicy(prefix string, cfg config.Config, stderr io.Writer) func(hi
 	p := cfg.Policy()
 	if p.Mode == hibernate.PolicyOff {
 		fmt.Fprintf(stderr, "%s: hibernate_policy=off\n", prefix)
+		return nil
+	}
+	if cfg.IsTransportDisabled("herdr") {
+		fmt.Fprintf(stderr, "%s: hibernate_policy=%s ignored (herdr transport disabled)\n", prefix, p.Mode)
 		return nil
 	}
 	fmt.Fprintf(stderr, "%s: hibernate_policy=%s below=%s target=%s min_idle=%s interval=%s\n",

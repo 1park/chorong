@@ -96,8 +96,18 @@ type PasteConfirmer interface {
 	Submit(ctx context.Context, handle string) error
 }
 
+// CapabilityProbe is optionally implemented by adapters whose optional
+// interfaces (such as PasteConfirmer or ScreenReader) are gated by
+// advertised capabilities.
+type CapabilityProbe interface {
+	SupportsCapability(cap string) bool
+}
+
 // AsPasteConfirmer returns ad's screen check when the adapter can do one.
 func AsPasteConfirmer(ad Adapter) (PasteConfirmer, bool) {
+	if cp, ok := ad.(CapabilityProbe); ok && !cp.SupportsCapability("probe") {
+		return nil, false
+	}
 	probe, ok := ad.(PasteConfirmer)
 	return probe, ok
 }
@@ -136,6 +146,9 @@ type ScreenReader interface {
 
 // AsScreenReader returns ad's screen reader when implemented.
 func AsScreenReader(ad Adapter) (ScreenReader, bool) {
+	if cp, ok := ad.(CapabilityProbe); ok && !cp.SupportsCapability("read_screen") {
+		return nil, false
+	}
 	r, ok := ad.(ScreenReader)
 	return r, ok
 }

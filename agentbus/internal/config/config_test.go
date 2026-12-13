@@ -996,3 +996,116 @@ dialogs_read_timeout = "4s" # per-pane read timeout
 		})
 	}
 }
+
+func TestParseAndLoadTransports(t *testing.T) {
+	t.Run("section and disabled_transports", func(t *testing.T) {
+		got, err := Parse(`disabled_transports = ["herdr"]
+
+[transports]
+paseo = ["/usr/local/bin/agentbus-paseo-plugin", "--socket", "/tmp/paseo.sock"]
+tmux-1 = ["~/bin/tmux-plugin"]
+`)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		if !reflect.DeepEqual(got.DisabledTransports, []string{"herdr"}) {
+			t.Fatalf("DisabledTransports = %#v, want [herdr]", got.DisabledTransports)
+		}
+		if !got.IsTransportDisabled("herdr") || got.IsTransportDisabled("paseo") {
+			t.Fatalf("IsTransportDisabled mismatch: %#v", got.DisabledTransports)
+		}
+		want := map[string][]string{
+			"paseo":  {"/usr/local/bin/agentbus-paseo-plugin", "--socket", "/tmp/paseo.sock"},
+			"tmux-1": {"~/bin/tmux-plugin"},
+		}
+		if !reflect.DeepEqual(got.Transports, want) {
+			t.Fatalf("Transports = %#v, want %#v", got.Transports, want)
+		}
+	})
+
+	t.Run("inline transports table", func(t *testing.T) {
+		got, err := Parse(`transports = { paseo = ["/usr/local/bin/agentbus-paseo-plugin"] }
+`)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		want := map[string][]string{
+			"paseo": {"/usr/local/bin/agentbus-paseo-plugin"},
+		}
+		if !reflect.DeepEqual(got.Transports, want) {
+			t.Fatalf("Transports = %#v, want %#v", got.Transports, want)
+		}
+	})
+
+	t.Run("empty disabled_transports", func(t *testing.T) {
+		got, err := Parse("disabled_transports = []\n")
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		if len(got.DisabledTransports) != 0 {
+			t.Fatalf("DisabledTransports = %#v, want empty", got.DisabledTransports)
+		}
+	})
+
+	t.Run("tilde expansion on Load", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".config", "agentbus")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw := `[transports]
+paseo = ["~/bin/agentbus-paseo", "--flag"]
+`
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Load([]string{"HOME=" + home})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		want := []string{filepath.Join(home, "bin", "agentbus-paseo"), "--flag"}
+		if !reflect.DeepEqual(got.Transports["paseo"], want) {
+			t.Fatalf("Transports[paseo] = %#v, want %#v", got.Transports["paseo"], want)
+		}
+	})
+
+	t.Run("tilde without HOME fails Load", func(t *testing.T) {
+		xdg := t.TempDir()
+		dir := filepath.Join(xdg, "agentbus")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[transports]\npaseo = [\"~/bin/plugin\"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load([]string{"XDG_CONFIG_HOME=" + xdg}); err == nil {
+			t.Fatal("Load() succeeded without HOME for ~/ plugin path")
+		}
+	})
+
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{"uppercase scheme", "[transports]\nPaseo = [\"/bin/paseo\"]\n"},
+		{"leading hyphen scheme", "[transports]\n\"-paseo\" = [\"/bin/paseo\"]\n"},
+		{"underscore scheme", "[transports]\nmy_bus = [\"/bin/paseo\"]\n"},
+		{"reserved herdr", "[transports]\nherdr = [\"/bin/herdr\"]\n"},
+		{"reserved anon", "[transports]\nanon = [\"/bin/anon\"]\n"},
+		{"reserved service", "[transports]\nservice = [\"/bin/svc\"]\n"},
+		{"reserved human", "[transports]\nhuman = [\"/bin/human\"]\n"},
+		{"empty argv", "[transports]\npaseo = []\n"},
+		{"blank argv0", "[transports]\npaseo = [\"   \"]\n"},
+		{"non-array value", "[transports]\npaseo = \"/bin/paseo\"\n"},
+		{"duplicate transports sections", "[transports]\npaseo = [\"/bin/a\"]\n[transports]\ntmux = [\"/bin/b\"]\n"},
+		{"inline and section transports", "transports = { paseo = [\"/bin/a\"] }\n[transports]\ntmux = [\"/bin/b\"]\n"},
+		{"unknown disabled transport", "disabled_transports = [\"paseo\"]\n"},
+		{"duplicate disabled_transports", "disabled_transports = [\"herdr\"]\ndisabled_transports = []\n"},
+	} {
+		t.Run("bad/"+bad.name, func(t *testing.T) {
+			if _, err := Parse(bad.raw); err == nil {
+				t.Errorf("Parse(%q) succeeded, want error", bad.raw)
+			}
+		})
+	}
+}

@@ -76,3 +76,62 @@ hibernate_exempt = ["ops/*"]
 		t.Fatalf("hibernator = %+v, want the local one with hibernate_exempt", pol.Hibernator)
 	}
 }
+
+func TestBuildAdaptersAndHubCaller(t *testing.T) {
+	cfg, err := config.Parse(`disabled_transports = ["herdr"]
+
+[transports]
+zeta = ["/bin/zeta"]
+alpha = ["/bin/alpha"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	ads, waker := buildAdapters(cfg, "", nil, "agentbusd", &stderr)
+	if waker != nil {
+		t.Fatal("waker should be nil when herdr is disabled")
+	}
+	if len(ads) != 2 || ads[0].Name() != "alpha" || ads[1].Name() != "zeta" {
+		t.Fatalf("adapters = %v, want [alpha zeta] in sorted order", ads)
+	}
+	hubCaller := buildHubCaller(ads)
+	if _, err := hubCaller("herdr:m2/s/p"); err == nil {
+		t.Fatal("hubCaller accepted disabled herdr handle")
+	}
+	if got, err := hubCaller("alpha:m2/ag-1"); err != nil || got != "alpha:m2/ag-1" {
+		t.Fatalf("hubCaller(alpha) = %q, %v", got, err)
+	}
+	if got, err := hubCaller("anon:host-9"); err != nil || got != "anon:host-9" {
+		t.Fatalf("hubCaller(anon) = %q, %v", got, err)
+	}
+	if _, err := hubCaller("unknown:m2/x"); err == nil {
+		t.Fatal("hubCaller accepted unconfigured scheme")
+	}
+
+	enabledCfg, err := config.Parse(`[transports]
+paseo = ["/bin/paseo"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ads2, waker2 := buildAdapters(enabledCfg, "", nil, "agentbusd", &stderr)
+	if waker2 == nil || len(ads2) != 2 || ads2[0].Name() != "herdr" || ads2[1].Name() != "paseo" {
+		t.Fatalf("enabled adapters = %v (waker=%v), want [herdr paseo]", ads2, waker2)
+	}
+
+	var hibErr bytes.Buffer
+	cfgHib, err := config.Parse(`disabled_transports = ["herdr"]
+hibernate_policy = "dry-run"
+hibernate_below = "1GiB"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hibernatePolicy("agentbusd", cfgHib, &hibErr) != nil {
+		t.Fatal("hibernatePolicy should be nil when herdr is disabled")
+	}
+	if !strings.Contains(hibErr.String(), "herdr transport disabled") {
+		t.Fatalf("stderr = %q, want disabled note", hibErr.String())
+	}
+}

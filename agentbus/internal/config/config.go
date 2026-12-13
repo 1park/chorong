@@ -43,6 +43,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -197,6 +198,13 @@ type Config struct {
 	// Services configures send-only systemd user units that may send under a
 	// registered bus name on the daemon's own machine.
 	Services []ServiceConfig
+	// Transports maps custom transport scheme names to executable argv arrays
+	// for JSON-over-stdio transport plugins. Machine-local and never exported
+	// from a hub to clients.
+	Transports map[string][]string
+	// DisabledTransports lists built-in transport names to suppress (currently
+	// "herdr").
+	DisabledTransports []string
 	// Warnings are problems that did not fail the load, such as an
 	// invalid lease_takeover.
 	Warnings []string
@@ -253,6 +261,11 @@ func (c Config) TakeoverMode() string {
 // scrolled pane holds. A missing or invalid key delivers to an unfocused one.
 func (c Config) HoldScrolledPanes() bool {
 	return c.ScrolledPane == "hold"
+}
+
+// IsTransportDisabled reports whether name is in DisabledTransports.
+func (c Config) IsTransportDisabled(name string) bool {
+	return slices.Contains(c.DisabledTransports, name)
 }
 
 // Policy is the memory-pressure hibernation policy with its defaults.
@@ -346,7 +359,23 @@ func Load(env []string) (Config, error) {
 	if err := expandNotifyPaths(env, cfg.Notify); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := expandTransportPaths(env, cfg.Transports); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+func expandTransportPaths(env []string, transports map[string][]string) error {
+	for _, scheme := range slices.Sorted(maps.Keys(transports)) {
+		argv := transports[scheme]
+		if len(argv) == 0 {
+			continue
+		}
+		if err := expandHome(env, fmt.Sprintf("transports[%q][0]", scheme), &argv[0]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func expandNotifyPaths(env []string, sinks []notify.SinkConfig) error {
@@ -397,10 +426,11 @@ func (c *Config) expandIdentity(env []string) error {
 // Parse reads the config text.
 func Parse(text string) (Config, error) {
 	var (
-		cfg         Config
-		state       parseState
-		notifyBuf   strings.Builder
-		servicesBuf strings.Builder
+		cfg           Config
+		state         parseState
+		notifyBuf     strings.Builder
+		servicesBuf   strings.Builder
+		transportsBuf strings.Builder
 	)
 	for i, rawLine := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -409,9 +439,13 @@ func Parse(text string) (Config, error) {
 				notifyBuf.WriteString(rawLine)
 				notifyBuf.WriteByte('\n')
 			}
+			if state.section == "transports" && line != "" {
+				transportsBuf.WriteString(rawLine)
+				transportsBuf.WriteByte('\n')
+			}
 			continue
 		}
-		if err := parseConfigLine(&cfg, rawLine, line, &state, &notifyBuf, &servicesBuf); err != nil {
+		if err := parseConfigLine(&cfg, rawLine, line, &state, &notifyBuf, &servicesBuf, &transportsBuf); err != nil {
 			return Config{}, fmt.Errorf("line %d: %w", i+1, err)
 		}
 	}
@@ -425,21 +459,28 @@ func Parse(text string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	if transportsBuf.Len() > 0 {
+		if err := decodeTransportsTOML(&cfg, transportsBuf.String()); err != nil {
+			return Config{}, err
+		}
+	}
 	return finalizeConfig(cfg)
 }
 
 type parseState struct {
-	section             string
-	seenWakeModelByName bool
-	seenRestartLaunch   bool
-	seenDialogRules     bool
-	seenService         bool
-	seenNotify          bool
-	seenServicesInline  bool
-	seenServicesSection bool
+	section                string
+	seenWakeModelByName    bool
+	seenRestartLaunch      bool
+	seenDialogRules        bool
+	seenService            bool
+	seenNotify             bool
+	seenServicesInline     bool
+	seenServicesSection    bool
+	seenTransports         bool
+	seenDisabledTransports bool
 }
 
-func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notifyBuf, servicesBuf *strings.Builder) error {
+func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notifyBuf, servicesBuf, transportsBuf *strings.Builder) error {
 	if strings.HasPrefix(line, "[[") {
 		if state.section == "notify" {
 			if err := flushNotifyBlock(cfg, notifyBuf); err != nil {
@@ -497,6 +538,15 @@ func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notif
 			servicesBuf.WriteString(rawLine)
 			servicesBuf.WriteByte('\n')
 			return nil
+		case sec == "transports":
+			if state.seenTransports {
+				return errors.New("duplicate transports")
+			}
+			state.seenTransports = true
+			state.section = "transports"
+			transportsBuf.WriteString(rawLine)
+			transportsBuf.WriteByte('\n')
+			return nil
 		default:
 			return fmt.Errorf("unknown section [%s]", sec)
 		}
@@ -530,6 +580,10 @@ func parseConfigLine(cfg *Config, rawLine, line string, state *parseState, notif
 	case "services":
 		servicesBuf.WriteString(rawLine)
 		servicesBuf.WriteByte('\n')
+		return nil
+	case "transports":
+		transportsBuf.WriteString(rawLine)
+		transportsBuf.WriteByte('\n')
 		return nil
 	case "notify":
 		notifyBuf.WriteString(rawLine)
@@ -595,6 +649,10 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 		return decodeServicesTOML(cfg, rawLine)
 	case "notify":
 		return parseUniqueKey(&state.seenNotify, "notify", func() error { return parseInlineNotify(cfg, rawLine) })
+	case "transports":
+		return parseUniqueKey(&state.seenTransports, "transports", func() error { return decodeTransportsTOML(cfg, rawLine) })
+	case "disabled_transports":
+		return parseUniqueKey(&state.seenDisabledTransports, "disabled_transports", func() error { return parseDisabledTransports(cfg, value) })
 	default:
 		return fmt.Errorf("unknown key %s", key)
 	}
@@ -774,6 +832,84 @@ func validateSystemdUnit(unit string) error {
 	if !strings.HasSuffix(unit, ".service") || len(unit) <= len(".service") {
 		return fmt.Errorf("invalid unit %q: must end with .service", unit)
 	}
+	return nil
+}
+
+func decodeTransportsTOML(cfg *Config, raw string) error {
+	var doc struct {
+		Transports map[string][]string `toml:"transports"`
+	}
+	dec := toml.NewDecoder(strings.NewReader(raw))
+	if err := dec.Decode(&doc); err != nil {
+		return fmt.Errorf("transports: %w", err)
+	}
+	if err := validateTransports(doc.Transports); err != nil {
+		return err
+	}
+	if len(doc.Transports) > 0 {
+		cfg.Transports = doc.Transports
+	}
+	return nil
+}
+
+func validateTransports(transports map[string][]string) error {
+	for _, scheme := range slices.Sorted(maps.Keys(transports)) {
+		if !isValidTransportScheme(scheme) {
+			return fmt.Errorf("transports[%q]: invalid scheme name (must match [a-z0-9][a-z0-9-]*)", scheme)
+		}
+		if isReservedTransportScheme(scheme) {
+			return fmt.Errorf("transports[%q]: cannot shadow built-in scheme", scheme)
+		}
+		argv := transports[scheme]
+		if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+			return fmt.Errorf("transports[%q]: command argv must be non-empty", scheme)
+		}
+	}
+	return nil
+}
+
+func isValidTransportScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !alnum {
+				return false
+			}
+			continue
+		}
+		if !alnum && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isReservedTransportScheme(s string) bool {
+	switch s {
+	case "herdr", "anon", "service", "human":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseDisabledTransports(cfg *Config, value string) error {
+	items, ok := parseList(value)
+	if !ok {
+		return errors.New(`disabled_transports must be a list of strings, such as ["herdr"]`)
+	}
+	for _, name := range items {
+		switch name {
+		case "herdr":
+		default:
+			return fmt.Errorf("disabled_transports: unknown built-in transport %q (supported: herdr)", name)
+		}
+	}
+	cfg.DisabledTransports = items
 	return nil
 }
 

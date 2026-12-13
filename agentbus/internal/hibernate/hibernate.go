@@ -209,12 +209,23 @@ func (h *Hibernator) resolve(agents []adapter.Agent, state Reply, targets []stri
 	var picked []candidate
 	seen := map[string]bool{}
 	for _, target := range targets {
+		if strings.Contains(target, "/") {
+			if scheme, ok := adapter.Scheme(target); ok && scheme != "herdr" {
+				refused = append(refused, Result{Name: target, Handle: target, Outcome: OutcomeRefused, Reasons: []string{fmt.Sprintf("hibernate is not supported for %s handle %s", scheme, target)}})
+				continue
+			}
+		}
 		var handle string
 		if strings.HasPrefix(target, "herdr:") {
 			handle = h.busHandle(target)
 		} else if handle = handleOf(state.Names, target); handle == "" {
 			refused = append(refused, Result{Name: target, Outcome: OutcomeRefused, Reasons: []string{"not a registered name or handle"}})
 			continue
+		} else if strings.Contains(handle, "/") {
+			if scheme, ok := adapter.Scheme(handle); ok && scheme != "herdr" {
+				refused = append(refused, Result{Name: target, Handle: handle, Outcome: OutcomeRefused, Reasons: []string{fmt.Sprintf("hibernate is not supported for %s handle %s", scheme, handle)}})
+				continue
+			}
 		}
 		if seen[handle] {
 			continue
