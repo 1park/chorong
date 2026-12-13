@@ -240,13 +240,14 @@ func (p LeasePrompt) Over(base LeasePrompt) LeasePrompt {
 // BaseBranch, when set, also checks the checkout against that branch.
 // HoldFiles and HoldTabs block a start while a long job is between turns.
 type Gate struct {
-	IgnorePanes []string       `toml:"ignore_panes"` // Pane ids the start gate skips.
-	IgnoreTabs  []string       `toml:"ignore_tabs"`  // Tab labels the start gate skips.
-	BaseBranch  string         `toml:"base_branch"`  // Unset means no branch check.
-	Require     string         `toml:"require"`      // GateOnBase or GateCleanAgainstBase when BaseBranch is set.
-	HoldFiles   []string       `toml:"hold_files"`   // Paths that hold while they exist. Empty uses DefaultHoldFile.
-	HoldTabs    []string       `toml:"hold_tabs"`    // Tab labels that hold until the tab is missing or done.
-	HoldTTL     *time.Duration `toml:"-"`            // Nil means no age check. A stale hold still refuses.
+	IgnorePanes             []string       `toml:"ignore_panes"`                // Pane ids the start gate skips.
+	IgnoreTabs              []string       `toml:"ignore_tabs"`                 // Tab labels the start gate skips.
+	BaseBranch              string         `toml:"base_branch"`                 // Unset means no branch check.
+	Require                 string         `toml:"require"`                     // GateOnBase or GateCleanAgainstBase when BaseBranch is set.
+	HoldFiles               []string       `toml:"hold_files"`                  // Paths that hold while they exist. Empty uses DefaultHoldFile.
+	HoldTabs                []string       `toml:"hold_tabs"`                   // Tab labels that hold until the tab is missing or done.
+	HoldTTL                 *time.Duration `toml:"-"`                           // Nil means no age check. A stale hold still refuses.
+	CapExcludesClaimsWithPR bool           `toml:"cap_excludes_claims_with_pr"` // Exclude claims that already have a PR from max_in_flight.
 	// DefaultHoldFile is ~/.local/state/factory/hold when HoldFiles is empty.
 	// Load sets it. XDG_STATE_HOME is not consulted.
 	DefaultHoldFile string `toml:"-"`
@@ -958,13 +959,14 @@ type rawSync struct {
 }
 
 type rawGate struct {
-	IgnorePanes []string `toml:"ignore_panes"`
-	IgnoreTabs  []string `toml:"ignore_tabs"`
-	BaseBranch  string   `toml:"base_branch"`
-	Require     string   `toml:"require"`
-	HoldFiles   []string `toml:"hold_files"`
-	HoldTabs    []string `toml:"hold_tabs"`
-	HoldTTL     *string  `toml:"hold_ttl"`
+	IgnorePanes             []string `toml:"ignore_panes"`
+	IgnoreTabs              []string `toml:"ignore_tabs"`
+	BaseBranch              string   `toml:"base_branch"`
+	Require                 string   `toml:"require"`
+	HoldFiles               []string `toml:"hold_files"`
+	HoldTabs                []string `toml:"hold_tabs"`
+	HoldTTL                 *string  `toml:"hold_ttl"`
+	CapExcludesClaimsWithPR bool     `toml:"cap_excludes_claims_with_pr"`
 }
 
 type rawLease struct {
@@ -1154,13 +1156,14 @@ func (raw rawConfig) toConfig() (*Config, error) {
 		Worker:   workerCfg,
 		Sync:     syncCfg,
 		Gate: Gate{
-			IgnorePanes: copyStrings(raw.Gate.IgnorePanes),
-			IgnoreTabs:  copyStrings(raw.Gate.IgnoreTabs),
-			BaseBranch:  raw.Gate.BaseBranch,
-			Require:     raw.Gate.Require,
-			HoldFiles:   copyStrings(raw.Gate.HoldFiles),
-			HoldTabs:    copyStrings(raw.Gate.HoldTabs),
-			HoldTTL:     holdTTL,
+			IgnorePanes:             copyStrings(raw.Gate.IgnorePanes),
+			IgnoreTabs:              copyStrings(raw.Gate.IgnoreTabs),
+			BaseBranch:              raw.Gate.BaseBranch,
+			Require:                 raw.Gate.Require,
+			HoldFiles:               copyStrings(raw.Gate.HoldFiles),
+			HoldTabs:                copyStrings(raw.Gate.HoldTabs),
+			HoldTTL:                 holdTTL,
+			CapExcludesClaimsWithPR: raw.Gate.CapExcludesClaimsWithPR,
 		},
 		Lease:             raw.Lease.toLease(),
 		Output:            outputCfg,

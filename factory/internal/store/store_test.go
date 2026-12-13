@@ -1481,3 +1481,54 @@ func TestLastStartedAtScopedBySource(t *testing.T) {
 		t.Fatalf("LastStartedAtBySource = %#v, want %#v", bySrc, wantMap)
 	}
 }
+
+func TestRefreshClaimPreservesClaimedAtAndPRs(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	claimedAt := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	pr := store.ClaimPR{Repo: "acme/widgets", Number: 42, URL: "https://github.com/acme/widgets/pull/42", Title: "fix [PRJ-1]", Head: "prj-1"}
+	origStash := 0
+	if err := s.InsertClaim(ctx, store.Claim{
+		Source:     "jira:acme",
+		ID:         "PRJ-1",
+		ClaimedAt:  claimedAt,
+		Machine:    "old-host",
+		State:      store.HandedOff,
+		UpdatedAt:  claimedAt,
+		PRs:        []store.ClaimPR{pr},
+		StashCount: &origStash,
+		Lane:       "linux",
+		AgentRule:  "default",
+		Spawner:    "agentbus",
+		OutputMode: "pr",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	newStash := 2
+	updatedAt := claimedAt.Add(time.Hour)
+	if err := s.RefreshClaim(ctx, store.Claim{
+		Source:     "jira:acme",
+		ID:         "PRJ-1",
+		ClaimedAt:  claimedAt,
+		Machine:    "new-host",
+		UpdatedAt:  updatedAt,
+		StashCount: &newStash,
+		Lane:       "mac",
+		AgentRule:  "flag",
+		Model:      "opus",
+		Spawner:    "herdr",
+		OutputMode: "pr",
+	}); err != nil {
+		t.Fatalf("RefreshClaim: %v", err)
+	}
+	got, ok, err := s.ActiveClaim(ctx, "jira:acme", "PRJ-1")
+	if err != nil || !ok {
+		t.Fatalf("ActiveClaim = (%+v, %t, %v)", got, ok, err)
+	}
+	if got.ClaimedAt != claimedAt || got.State != store.HandedOff || !reflect.DeepEqual(got.PRs, []store.ClaimPR{pr}) {
+		t.Fatalf("RefreshClaim altered preserved fields: %+v", got)
+	}
+	if got.Machine != "new-host" || got.Lane != "mac" || got.StashCount == nil || *got.StashCount != 2 || got.AgentRule != "flag" || got.Model != "opus" || got.Spawner != "herdr" {
+		t.Fatalf("RefreshClaim did not update metadata: %+v", got)
+	}
+}

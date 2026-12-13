@@ -50,13 +50,15 @@ type LaneResult struct {
 func CheckGlobal(in Inputs, d config.Defaults) Result {
 	reasons := holdFileReasons(in)
 	reasons = append(reasons, holdTabReasons(in)...)
-	reasons, flight, counted := applyFlight(reasons, in, d)
+	var notes []string
+	reasons, notes, flight, counted := applyFlight(reasons, notes, in, d)
 	minReasons, minNotes := minStartCheck(in, d)
 	reasons = append(reasons, minReasons...)
+	notes = append(notes, minNotes...)
 	return finishFlight(Result{
 		OK:      len(reasons) == 0,
 		Reasons: reasons,
-		Notes:   minNotes,
+		Notes:   notes,
 	}, flight, counted, d.MaxInFlight)
 }
 

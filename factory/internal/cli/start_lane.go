@@ -67,7 +67,7 @@ func runLaneStart(ctx context.Context, cmd *cobra.Command, in laneStartInput, op
 		return err //nolint:wrapcheck // internal factory error already carries context
 	}
 	env := laneEnv{exec: exec, cfg: in.cfg, localTabs: snap.Tabs, localLoaded: true, owner: owner}
-	choice, err := chooseLane(ctx, env, in, routed, snap.OpenPRs, opts.Force)
+	choice, err := chooseLane(ctx, env, in, routed, snap.OpenPRs, opts)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func runLaneStart(ctx context.Context, cmd *cobra.Command, in laneStartInput, op
 // answered, without its gate. When no lane passes, the result is a refusal
 // that names the global reasons and every lane, and the plan shows the
 // first lane that answered, or the first routed lane.
-func chooseLane(ctx context.Context, env laneEnv, in laneStartInput, routed []config.Lane, pulls []gh.PR, force bool) (laneChoice, error) {
+func chooseLane(ctx context.Context, env laneEnv, in laneStartInput, routed []config.Lane, pulls []gh.PR, opts start.Options) (laneChoice, error) {
 	if len(routed) == 0 {
 		return laneChoice{}, fmt.Errorf("start %s: expected at least one lane, found none", in.it.ID)
 	}
@@ -137,7 +137,9 @@ func chooseLane(ctx context.Context, env laneEnv, in laneStartInput, routed []co
 	defaults := in.cfg.Defaults
 	defaults.MinStartInterval = in.src.EffectiveMinStartInterval(in.cfg.Defaults.MinStartInterval)
 	env.claims = claims
-	global := gate.CheckGlobal(globalInputs(in.cfg, env.localTabs, claims, pulls, started, nil), defaults)
+	globalIn := globalInputs(in.cfg, env.localTabs, claims, pulls, started, nil)
+	globalIn.SkipMaxInFlight = opts.FixPass
+	global := gate.CheckGlobal(globalIn, defaults)
 	var lines []string
 	var shown *laneView
 	for _, lane := range routed {
@@ -148,12 +150,12 @@ func chooseLane(ctx context.Context, env laneEnv, in laneStartInput, routed []co
 		if view.result.Skipped == "" && shown == nil {
 			shown = &view
 		}
-		if view.result.OK || (force && view.result.Skipped == "") {
+		if view.result.OK || (opts.Force && view.result.Skipped == "") {
 			return laneChoice{view: view, gateRes: global, chosen: true}, nil
 		}
 		lines = append(lines, "lane "+view.result.Line())
 	}
-	if force {
+	if opts.Force {
 		return laneChoice{}, fmt.Errorf("start %s: expected a lane that answers, found none: %s", in.it.ID, strings.Join(lines, "; "))
 	}
 	if shown == nil {
@@ -161,9 +163,14 @@ func chooseLane(ctx context.Context, env laneEnv, in laneStartInput, routed []co
 	}
 	reasons := append(append([]string{}, global.Reasons...), lines...)
 	return laneChoice{view: *shown, gateRes: gate.Result{
-		OK:          false,
-		Reasons:     reasons,
-		InFlight:    global.InFlight,
-		MaxInFlight: global.MaxInFlight,
+		OK:             false,
+		Reasons:        reasons,
+		InFlight:       global.InFlight,
+		Claims:         global.Claims,
+		OpenPRs:        global.OpenPRs,
+		Overlap:        global.Overlap,
+		ExcludedClaims: global.ExcludedClaims,
+		MaxInFlight:    global.MaxInFlight,
+		Notes:          global.Notes,
 	}}, nil
 }

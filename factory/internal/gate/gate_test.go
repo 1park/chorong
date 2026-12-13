@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -438,7 +440,7 @@ func TestInFlightIncludesOpenPRs(t *testing.T) {
 				t.Fatalf("Check() = %+v, want reasons %q", got, tc.want)
 			}
 			if got.InFlight != tc.flight.InFlight || got.Claims != tc.flight.Claims || got.OpenPRs != tc.flight.OpenPRs || got.Overlap != tc.flight.Overlap {
-				t.Fatalf("flight = %+v, want %+v", Flight{got.InFlight, got.Claims, got.OpenPRs, got.Overlap}, tc.flight)
+				t.Fatalf("flight = %+v, want %+v", Flight{InFlight: got.InFlight, Claims: got.Claims, OpenPRs: got.OpenPRs, Overlap: got.Overlap}, tc.flight)
 			}
 		})
 	}
@@ -1113,6 +1115,109 @@ func TestCheckSourceLastStarts(t *testing.T) {
 		}
 		if got.OK || !slices.Equal(got.Reasons, want) {
 			t.Fatalf("Check() = %+v, want reasons %v", got, want)
+		}
+	})
+}
+
+func TestCheckSkipMaxInFlightAndCapExclusion(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	pattern := func(string) (string, error) { return `\[{id}\]`, nil }
+	base := Inputs{
+		Tabs:           []herdr.Tab{{ID: "w1:t1", Label: "idle", AgentStatus: herdr.AgentStatusIdle}},
+		Now:            now,
+		LastStartedAt:  now.Add(-time.Hour),
+		GitStatus:      func(context.Context, string) (string, error) { return "", nil },
+		PRTitlePattern: pattern,
+	}
+	d := config.Defaults{MaxInFlight: 1, MinStartInterval: 10 * time.Minute}
+
+	t.Run("skip max_in_flight passes with note while keeping counts", func(t *testing.T) {
+		in := base
+		in.ActiveClaims = []store.Claim{{Source: "jira:acme", ID: "PRJ-1", State: store.HandedOff}}
+		in.SkipMaxInFlight = true
+		got := Check(context.Background(), in, "/src", d)
+		if !got.OK || len(got.Reasons) != 0 {
+			t.Fatalf("Check() = %+v, want OK", got)
+		}
+		if got.InFlight != 1 || got.MaxInFlight != 1 {
+			t.Fatalf("counts = %d/%d, want 1/1", got.InFlight, got.MaxInFlight)
+		}
+		if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "max_in_flight") || !strings.Contains(got.Notes[0], "in flight: 1") {
+			t.Fatalf("Notes = %#v, want skipped max_in_flight note", got.Notes)
+		}
+	})
+
+	t.Run("skip max_in_flight still refuses hold file, hold tab, and max_workers", func(t *testing.T) {
+		holdFile := filepath.Join(t.TempDir(), "hold")
+		if err := os.WriteFile(holdFile, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		in := base
+		in.ActiveClaims = []store.Claim{{Source: "jira:acme", ID: "PRJ-1", State: store.Started}}
+		in.SkipMaxInFlight = true
+		in.HoldFiles = []string{holdFile}
+		in.HoldTabs = []string{"coord"}
+		in.Tabs = append(in.Tabs, herdr.Tab{ID: "w1:t2", Label: "coord", AgentStatus: herdr.AgentStatusIdle})
+		in.MaxWorkers = 1
+		in.Panes = []herdr.Pane{{ID: "w1:p2", TabID: "w1:t2", AgentStatus: herdr.AgentStatusWorking, Cwd: "/src"}}
+		got := Check(context.Background(), in, "/src", d)
+		if got.OK {
+			t.Fatalf("Check() = OK, want refusal")
+		}
+		joined := strings.Join(got.Reasons, "\n")
+		for _, want := range []string{"hold " + holdFile, "hold tab", "is working"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("Reasons = %v, want %q", got.Reasons, want)
+			}
+		}
+		if strings.Contains(joined, "in flight:") {
+			t.Fatalf("Reasons = %v, should not include max_in_flight refusal", got.Reasons)
+		}
+	})
+
+	t.Run("cap_excludes_claims_with_pr excludes claims with PR from cap", func(t *testing.T) {
+		in := base
+		in.CapExcludesClaimsWithPR = true
+		in.ActiveClaims = []store.Claim{
+			{Source: "jira:acme", ID: "PRJ-1", State: store.HandedOff},
+		}
+		in.Pulls = []gh.PR{
+			{Repo: "acme/widgets", Number: 1, URL: "https://github.com/acme/widgets/pull/1", Title: "fix [PRJ-1]", Head: "prj-1"},
+		}
+		got := Check(context.Background(), in, "/src", d)
+		if !got.OK || got.InFlight != 0 || got.Claims != 1 || got.OpenPRs != 1 || got.Overlap != 1 || got.ExcludedClaims != 1 {
+			t.Fatalf("Check() = %+v, want OK with 0 inFlight and 1 excludedClaim", got)
+		}
+
+		// Adding a claim without a PR reaches max_in_flight = 1 and refuses.
+		in.ActiveClaims = append(in.ActiveClaims, store.Claim{Source: "jira:acme", ID: "PRJ-2", State: store.Started})
+		got = Check(context.Background(), in, "/src", d)
+		if got.OK || got.InFlight != 1 || got.ExcludedClaims != 1 {
+			t.Fatalf("Check() = %+v, want refusal with 1 inFlight and 1 excludedClaim", got)
+		}
+		wantReason := "in flight: 1 (claims 2, PRs 1, overlap 1, excluded 1) of max 1"
+		if !slices.Equal(got.Reasons, []string{wantReason}) {
+			t.Fatalf("Reasons = %v, want [%q]", got.Reasons, wantReason)
+		}
+	})
+
+	t.Run("CheckGlobal respects SkipMaxInFlight and CapExcludesClaimsWithPR", func(t *testing.T) {
+		in := base
+		in.ActiveClaims = []store.Claim{
+			{Source: "jira:acme", ID: "PRJ-1", State: store.HandedOff},
+			{Source: "jira:acme", ID: "PRJ-2", State: store.Started},
+		}
+		in.Pulls = []gh.PR{
+			{Repo: "acme/widgets", Number: 1, URL: "https://github.com/acme/widgets/pull/1", Title: "fix [PRJ-1]", Head: "prj-1"},
+		}
+		in.CapExcludesClaimsWithPR = true
+		in.SkipMaxInFlight = true
+		got := CheckGlobal(in, d)
+		if !got.OK || got.InFlight != 1 || got.ExcludedClaims != 1 {
+			t.Fatalf("CheckGlobal() = %+v", got)
+		}
+		if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "max_in_flight") {
+			t.Fatalf("Notes = %#v", got.Notes)
 		}
 	})
 }

@@ -95,6 +95,12 @@ type Inputs struct {
 	MaxWorkers int
 	// Worktree is true when each worker runs in its own git worktree.
 	Worktree bool
+	// CapExcludesClaimsWithPR excludes claims that already have a PR from the
+	// max_in_flight count and reports them in Result.ExcludedClaims.
+	CapExcludesClaimsWithPR bool
+	// SkipMaxInFlight skips only the max_in_flight refusal (used by start --fix-pass).
+	// Flight counts are still populated on Result and a note names the skipped check.
+	SkipMaxInFlight bool
 }
 
 // SourceLastStart records the latest start time and cooldown for one source,
@@ -121,6 +127,8 @@ type Result struct {
 	OpenPRs int `json:"openPRs"`
 	// Overlap is how many open pull requests are the same work as a claim.
 	Overlap int `json:"overlap"`
+	// ExcludedClaims is how many active claims were excluded from InFlight.
+	ExcludedClaims int `json:"excludedClaims"`
 	// MaxInFlight is the WIP limit InFlight was compared with.
 	MaxInFlight int `json:"maxInFlight"`
 	// Notes are facts that did not refuse the start, for example a lease
@@ -168,7 +176,7 @@ func Check(ctx context.Context, in Inputs, cwd string, d config.Defaults) Result
 			ckReasons = append(ckReasons, lease.reason)
 		}
 	}
-	reasons, flight, counted := applyFlight(reasons, in, d)
+	reasons, notes, flight, counted := applyFlight(reasons, notes, in, d)
 	minReasons, minNotes := minStartCheck(in, d)
 	reasons = append(reasons, minReasons...)
 	notes = append(notes, minNotes...)
@@ -223,15 +231,24 @@ func minStartCheck(in Inputs, d config.Defaults) ([]string, []string) {
 	return nil, blocked
 }
 
-func applyFlight(reasons []string, in Inputs, d config.Defaults) ([]string, Flight, bool) {
-	flight, err := countInFlight(in.ActiveClaims, in.Pulls, in.PRTitlePattern)
+func applyFlight(reasons, notes []string, in Inputs, d config.Defaults) ([]string, []string, Flight, bool) {
+	flight, err := countInFlight(in.ActiveClaims, in.Pulls, in.PRTitlePattern, in.CapExcludesClaimsWithPR)
 	if err != nil {
-		return append(reasons, err.Error()), Flight{}, false
+		return append(reasons, err.Error()), notes, Flight{}, false
 	}
-	if reason := inFlightLine(flight, d.MaxInFlight); reason != "" {
+	reason := inFlightLine(flight, d.MaxInFlight)
+	if in.SkipMaxInFlight {
+		if reason != "" {
+			notes = append(notes, "skipped max_in_flight check (--fix-pass): "+reason)
+		} else {
+			notes = append(notes, "skipped max_in_flight check (--fix-pass)")
+		}
+		return reasons, notes, flight, true
+	}
+	if reason != "" {
 		reasons = append(reasons, reason)
 	}
-	return reasons, flight, true
+	return reasons, notes, flight, true
 }
 
 func finishFlight(res Result, flight Flight, counted bool, limit int) Result {
@@ -243,6 +260,7 @@ func finishFlight(res Result, flight Flight, counted bool, limit int) Result {
 	res.Claims = flight.Claims
 	res.OpenPRs = flight.OpenPRs
 	res.Overlap = flight.Overlap
+	res.ExcludedClaims = flight.ExcludedClaims
 	return res
 }
 

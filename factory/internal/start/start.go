@@ -12,6 +12,7 @@ import (
 	"github.com/chorong-sh/chorong/factory/internal/agentbus"
 	"github.com/chorong-sh/chorong/factory/internal/config"
 	"github.com/chorong-sh/chorong/factory/internal/gate"
+	"github.com/chorong-sh/chorong/factory/internal/gh"
 	"github.com/chorong-sh/chorong/factory/internal/ready"
 	"github.com/chorong-sh/chorong/factory/internal/source"
 	"github.com/chorong-sh/chorong/factory/internal/store"
@@ -80,6 +81,11 @@ type Options struct {
 	// ForceTakeOwnership allows taking over an item assigned to someone else,
 	// already marked in-progress, or claimed on another machine nickname.
 	ForceTakeOwnership bool
+	// FixPass starts a worker on an item that already has an active claim or
+	// an open pull request. It skips only the max_in_flight check (and the
+	// claimed/pr readiness checks) while still enforcing holds, max_workers,
+	// checkout/lease checks, safety, ownership, and live-tab checks.
+	FixPass bool
 	// AgentArgs replaces rules and defaults when AgentArgsSet is true.
 	AgentArgs    []string
 	AgentArgsSet bool
@@ -107,11 +113,15 @@ func (s *Starter) Start(ctx context.Context, id string, snap ready.Snapshot, gat
 	if err != nil {
 		return s.finishOutcome(opts, refusedOutcome(id, err), err)
 	}
+	hasActive, err := s.hasActiveClaim(ctx, id, snap)
+	if err != nil {
+		return s.finishOutcome(opts, refusedOutcome(id, err), err)
+	}
 	snap, err = s.withStoreApproval(ctx, id, snap)
 	if err != nil {
 		return s.finishOutcome(opts, refusedOutcome(id, err), err)
 	}
-	if err := s.admit(id, it, snap, gateRes, opts, ownClaim); err != nil {
+	if err := s.admit(id, it, snap, gateRes, opts, ownClaim, hasActive); err != nil {
 		return s.finishOutcome(opts, refusedOutcome(id, err), err)
 	}
 	ws, tab, prompt, err := s.prepared(it)
@@ -189,8 +199,19 @@ func (s *Starter) applyStart(ctx context.Context, id, ws, tab, prompt, agent str
 	if err := s.validateApply(); err != nil {
 		return s.finishOutcome(opts, refusedOutcome(id, err), err)
 	}
-	if err := s.checkActiveClaim(ctx, id); err != nil {
-		return s.finishOutcome(opts, refusedOutcome(id, err), err)
+	var existing *store.Claim
+	if opts.FixPass {
+		c, ok, err := s.Store.ActiveClaim(ctx, s.Src.Name(), id)
+		if err != nil {
+			return s.finishOutcome(opts, refusedOutcome(id, err), err)
+		}
+		if ok {
+			existing = &c
+		}
+	} else {
+		if err := s.checkActiveClaim(ctx, id); err != nil {
+			return s.finishOutcome(opts, refusedOutcome(id, err), err)
+		}
 	}
 	// The tab check is before Claim. Force skips the ready rules, and a tab
 	// that is already open in live herdr must still fail with no claim and no release.
@@ -203,14 +224,16 @@ func (s *Starter) applyStart(ctx context.Context, id, ws, tab, prompt, agent str
 	if err != nil {
 		return s.finishOutcome(opts, refusedOutcome(id, err), err)
 	}
-	cl, out, err := s.claim(ctx, id, snap, opts, ownClaim, choice)
+	cl, out, err := s.claim(ctx, id, snap, opts, ownClaim, choice, existing)
 	if err != nil {
 		return s.finishOutcome(opts, out, err)
 	}
 	out, err = s.launch(ctx, launchArgs{
 		id:             id,
 		claimedAt:      cl.claimedAt,
+		startedAt:      cl.startedAt,
 		changedTracker: cl.changedTracker,
+		existing:       cl.existing,
 		ws:             ws,
 		tab:            tab,
 		agent:          agent,
@@ -245,7 +268,10 @@ func (s *Starter) checkActiveClaim(ctx context.Context, id string) error {
 // admit applies the gate and the ready checks, or prints the --force /
 // --force-taking-ownership warnings instead. A refused dry run prints the
 // plan marked blocked when only the gate refused.
-func (s *Starter) admit(id string, it source.Item, snap ready.Snapshot, gateRes gate.Result, opts Options, ownClaim bool) error {
+func (s *Starter) admit(id string, it source.Item, snap ready.Snapshot, gateRes gate.Result, opts Options, ownClaim, hasActive bool) error {
+	if opts.Force && opts.FixPass {
+		return fmt.Errorf("start %s: expected --force or --fix-pass, found both", id)
+	}
 	if opts.Force {
 		if err := checkSafety(id, it, snap, s.Cfg, s.Kind, opts, ownClaim); err != nil {
 			return err
@@ -260,6 +286,11 @@ func (s *Starter) admit(id string, it source.Item, snap ready.Snapshot, gateRes 
 			return s.writeTakeoverWarning(id, it, snap.Me)
 		}
 		return nil
+	}
+	if opts.FixPass {
+		if err := checkFixPassTarget(id, it, snap, s.Cfg, hasActive); err != nil {
+			return err
+		}
 	}
 	err := refuse(id, it, snap, gateRes, s.Cfg, s.Kind, opts, ownClaim)
 	if err != nil {
@@ -276,12 +307,58 @@ func (s *Starter) admit(id string, it source.Item, snap ready.Snapshot, gateRes 
 	return nil
 }
 
+func checkFixPassTarget(id string, it source.Item, snap ready.Snapshot, cfg config.Source, hasActive bool) error {
+	if hasActive {
+		return nil
+	}
+	matched, err := gh.Matches(snap.OpenPRs, it.ID, nil, cfg.PRTitlePattern)
+	if err != nil {
+		return fmt.Errorf("start %s: %w", id, err)
+	}
+	if len(matched) > 0 {
+		return nil
+	}
+	return fmt.Errorf("start %s: --fix-pass requires an active claim or an open pull request, found neither", id)
+}
+
+func (s *Starter) hasActiveClaim(ctx context.Context, id string, snap ready.Snapshot) (bool, error) {
+	if _, ok := snap.Claims[id]; ok {
+		return true, nil
+	}
+	if s.Store == nil {
+		return false, nil
+	}
+	key := s.sourceKey()
+	if key == "" {
+		return false, nil
+	}
+	_, ok, err := s.Store.ActiveClaim(ctx, key, id)
+	if err != nil {
+		return false, err //nolint:wrapcheck // propagate context cancellation
+	}
+	return ok, nil
+}
+
 // gateNotes are the gate notes Start prints. --force skips the gate, so none.
+// --fix-pass always names the skipped max_in_flight check.
 func gateNotes(res gate.Result, opts Options) []string {
 	if opts.Force {
 		return nil
 	}
-	return res.Notes
+	notes := append([]string(nil), res.Notes...)
+	if opts.FixPass {
+		hasSkipped := false
+		for _, note := range notes {
+			if strings.Contains(note, "max_in_flight") {
+				hasSkipped = true
+				break
+			}
+		}
+		if !hasSkipped {
+			notes = append(notes, "skipped max_in_flight check (--fix-pass)")
+		}
+	}
+	return notes
 }
 
 func (s *Starter) agentNameFor(id, tab string) (string, error) {

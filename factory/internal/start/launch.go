@@ -26,8 +26,10 @@ type placed struct {
 type launchArgs struct {
 	id             string
 	claimedAt      time.Time
+	startedAt      time.Time
 	changedTracker bool
-	ws, tab        string // Workspace and tab labels.
+	existing       *store.Claim // Non-nil when --fix-pass reuses an active claim.
+	ws, tab        string       // Workspace and tab labels.
 	agent          string
 	prompt         string
 	agentArgs      []string
@@ -37,6 +39,9 @@ type launchArgs struct {
 
 func (s *Starter) launch(ctx context.Context, a launchArgs) (Outcome, error) {
 	id, claimedAt := a.id, a.claimedAt
+	if a.startedAt.IsZero() {
+		a.startedAt = claimedAt
+	}
 	row := store.Claim{
 		Source:    s.Src.Name(),
 		ID:        id,
@@ -46,7 +51,7 @@ func (s *Starter) launch(ctx context.Context, a launchArgs) (Outcome, error) {
 	}
 	worktreeDir, err := s.prepareWorktree(ctx, id)
 	if err != nil {
-		ferr := s.fail(ctx, row, 3, err)
+		ferr := s.failExistingOrMark(ctx, row, a.existing, 3, err)
 		return claimKeptOutcome(id, ferr), ferr
 	}
 	if worktreeDir != "" {
@@ -54,7 +59,7 @@ func (s *Starter) launch(ctx context.Context, a launchArgs) (Outcome, error) {
 			if cerr := s.cleanupWorktree(ctx, worktreeDir); cerr != nil {
 				slog.Warn("cleanup worktree after claim update failure", "dir", worktreeDir, "err", cerr)
 			}
-			ferr := s.fail(ctx, row, 3, err)
+			ferr := s.failExistingOrMark(ctx, row, a.existing, 3, err)
 			return claimKeptOutcome(id, ferr), ferr
 		}
 	}
@@ -72,7 +77,7 @@ func (s *Starter) launch(ctx context.Context, a launchArgs) (Outcome, error) {
 func (s *Starter) launchHerdr(ctx context.Context, row store.Claim, a launchArgs, spawner, cwd, worktreeDir string) (Outcome, error) {
 	opened, step, err := s.place(ctx, a.ws, a.tab, cwd)
 	if err != nil {
-		ferr := s.fail(ctx, row, step, err)
+		ferr := s.failExistingOrMark(ctx, row, a.existing, step, err)
 		return claimKeptOutcome(a.id, ferr), ferr
 	}
 	pane := opened.pane.ID
@@ -80,15 +85,15 @@ func (s *Starter) launchHerdr(ctx context.Context, row store.Claim, a launchArgs
 		if cerr := s.cleanupWorktree(ctx, worktreeDir); cerr != nil {
 			slog.Warn("cleanup worktree after failed agent start", "dir", worktreeDir, "err", cerr)
 		}
-		return s.abandon(ctx, row, opened, 5, err, a.changedTracker)
+		return s.abandon(ctx, row, a.existing, opened, 5, err, a.changedTracker)
 	}
 	log, err := s.waitAndPrompt(ctx, pane, a.prompt, spawner)
 	if err != nil {
-		ferr := s.fail(ctx, row, log.failStep, err)
+		ferr := s.failExistingOrMark(ctx, row, a.existing, log.failStep, err)
 		return claimKeptOutcome(a.id, ferr), ferr
 	}
 	if err := s.Store.UpdateClaim(ctx, row.Source, row.ID, row.ClaimedAt, store.Started, "", opened.tabID, opened.ws.ID); err != nil {
-		ferr := s.fail(ctx, row, 7, err)
+		ferr := s.failExistingOrMark(ctx, row, a.existing, 7, err)
 		return claimKeptOutcome(a.id, ferr), ferr
 	}
 	row.TabID = opened.tabID
@@ -97,8 +102,8 @@ func (s *Starter) launchHerdr(ctx context.Context, row store.Claim, a launchArgs
 	if spawner != config.SpawnerAgentbus {
 		recSpawner = spawner
 	}
-	if err := s.record(ctx, a.id, a.claimedAt, opened.tabID, opened.ws.ID, a.lease, log.launchLog, recSpawner, worktreeDir); err != nil {
-		ferr := s.fail(ctx, row, 7, err)
+	if err := s.record(ctx, a.id, a.startedAt, opened.tabID, opened.ws.ID, a.lease, log.launchLog, recSpawner, worktreeDir); err != nil {
+		ferr := s.failExistingOrMark(ctx, row, a.existing, 7, err)
 		return claimKeptOutcome(a.id, ferr), ferr
 	}
 	mode := s.effectiveOutputMode()
@@ -148,11 +153,11 @@ func (s *Starter) waitAndPrompt(ctx context.Context, pane, prompt, spawner strin
 
 func (s *Starter) launchSubagent(ctx context.Context, row store.Claim, a launchArgs, cwd, worktreeDir string) (Outcome, error) {
 	if err := s.Store.UpdateClaim(ctx, row.Source, row.ID, row.ClaimedAt, store.Started, "", "", ""); err != nil {
-		ferr := s.fail(ctx, row, 7, err)
+		ferr := s.failExistingOrMark(ctx, row, a.existing, 7, err)
 		return claimKeptOutcome(a.id, ferr), ferr
 	}
-	if err := s.record(ctx, a.id, a.claimedAt, "", "", a.lease, launchLog{}, config.SpawnerSubagent, worktreeDir); err != nil {
-		ferr := s.fail(ctx, row, 7, err)
+	if err := s.record(ctx, a.id, a.startedAt, "", "", a.lease, launchLog{}, config.SpawnerSubagent, worktreeDir); err != nil {
+		ferr := s.failExistingOrMark(ctx, row, a.existing, 7, err)
 		return claimKeptOutcome(a.id, ferr), ferr
 	}
 	mode := s.effectiveOutputMode()
@@ -271,6 +276,19 @@ func requireTab(ws herdr.Workspace, tab herdr.Tab, pane herdr.Pane) error {
 		return fmt.Errorf("tab %q: expected workspace %q, found %q", tab.Label, ws.ID, tab.WorkspaceID)
 	}
 	return nil
+}
+
+func (s *Starter) failExistingOrMark(ctx context.Context, row store.Claim, existing *store.Claim, step int, cause error) error {
+	if existing != nil && existing.State == store.HandedOff {
+		detail := fmt.Sprintf("step %d: %s", step, cause.Error())
+		wrapped := fmt.Errorf("step %d: %w; item is claimed; fix and re-run with --fix-pass, or factory release %s", step, cause, row.ID)
+		uerr := s.Store.UpdateClaim(ctx, row.Source, row.ID, row.ClaimedAt, store.HandedOff, detail, existing.TabID, existing.WorkspaceID)
+		if uerr != nil {
+			return errors.Join(wrapped, fmt.Errorf("preserve handed_off claim: %w", uerr))
+		}
+		return wrapped
+	}
+	return s.fail(ctx, row, step, cause)
 }
 
 func (s *Starter) fail(ctx context.Context, row store.Claim, step int, cause error) error {

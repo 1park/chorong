@@ -34,12 +34,16 @@ func chosenAgent(id string, choice config.AgentArgChoice) (agentUsed, error) {
 
 type claimResult struct {
 	claimedAt      time.Time
+	startedAt      time.Time
 	changedTracker bool
+	existing       *store.Claim
 }
 
 // claim records the agent rule and model from choice on the claim row.
+// When existing is non-nil (--fix-pass on an active claim), it refreshes the
+// existing row instead of inserting a duplicate active claim.
 // A bad --model in choice fails before anything is read or claimed.
-func (s *Starter) claim(ctx context.Context, id string, snap ready.Snapshot, opts Options, ownClaim bool, choice config.AgentArgChoice) (claimResult, Outcome, error) {
+func (s *Starter) claim(ctx context.Context, id string, snap ready.Snapshot, opts Options, ownClaim bool, choice config.AgentArgChoice, existing *store.Claim) (claimResult, Outcome, error) {
 	used, err := chosenAgent(id, choice)
 	if err != nil {
 		return claimResult{}, refusedOutcome(id, err), err
@@ -72,6 +76,34 @@ func (s *Starter) claim(ctx context.Context, id string, snap ready.Snapshot, opt
 	if err != nil {
 		return claimResult{}, claimKeptOutcome(id, err), err
 	}
+	if existing != nil {
+		row := store.Claim{
+			Source:     s.Src.Name(),
+			ID:         id,
+			ClaimedAt:  existing.ClaimedAt,
+			Machine:    s.Hostname,
+			UpdatedAt:  now,
+			StashCount: stashed,
+			Lane:       s.Lane,
+			AgentRule:  used.rule,
+			Model:      used.model,
+			Spawner:    s.effectiveSpawner(),
+			OutputMode: s.effectiveOutputMode(),
+		}
+		if err := s.Store.RefreshClaim(ctx, row); err != nil {
+			cerr := claimed(id, fmt.Errorf("refresh claim: %w", err))
+			return claimResult{}, claimKeptOutcome(id, cerr), cerr
+		}
+		claim := s.effectiveClaim()
+		if claim.Comment && !ownClaim {
+			body := renderClaimComment(claim, s.effectiveAgent(), now.UTC().Format(time.RFC3339), id, s.sourceKey())
+			if err := s.Src.PostClaimComment(ctx, id, body); err != nil {
+				ferr := s.failExistingOrMark(ctx, row, existing, 2, fmt.Errorf("post claim comment: %w", err))
+				return claimResult{}, claimKeptOutcome(id, ferr), ferr
+			}
+		}
+		return claimResult{claimedAt: existing.ClaimedAt, startedAt: now, changedTracker: false, existing: existing}, Outcome{}, nil
+	}
 	row := store.Claim{
 		Source:     s.Src.Name(),
 		ID:         id,
@@ -101,7 +133,7 @@ func (s *Starter) claim(ctx context.Context, id string, snap ready.Snapshot, opt
 			return claimResult{}, claimKeptOutcome(id, ferr), ferr
 		}
 	}
-	return claimResult{claimedAt: now, changedTracker: changed}, Outcome{}, nil
+	return claimResult{claimedAt: now, startedAt: now, changedTracker: changed}, Outcome{}, nil
 }
 
 func (s *Starter) applyBackendClaim(ctx context.Context, id string, live source.Item, me string, opts Options) error {

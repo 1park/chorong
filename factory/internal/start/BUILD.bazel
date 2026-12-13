@@ -23,6 +23,7 @@ go_library(
         "//factory/internal/agentbus:go_default_library",
         "//factory/internal/config:go_default_library",
         "//factory/internal/gate:go_default_library",
+        "//factory/internal/gh:go_default_library",
         "//factory/internal/herdr:go_default_library",
         "//factory/internal/ready:go_default_library",
         "//factory/internal/source:go_default_library",
@@ -35,6 +36,7 @@ go_test(
     srcs = [
         "claim_safety_test.go",
         "duplicate_test.go",
+        "fixpass_test.go",
         "github_status_test.go",
         "lease_test.go",
         "ready_test.go",
@@ -50,6 +52,7 @@ go_test(
         "//factory/internal/agentbus:go_default_library",
         "//factory/internal/config:go_default_library",
         "//factory/internal/gate:go_default_library",
+        "//factory/internal/gh:go_default_library",
         "//factory/internal/herdr:go_default_library",
         "//factory/internal/ready:go_default_library",
         "//factory/internal/source:go_default_library",

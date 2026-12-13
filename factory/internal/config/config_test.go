@@ -241,6 +241,24 @@ func TestLoadGate(t *testing.T) {
 	if cfg.Gate.BaseBranch != "" || cfg.Gate.Require != "" {
 		t.Fatalf("branch gate = %#v, want unset", cfg.Gate)
 	}
+	if cfg.Gate.CapExcludesClaimsWithPR {
+		t.Fatalf("CapExcludesClaimsWithPR = true, want default false")
+	}
+}
+
+func TestLoadGateCapExcludesClaimsWithPR(t *testing.T) {
+	fs := newFake(t)
+	doc := tomlDoc(append([]string{
+		"[gate]",
+		"cap_excludes_claims_with_pr = true",
+	}, githubLines()...))
+	cfg, err := fs.load(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Gate.CapExcludesClaimsWithPR {
+		t.Fatalf("CapExcludesClaimsWithPR = false, want true")
+	}
 }
 
 func TestLoadGateBaseBranch(t *testing.T) {

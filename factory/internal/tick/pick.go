@@ -87,10 +87,11 @@ func (e *Engine) gate(ctx context.Context, at time.Time, first candidate, panes 
 		Now:            at,
 		// A tick can fall through to a later candidate after a lost claim
 		// race, so no one item owns the lease here: only a free lease is usable.
-		LeaseGate:  e.Config.Lease.Gate,
-		Lease:      e.Lease,
-		MaxWorkers: first.cfg.Worker.MaxWorkers,
-		Worktree:   first.cfg.Worker.Worktree,
+		LeaseGate:               e.Config.Lease.Gate,
+		Lease:                   e.Lease,
+		MaxWorkers:              first.cfg.Worker.MaxWorkers,
+		Worktree:                first.cfg.Worker.Worktree,
+		CapExcludesClaimsWithPR: e.Config.Gate.CapExcludesClaimsWithPR,
 	}, first.cfg.Cwd, defaults)
 	for _, note := range res.Notes {
 		slog.Info("gate note", "note", note)

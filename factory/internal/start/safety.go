@@ -291,6 +291,9 @@ func readyFailureForStart(it source.Item, snap ready.Snapshot, cfg config.Source
 	if statusSkippedForStart(it, claim, kind, opts, ownClaim) {
 		result = passRules(result, ready.RuleStatus)
 	}
+	if opts.FixPass {
+		result = passRules(result, ready.RuleClaimed, ready.RulePR)
+	}
 	if result.Ready {
 		return "", nil
 	}

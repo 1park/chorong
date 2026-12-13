@@ -20,7 +20,7 @@ import (
 )
 
 func newStartCmd(ctx context.Context) *cobra.Command {
-	var apply, force, forceTakeOwnership, asJSON bool
+	var apply, force, forceTakeOwnership, fixPass, asJSON bool
 	var agentArgs []string
 	var model, machine, sourceOnly string
 	cmd := &cobra.Command{
@@ -42,6 +42,7 @@ func newStartCmd(ctx context.Context) *cobra.Command {
 				apply:              apply,
 				force:              force,
 				forceTakeOwnership: forceTakeOwnership,
+				fixPass:            fixPass,
 				asJSON:             asJSON,
 				agentArgs:          agentArgs,
 				model:              model,
@@ -51,6 +52,7 @@ func newStartCmd(ctx context.Context) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "claim the item and start the agent (implied when dry_run is false)")
+	cmd.Flags().BoolVar(&fixPass, "fix-pass", false, "start a fix pass for an item with an active claim or open PR; skips max_in_flight while still enforcing holds, max_workers, ownership, and live-tab checks")
 	cmd.Flags().BoolVar(&force, "force", false, "skip queue checks and the start gate; still refuse closed/done, untrusted, non-leaf, blocked, foreign ownership, in-progress, and existing tab")
 	cmd.Flags().BoolVar(&forceTakeOwnership, "force-taking-ownership", false, "take over an item assigned to someone else, already in progress, or claimed on another machine")
 	cmd.Flags().StringVar(&sourceOnly, "source", "", "limit to this source key (kind:name, for example github:repo)")
@@ -90,15 +92,18 @@ func startOverride(cmd *cobra.Command, agentArgs []string, model string) ([]stri
 
 // startFlags are the start command flags.
 type startFlags struct {
-	apply, force, forceTakeOwnership, asJSON bool
-	agentArgs                                []string
-	model                                    string
-	machine                                  string
-	sourceOnly                               string
+	apply, force, forceTakeOwnership, fixPass, asJSON bool
+	agentArgs                                         []string
+	model                                             string
+	machine                                           string
+	sourceOnly                                        string
 }
 
 func runStart(ctx context.Context, cmd *cobra.Command, id string, flags startFlags) (err error) {
 	apply, force := flags.apply, flags.force
+	if force && flags.fixPass {
+		return usageError{err: errors.New("start: expected --force or --fix-pass, found both")}
+	}
 	override, overrideSet, err := startOverride(cmd, flags.agentArgs, flags.model)
 	if err != nil {
 		return err
@@ -134,6 +139,7 @@ func runStart(ctx context.Context, cmd *cobra.Command, id string, flags startFla
 		Apply:              apply || !cfg.Defaults.DryRun,
 		Force:              force,
 		ForceTakeOwnership: flags.forceTakeOwnership,
+		FixPass:            flags.fixPass,
 		AgentArgs:          override,
 		AgentArgsSet:       overrideSet,
 		JSON:               flags.asJSON,
@@ -156,7 +162,7 @@ func startLocal(ctx context.Context, cmd *cobra.Command, in laneStartInput, opts
 	if err != nil {
 		return err //nolint:wrapcheck // internal factory error already carries context
 	}
-	gateRes, err := startGate(ctx, st, snap, srcCfg, cfg, owner)
+	gateRes, err := startGate(ctx, st, snap, srcCfg, cfg, owner, opts.FixPass)
 	if err != nil {
 		return err
 	}
@@ -203,7 +209,7 @@ func startLocal(ctx context.Context, cmd *cobra.Command, in laneStartInput, opts
 // startGate checks the tabs already loaded into snap.
 // It lists panes once so the caller's pane can be left out.
 // A checkout lease held by owner is usable.
-func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, src config.Source, cfg *config.Config, owner agentbus.Owner) (gate.Result, error) {
+func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, src config.Source, cfg *config.Config, owner agentbus.Owner, fixPass bool) (gate.Result, error) {
 	if cfg == nil {
 		return gate.Result{}, errors.New("start: expected a config, found nil")
 	}
@@ -230,29 +236,31 @@ func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, src co
 		return gate.Result{}, err //nolint:wrapcheck // propagate context cancellation
 	}
 	return gate.Check(ctx, gate.Inputs{
-		Tabs:           snap.Tabs,
-		Panes:          panes,
-		CallerPaneID:   cfg.CallerPaneID,
-		IgnorePanes:    cfg.Gate.IgnorePanes,
-		IgnoreTabs:     cfg.Gate.IgnoreTabs,
-		HoldFiles:      cfg.Gate.ActiveHoldFiles(),
-		HoldTabs:       cfg.Gate.HoldTabs,
-		HoldTTL:        cfg.Gate.HoldTTL,
-		GitStatus:      gate.GitStatus(exec),
-		BaseBranch:     cfg.Gate.BaseBranch,
-		Require:        cfg.Gate.Require,
-		GitBranch:      gate.GitBranch(exec),
-		GitAhead:       gate.GitAhead(exec),
-		ActiveClaims:   claims,
-		Pulls:          snap.OpenPRs,
-		PRTitlePattern: cfg.PRTitlePattern,
-		LastStartedAt:  started,
-		Now:            time.Now().UTC(),
-		LeaseGate:      cfg.Lease.Gate,
-		Lease:          gate.LeaseReader(agentbus.NewClient(exec, "agentbus")),
-		LeaseOwner:     owner,
-		MaxWorkers:     cfg.Worker.MaxWorkers,
-		Worktree:       cfg.Worker.Worktree,
+		Tabs:                    snap.Tabs,
+		Panes:                   panes,
+		CallerPaneID:            cfg.CallerPaneID,
+		IgnorePanes:             cfg.Gate.IgnorePanes,
+		IgnoreTabs:              cfg.Gate.IgnoreTabs,
+		HoldFiles:               cfg.Gate.ActiveHoldFiles(),
+		HoldTabs:                cfg.Gate.HoldTabs,
+		HoldTTL:                 cfg.Gate.HoldTTL,
+		GitStatus:               gate.GitStatus(exec),
+		BaseBranch:              cfg.Gate.BaseBranch,
+		Require:                 cfg.Gate.Require,
+		GitBranch:               gate.GitBranch(exec),
+		GitAhead:                gate.GitAhead(exec),
+		ActiveClaims:            claims,
+		Pulls:                   snap.OpenPRs,
+		PRTitlePattern:          cfg.PRTitlePattern,
+		LastStartedAt:           started,
+		Now:                     time.Now().UTC(),
+		LeaseGate:               cfg.Lease.Gate,
+		Lease:                   gate.LeaseReader(agentbus.NewClient(exec, "agentbus")),
+		LeaseOwner:              owner,
+		MaxWorkers:              cfg.Worker.MaxWorkers,
+		Worktree:                cfg.Worker.Worktree,
+		CapExcludesClaimsWithPR: cfg.Gate.CapExcludesClaimsWithPR,
+		SkipMaxInFlight:         fixPass,
 	}, src.Cwd, defaults), nil
 }
 

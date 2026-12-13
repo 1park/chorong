@@ -180,7 +180,7 @@ func excerpt(screen string) string {
 // claim and marks the local row released. When changedTracker is false (the
 // item was already claimed before this start), it leaves the tracker item
 // untouched and marks its own local row failed.
-func (s *Starter) abandon(ctx context.Context, row store.Claim, opened placed, step int, cause error, changedTracker bool) (Outcome, error) {
+func (s *Starter) abandon(ctx context.Context, row store.Claim, existing *store.Claim, opened placed, step int, cause error, changedTracker bool) (Outcome, error) {
 	var problems []error
 	if _, err := s.Herdr.CloseTab(ctx, opened.tabID); err != nil && !errors.Is(err, herdr.ErrTabNotFound) {
 		problems = append(problems, fmt.Errorf("close tab %s: %w", opened.tabID, err))
@@ -188,9 +188,9 @@ func (s *Starter) abandon(ctx context.Context, row store.Claim, opened placed, s
 	if !changedTracker {
 		var ferr error
 		if len(problems) > 0 {
-			ferr = s.fail(ctx, row, step, fmt.Errorf("%w; cleanup: %w", cause, errors.Join(problems...)))
+			ferr = s.failExistingOrMark(ctx, row, existing, step, fmt.Errorf("%w; cleanup: %w", cause, errors.Join(problems...)))
 		} else {
-			ferr = s.fail(ctx, row, step, fmt.Errorf("%w; closed tab %s without releasing tracker item", cause, opened.tabID))
+			ferr = s.failExistingOrMark(ctx, row, existing, step, fmt.Errorf("%w; closed tab %s without releasing tracker item", cause, opened.tabID))
 		}
 		return claimKeptOutcome(row.ID, ferr), ferr
 	}

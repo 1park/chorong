@@ -105,15 +105,16 @@ func (e *Engine) pickLanes(ctx context.Context, at time.Time, ranked []candidate
 		}
 	}
 	global := gate.CheckGlobal(gate.Inputs{
-		Tabs:           tabs,
-		HoldFiles:      e.Config.Gate.ActiveHoldFiles(),
-		HoldTabs:       e.Config.Gate.HoldTabs,
-		HoldTTL:        e.Config.Gate.HoldTTL,
-		ActiveClaims:   claims,
-		Pulls:          open,
-		PRTitlePattern: e.Config.PRTitlePattern,
-		LastStartedAt:  started,
-		Now:            at,
+		Tabs:                    tabs,
+		HoldFiles:               e.Config.Gate.ActiveHoldFiles(),
+		HoldTabs:                e.Config.Gate.HoldTabs,
+		HoldTTL:                 e.Config.Gate.HoldTTL,
+		ActiveClaims:            claims,
+		Pulls:                   open,
+		PRTitlePattern:          e.Config.PRTitlePattern,
+		LastStartedAt:           started,
+		Now:                     at,
+		CapExcludesClaimsWithPR: e.Config.Gate.CapExcludesClaimsWithPR,
 	}, defaults)
 	if !global.OK {
 		e.checkStuck(ctx, at, tabs, workspaces, nil, nil)

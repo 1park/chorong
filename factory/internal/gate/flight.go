@@ -12,7 +12,7 @@ import (
 
 // Flight is the in-flight count after a claim and its pull request count once.
 type Flight struct {
-	// InFlight is active claims plus open pull requests, minus Overlap.
+	// InFlight is active claims plus open pull requests, minus Overlap and ExcludedClaims.
 	InFlight int
 	// Claims is the number of active claims.
 	Claims int
@@ -20,15 +20,20 @@ type Flight struct {
 	OpenPRs int
 	// Overlap is how many open pull requests are the same work as a claim.
 	Overlap int
+	// ExcludedClaims is how many active claims were excluded from InFlight.
+	ExcludedClaims int
 }
 
 // countInFlight unions active claims with open pull requests.
 // A claim matches a pull request by recorded URL, then recorded head branch,
 // then the item id in the title or the head branch name.
+// When excludeWithPR is true, claims that match an open pull request or have a
+// recorded pull request are excluded from InFlight and counted in ExcludedClaims.
 // pattern is called only when the title rule is needed.
-func countInFlight(claims []store.Claim, prs []gh.PR, pattern func(string) (string, error)) (Flight, error) {
+func countInFlight(claims []store.Claim, prs []gh.PR, pattern func(string) (string, error), excludeWithPR bool) (Flight, error) {
 	used := make([]bool, len(prs))
 	overlap := 0
+	excluded := 0
 	for _, claim := range claims {
 		idxs, err := matchClaim(claim, prs, pattern)
 		if err != nil {
@@ -41,12 +46,16 @@ func countInFlight(claims []store.Claim, prs []gh.PR, pattern func(string) (stri
 			used[idx] = true
 			overlap++
 		}
+		if excludeWithPR && (len(idxs) > 0 || len(claim.PRs) > 0) {
+			excluded++
+		}
 	}
 	return Flight{
-		InFlight: len(claims) + len(prs) - overlap,
-		Claims:   len(claims),
-		OpenPRs:  len(prs),
-		Overlap:  overlap,
+		InFlight:       len(claims) + len(prs) - overlap - excluded,
+		Claims:         len(claims),
+		OpenPRs:        len(prs),
+		Overlap:        overlap,
+		ExcludedClaims: excluded,
 	}, nil
 }
 
@@ -127,6 +136,10 @@ func samePull(a, b gh.PR) bool {
 func inFlightLine(f Flight, limit int) string {
 	if f.InFlight < limit {
 		return ""
+	}
+	if f.ExcludedClaims > 0 {
+		return fmt.Sprintf("in flight: %d (claims %d, PRs %d, overlap %d, excluded %d) of max %d",
+			f.InFlight, f.Claims, f.OpenPRs, f.Overlap, f.ExcludedClaims, limit)
 	}
 	return fmt.Sprintf("in flight: %d (claims %d, PRs %d, overlap %d) of max %d",
 		f.InFlight, f.Claims, f.OpenPRs, f.Overlap, limit)

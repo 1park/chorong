@@ -273,6 +273,49 @@ func (s *Store) UpdateClaimWorkerHandle(ctx context.Context, sourceName, id stri
 	return s.updateClaimField(ctx, "update claim worker_handle", query, sourceName, id, claimedAt, workerHandle)
 }
 
+// RefreshClaim updates runtime launch metadata on an existing claim row
+// identified by Source, ID, and ClaimedAt, preserving claimed_at, state, and prs_json.
+func (s *Store) RefreshClaim(ctx context.Context, c Claim) error {
+	if c.Source == "" {
+		return errors.New("refresh claim: expected a non-empty source, found empty")
+	}
+	if c.ID == "" {
+		return errors.New("refresh claim: expected a non-empty id, found empty")
+	}
+	if c.ClaimedAt.IsZero() {
+		return errors.New("refresh claim: expected claimed_at, found zero")
+	}
+	if c.AgentRule == "" && c.Model != "" {
+		return fmt.Errorf("refresh claim %s/%s: expected an agent rule with model %q, found empty", c.Source, c.ID, c.Model)
+	}
+	stash, err := stashValue(c.StashCount)
+	if err != nil {
+		return err
+	}
+	updatedAt := c.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now()
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE claims
+		SET machine = ?, updated_at = ?, stash_count = ?, lane = ?, agent_rule = ?, model = ?, spawner = ?, output_mode = ?
+		WHERE source = ? AND id = ? AND claimed_at = ?`,
+		c.Machine, formatTime(updatedAt), stash, c.Lane, c.AgentRule, c.Model, c.Spawner, c.OutputMode,
+		c.Source, c.ID, formatTime(c.ClaimedAt),
+	)
+	if err != nil {
+		return fmt.Errorf("refresh claim %s/%s: %w", c.Source, c.ID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("refresh claim %s/%s: %w", c.Source, c.ID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("refresh claim %s/%s at %s: %w", c.Source, c.ID, formatTime(c.ClaimedAt), source.ErrNotFound)
+	}
+	return nil
+}
+
 func (s *Store) updateClaimField(ctx context.Context, op, query, sourceName, id string, claimedAt time.Time, value string) error {
 	if sourceName == "" {
 		return fmt.Errorf("%s: expected a non-empty source, found empty", op)

@@ -93,6 +93,7 @@ go_test(
         "doctor_test.go",
         "doctor_trust_test.go",
         "external_test.go",
+        "fixpass_test.go",
         "gate_print_test.go",
         "gate_test.go",
         "ghbin_test.go",
