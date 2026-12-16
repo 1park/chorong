@@ -380,3 +380,231 @@ cap_excludes_claims_with_pr = true
 	}
 	assertGateCalls(t, mock, cwds["jira:acme"])
 }
+
+func TestStartFixPassOpenChildren(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdPath := filepath.Join(t.TempDir(), "hold")
+	cfgPath, cwd := writeStartConfig(t, `
+[defaults]
+max_in_flight = 1
+
+[gate]
+hold_files = [`+`"`+holdPath+`"`+`]
+`, "")
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	seedFixPassItems(t, dbPath, "In Progress", host)
+	seedDB(t, dbPath, func(st *store.Store) {
+		ctx := context.Background()
+		children := []source.Item{
+			{
+				Source: "jira:acme", ID: "PRJ-10", Title: "Open child of PRJ-1",
+				URL: "https://example.test/browse/PRJ-10", Type: "Sub-task", State: "To Do", Parent: "PRJ-1",
+			},
+			{
+				Source: "jira:acme", ID: "PRJ-20", Title: "Open child of PRJ-2",
+				URL: "https://example.test/browse/PRJ-20", Type: "Sub-task", State: "To Do", Parent: "PRJ-2",
+			},
+			{
+				Source: "jira:acme", ID: "PRJ-3", Title: "Open PR parent",
+				URL: "https://example.test/browse/PRJ-3", Type: "Task", State: "To Do", Assignee: "ada",
+			},
+			{
+				Source: "jira:acme", ID: "PRJ-30", Title: "Open child of PRJ-3",
+				URL: "https://example.test/browse/PRJ-30", Type: "Sub-task", State: "To Do", Parent: "PRJ-3",
+			},
+			{
+				Source: "jira:acme", ID: "PRJ-4", Title: "Closed claimed parent",
+				URL: "https://example.test/browse/PRJ-4", Type: "Task", State: "Done", Done: true, Assignee: "ada",
+			},
+			{
+				Source: "jira:acme", ID: "PRJ-40", Title: "Open child of PRJ-4",
+				URL: "https://example.test/browse/PRJ-40", Type: "Sub-task", State: "To Do", Parent: "PRJ-4",
+			},
+		}
+		if err := st.UpsertItems(ctx, "jira:acme", children); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC().Add(-2 * time.Hour)
+		if err := st.InsertClaim(ctx, store.Claim{
+			Source: "jira:acme", ID: "PRJ-4", ClaimedAt: at,
+			Machine: host, State: store.HandedOff, UpdatedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	src := &fake.Source{
+		SourceName: "jira:acme",
+		Account:    "ada",
+		Items: map[string]source.Item{
+			"PRJ-1": {Source: "jira:acme", ID: "PRJ-1", Title: "Fix existing", State: "In Progress", Assignee: "ada"},
+			"PRJ-2": {Source: "jira:acme", ID: "PRJ-2", Title: "New item", State: "To Do"},
+			"PRJ-3": {Source: "jira:acme", ID: "PRJ-3", Title: "Open PR parent", State: "To Do", Assignee: "ada"},
+			"PRJ-4": {Source: "jira:acme", ID: "PRJ-4", Title: "Closed claimed parent", State: "Done", Done: true, Assignee: "ada"},
+		},
+	}
+	useSources(t, map[string]*fake.Source{"acme": src})
+
+	// 1. Active claim + open child: --fix-pass passes and names skipped children check.
+	mock := startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwd, nil)
+	stdout, stderr, code := runCmd(t, "start", "PRJ-1", "--fix-pass", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("active claim + open child exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "skipped children check (--fix-pass): has open child PRJ-10") {
+		t.Fatalf("active claim + open child stdout missing skipped children note:\n%s", stdout)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Open PR without claim + open child: --fix-pass passes and names skipped children check.
+	openPRFor3 := `{
+	  "data": {"search": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [{
+	    "number": 30,
+	    "title": "fix [PRJ-3]",
+	    "url": "https://github.com/acme/widgets/pull/30",
+	    "isDraft": false,
+	    "merged": false,
+	    "mergedAt": null,
+	    "createdAt": "2026-01-01T00:00:00Z",
+	    "closedAt": null,
+	    "headRefName": "prj-3",
+	    "repository": {"nameWithOwner": "acme/widgets"},
+	    "closingIssuesReferences": {"nodes": []}
+	  }]}}
+	}`
+	mock = executor.NewMockExecutor()
+	mock.SetDefaultBehavior(nil, errors.New("unexpected command"))
+	mock.ExpectCommandWithArgs("herdr", "workspace", "list").WillSucceed(rankWorkspaces, 0).Once().Build()
+	mock.ExpectCommandWithArgs("herdr", "tab", "list").WillSucceed(emptyTabs, 0).Once().Build()
+	mock.ExpectCommand("gh").WillSucceed(openPRFor3, 0).Once().Build()
+	mock.ExpectCommandWithArgs("herdr", "pane", "list").WillSucceed(emptyPanes, 0).Once().Build()
+	mock.ExpectCommand("git").WillSucceed("", 0).Once().Build()
+	useExec(t, mock)
+	stdout, stderr, code = runCmd(t, "start", "PRJ-3", "--fix-pass", "--config", cfgPath, "--db", dbPath)
+	if code != ExitOK || stderr != "" {
+		t.Fatalf("open PR + open child exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "skipped children check (--fix-pass): has open child PRJ-30") {
+		t.Fatalf("open PR + open child stdout missing skipped children note:\n%s", stdout)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Neither claim nor PR + open child: refused with and without --fix-pass.
+	mock = startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwd, nil)
+	_, stderr, code = runCmd(t, "start", "PRJ-2", "--fix-pass", "--config", cfgPath, "--db", dbPath)
+	if code != ExitStartRefused || !strings.Contains(stderr, "--fix-pass requires an active claim or an open pull request") {
+		t.Fatalf("no claim/PR --fix-pass exit = %d, stderr = %q", code, stderr)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	mock = startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwd, nil)
+	_, stderr, code = runCmd(t, "start", "PRJ-2", "--config", cfgPath, "--db", dbPath)
+	if code != ExitStartRefused || !strings.Contains(stderr, "has open child PRJ-20") {
+		t.Fatalf("no claim/PR normal start exit = %d, stderr = %q", code, stderr)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Hold file, live tab, and closed item still refuse --fix-pass even with open child.
+	if err := os.WriteFile(holdPath, []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mock = startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwd, nil)
+	_, stderr, code = runCmd(t, "start", "PRJ-1", "--fix-pass", "--config", cfgPath, "--db", dbPath)
+	if code != ExitStartRefused || !strings.Contains(stderr, "hold "+holdPath) {
+		t.Fatalf("hold file exit = %d, stderr = %q", code, stderr)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(holdPath); err != nil {
+		t.Fatal(err)
+	}
+
+	liveTabs := tabsJSON(tabSpec{id: "w1:t1", label: "PRJ-1", status: "idle"})
+	mock = startMockFull(t, rankWorkspaces, liveTabs, emptyPanes, false, cwd, nil)
+	_, stderr, code = runCmd(t, "start", "PRJ-1", "--fix-pass", "--config", cfgPath, "--db", dbPath)
+	if code != ExitStartRefused || !strings.Contains(stderr, "tab PRJ-1") {
+		t.Fatalf("live tab exit = %d, stderr = %q", code, stderr)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+
+	mock = startMockFull(t, rankWorkspaces, emptyTabs, emptyPanes, false, cwd, nil)
+	_, stderr, code = runCmd(t, "start", "PRJ-4", "--fix-pass", "--config", cfgPath, "--db", dbPath)
+	if code != ExitStartRefused || !strings.Contains(stderr, "done") {
+		t.Fatalf("closed item exit = %d, stderr = %q", code, stderr)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartFixPassOpenChildrenFullLaneStillRefuses(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := writeLaneConfig(t, laneSetup{
+		defaults: "[defaults]\nmax_in_flight = 1\n",
+		linuxMax: 1,
+		order:    `"linux"`,
+	})
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	seedFixPassItems(t, dbPath, "In Progress", host)
+	seedDB(t, dbPath, func(st *store.Store) {
+		ctx := context.Background()
+		if err := st.UpsertItems(ctx, "jira:acme", []source.Item{{
+			Source: "jira:acme", ID: "PRJ-10", Title: "Open child of PRJ-1",
+			URL: "https://example.test/browse/PRJ-10", Type: "Sub-task", State: "To Do", Parent: "PRJ-1",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC().Add(-time.Hour)
+		if err := st.InsertClaim(ctx, store.Claim{
+			Source: "jira:acme", ID: "PRJ-99", ClaimedAt: at,
+			Machine: host, State: store.Started, UpdatedAt: at, Lane: "linux", TabID: "w1:t99",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	src := &fake.Source{
+		SourceName: "jira:acme",
+		Account:    "ada",
+		Items: map[string]source.Item{
+			"PRJ-1": {Source: "jira:acme", ID: "PRJ-1", Title: "Fix existing", State: "In Progress", Assignee: "ada"},
+		},
+	}
+	useSources(t, map[string]*fake.Source{"acme": src})
+
+	runningTabs := tabsJSON(tabSpec{id: "w1:t99", label: "PRJ-99", status: "idle"})
+	mock := laneMock(t)
+	mock.ExpectCommandWithArgs("herdr", "workspace", "list").WillSucceed(rankWorkspaces, 0).Once().Build()
+	mock.ExpectCommandWithArgs("herdr", "tab", "list").WillSucceed(runningTabs, 0).Once().Build()
+	mock.ExpectCommand("gh").WillSucceed(emptyPRs, 0).Once().Build()
+	expectLinuxLane(mock, setup.linux)
+
+	_, stderr, code := runCmd(t, "start", "PRJ-1", "--fix-pass", "--machine", "linux", "--config", setup.cfgPath, "--db", dbPath)
+	if code != ExitStartRefused {
+		t.Fatalf("full lane exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "1 running workers on lane linux (max_workers 1)") {
+		t.Fatalf("full lane stderr = %q", stderr)
+	}
+	if strings.Contains(stderr, "has open child") {
+		t.Fatalf("full lane stderr should not include children refusal: %q", stderr)
+	}
+	if err := mock.AssertExpectationsMet(); err != nil {
+		t.Fatal(err)
+	}
+}

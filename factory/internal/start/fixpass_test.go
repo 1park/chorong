@@ -10,6 +10,7 @@ import (
 	"github.com/chorong-sh/chorong/factory/internal/gate"
 	"github.com/chorong-sh/chorong/factory/internal/gh"
 	"github.com/chorong-sh/chorong/factory/internal/herdr"
+	"github.com/chorong-sh/chorong/factory/internal/source"
 	"github.com/chorong-sh/chorong/factory/internal/store"
 )
 
@@ -173,4 +174,153 @@ func TestFixPassAbandonPreservesHandedOffClaim(t *testing.T) {
 	if aerr != nil || !ok || got.State != store.HandedOff {
 		t.Fatalf("claim after abandon = (%+v, %t, %v), want active handed_off preserved", got, ok, aerr)
 	}
+}
+
+func TestFixPassSkipsOpenChildrenForActiveClaim(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []store.ClaimState{store.Claimed, store.Started, store.HandedOff} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			origAt := fixedNow.Add(-2 * time.Hour)
+			if err := h.st.InsertClaim(context.Background(), store.Claim{
+				Source:    "jira:acme",
+				ID:        "PRJ-123",
+				ClaimedAt: origAt,
+				Machine:   "laptop",
+				State:     state,
+				UpdatedAt: origAt,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			it := h.snap.Items["PRJ-123"]
+			it.State = "In Progress"
+			it.Assignee = "ada"
+			h.snap.Items["PRJ-123"] = it
+			h.src.inner.Items["PRJ-123"] = it
+			h.snap.Items["PRJ-124"] = source.Item{ID: "PRJ-124", Parent: "PRJ-123", Done: false}
+			h.snap.Claims = map[string]store.ClaimState{"PRJ-123": state}
+
+			if err := h.start(h.snap, okGate, Options{Apply: true, FixPass: true}); err != nil {
+				t.Fatalf("Start(--fix-pass) with active %s claim and open child error = %v", state, err)
+			}
+			if !strings.Contains(h.out.String(), "skipped children check (--fix-pass): has open child PRJ-124") {
+				t.Fatalf("stdout missing skipped children note:\n%s", h.out.String())
+			}
+		})
+	}
+}
+
+func TestFixPassSkipsOpenChildrenForOpenPRWithoutClaim(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.snap.Items["PRJ-124"] = source.Item{ID: "PRJ-124", Parent: "PRJ-123", Done: false}
+	h.snap.OpenPRs = []gh.PR{{
+		Repo: "acme/widgets", Number: 8, URL: "https://github.com/acme/widgets/pull/8",
+		Title: "fix [PRJ-123]", Head: "prj-123",
+	}}
+
+	if err := h.start(h.snap, okGate, Options{Apply: true, FixPass: true}); err != nil {
+		t.Fatalf("Start(--fix-pass) with open PR and open child error = %v", err)
+	}
+	if !strings.Contains(h.out.String(), "skipped children check (--fix-pass): has open child PRJ-124") {
+		t.Fatalf("stdout missing skipped children note:\n%s", h.out.String())
+	}
+}
+
+func TestFixPassWithOpenChildRefusesWithoutClaimOrPR(t *testing.T) {
+	t.Parallel()
+
+	t.Run("with --fix-pass", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.snap.Items["PRJ-124"] = source.Item{ID: "PRJ-124", Parent: "PRJ-123", Done: false}
+		err := h.start(h.snap, okGate, Options{Apply: true, FixPass: true})
+		var oe *OutcomeError
+		if !errors.As(err, &oe) || oe.ExitStatus() != ExitRefused {
+			t.Fatalf("err = %v, want ExitRefused", err)
+		}
+		if !strings.Contains(err.Error(), "--fix-pass requires an active claim or an open pull request") {
+			t.Fatalf("err = %q", err)
+		}
+		assertNoClaim(t, h.st, "jira:acme", "PRJ-123")
+	})
+
+	t.Run("without --fix-pass", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.snap.Items["PRJ-124"] = source.Item{ID: "PRJ-124", Parent: "PRJ-123", Done: false}
+		err := h.start(h.snap, okGate, Options{Apply: true})
+		var oe *OutcomeError
+		if !errors.As(err, &oe) || oe.ExitStatus() != ExitRefused {
+			t.Fatalf("err = %v, want ExitRefused", err)
+		}
+		if !strings.Contains(err.Error(), "has open child PRJ-124") {
+			t.Fatalf("err = %q", err)
+		}
+		assertNoClaim(t, h.st, "jira:acme", "PRJ-123")
+	})
+}
+
+func TestFixPassWithOpenChildEnforcesOtherChecks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("closed item still refuses", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		it := h.snap.Items["PRJ-123"]
+		it.Done = true
+		h.snap.Items["PRJ-123"] = it
+		h.src.inner.Items["PRJ-123"] = it
+		h.snap.Items["PRJ-124"] = source.Item{ID: "PRJ-124", Parent: "PRJ-123", Done: false}
+		h.snap.OpenPRs = []gh.PR{{
+			Repo: "acme/widgets", Number: 8, URL: "https://github.com/acme/widgets/pull/8",
+			Title: "fix [PRJ-123]", Head: "prj-123",
+		}}
+
+		err := h.start(h.snap, okGate, Options{Apply: true, FixPass: true})
+		var oe *OutcomeError
+		if !errors.As(err, &oe) || oe.ExitStatus() != ExitRefused || !strings.Contains(err.Error(), "done") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("open blocker still refuses", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		it := h.snap.Items["PRJ-123"]
+		it.BlockedBy = []source.BlockRef{{ID: "PRJ-8"}}
+		h.snap.Items["PRJ-123"] = it
+		h.src.inner.Items["PRJ-123"] = it
+		h.snap.Items["PRJ-8"] = source.Item{ID: "PRJ-8", State: "To Do", Done: false}
+		h.snap.Items["PRJ-124"] = source.Item{ID: "PRJ-124", Parent: "PRJ-123", Done: false}
+		h.snap.OpenPRs = []gh.PR{{
+			Repo: "acme/widgets", Number: 8, URL: "https://github.com/acme/widgets/pull/8",
+			Title: "fix [PRJ-123]", Head: "prj-123",
+		}}
+
+		err := h.start(h.snap, okGate, Options{Apply: true, FixPass: true})
+		var oe *OutcomeError
+		if !errors.As(err, &oe) || oe.ExitStatus() != ExitRefused || !strings.Contains(err.Error(), "blocker PRJ-8 is not done") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("live tab still refuses", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.snap.Items["PRJ-124"] = source.Item{ID: "PRJ-124", Parent: "PRJ-123", Done: false}
+		h.snap.OpenPRs = []gh.PR{{
+			Repo: "acme/widgets", Number: 8, URL: "https://github.com/acme/widgets/pull/8",
+			Title: "fix [PRJ-123]", Head: "prj-123",
+		}}
+		h.herdr.tabs = []herdr.Tab{{ID: "w1:t1", WorkspaceID: "w1", Label: "PRJ-123", AgentStatus: herdr.AgentStatusIdle, PaneCount: 1}}
+
+		err := h.start(h.snap, okGate, Options{Apply: true, FixPass: true})
+		var oe *OutcomeError
+		if !errors.As(err, &oe) || oe.ExitStatus() != ExitRefused || !strings.Contains(err.Error(), `tab "PRJ-123" already exists`) {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }

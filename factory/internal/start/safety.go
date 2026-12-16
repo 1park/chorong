@@ -292,7 +292,7 @@ func readyFailureForStart(it source.Item, snap ready.Snapshot, cfg config.Source
 		result = passRules(result, ready.RuleStatus)
 	}
 	if opts.FixPass {
-		result = passRules(result, ready.RuleClaimed, ready.RulePR)
+		result = passRules(result, ready.RuleClaimed, ready.RulePR, ready.RuleChildren)
 	}
 	if result.Ready {
 		return "", nil

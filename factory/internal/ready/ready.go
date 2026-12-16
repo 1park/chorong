@@ -90,7 +90,7 @@ func Evaluate(it source.Item, snap Snapshot, cfg config.Source, kind string) Res
 		CheckTrust(it, snap, cfg),
 		checkBlockers(it, snap, cfg),
 		checkParent(it, snap, cfg),
-		checkChildren(it, snap),
+		CheckChildren(it, snap),
 		checkClaimed(it, snap),
 		checkTab(it, snap, cfg, kind),
 		checkPR(it, snap, cfg),
@@ -392,8 +392,8 @@ func checkParent(it source.Item, snap Snapshot, cfg config.Source) Check {
 	return Check{Rule: RuleParent, Pass: false, Detail: strings.Join(parts, "; ")}
 }
 
-// checkChildren fails while any other mirrored item with Parent == it.ID is not done.
-func checkChildren(it source.Item, snap Snapshot) Check {
+// CheckChildren fails while any other mirrored item with Parent == it.ID is not done.
+func CheckChildren(it source.Item, snap Snapshot) Check {
 	if it.ID == "" {
 		return Check{Rule: RuleChildren, Pass: true}
 	}

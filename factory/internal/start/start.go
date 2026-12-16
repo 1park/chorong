@@ -82,9 +82,10 @@ type Options struct {
 	// already marked in-progress, or claimed on another machine nickname.
 	ForceTakeOwnership bool
 	// FixPass starts a worker on an item that already has an active claim or
-	// an open pull request. It skips only the max_in_flight check (and the
-	// claimed/pr readiness checks) while still enforcing holds, max_workers,
-	// checkout/lease checks, safety, ownership, and live-tab checks.
+	// an open pull request. It skips only the max_in_flight check and the
+	// open-children readiness check (plus claimed/pr readiness checks) while
+	// still enforcing holds, max_workers, checkout/lease checks, remaining
+	// safety checks, ownership, and live-tab checks.
 	FixPass bool
 	// AgentArgs replaces rules and defaults when AgentArgsSet is true.
 	AgentArgs    []string
@@ -140,7 +141,7 @@ func (s *Starter) Start(ctx context.Context, id string, snap ready.Snapshot, gat
 		if err := s.writePlan(ctx, it, ws, tab, prompt, false, choice, ownClaim); err != nil {
 			return err
 		}
-		if err := s.writeNotes(gateNotes(gateRes, opts)); err != nil {
+		if err := s.writeNotes(s.startNotes(it, snap, gateRes, opts)); err != nil {
 			return err
 		}
 	}
@@ -340,6 +341,16 @@ func (s *Starter) hasActiveClaim(ctx context.Context, id string, snap ready.Snap
 		return false, err //nolint:wrapcheck // propagate context cancellation
 	}
 	return ok, nil
+}
+
+func (s *Starter) startNotes(it source.Item, snap ready.Snapshot, res gate.Result, opts Options) []string {
+	notes := gateNotes(res, opts)
+	if opts.FixPass && s.effectiveClaim().RequireLeaf {
+		if c := ready.CheckChildren(it, snap); !c.Pass {
+			notes = append(notes, "skipped children check (--fix-pass): "+c.Detail)
+		}
+	}
+	return notes
 }
 
 // gateNotes are the gate notes Start prints. --force skips the gate, so none.
