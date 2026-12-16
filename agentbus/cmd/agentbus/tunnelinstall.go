@@ -27,9 +27,15 @@ const (
 	tunnelServiceName  = "agentbus-tunnel"
 	tunnelLaunchdLabel = "com.agentbus.tunnel"
 	tunnelUnitName     = "agentbus-tunnel.service"
+	// tunnelLogName is the launchd tunnel job's stderr, in the state directory.
+	tunnelLogName      = "tunnel.log"
 	outboxServiceName  = "agentbus-outbox"
 	outboxLaunchdLabel = "com.agentbus.outbox"
 	outboxUnitName     = "agentbus-outbox.service"
+	// outboxLogName is the launchd outbox job's stderr, in the state directory.
+	outboxLogName = "outbox.log"
+	// serviceLogMaxBytes rotates launchd stderr logs before a flapping job fills disk.
+	serviceLogMaxBytes int64 = 1 << 20
 )
 
 // tunnelSpec is an ssh forward from this machine's tunnel socket to the
@@ -106,12 +112,12 @@ func installTunnelSpecs(ctx context.Context, prefix string, cfg config.Config, f
 		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
-	tSpec, err := buildTunnelSpec(ctx, cfg, env, flags.dryRun)
+	tSpec, err := buildTunnelSpec(ctx, backend.Name(), cfg, env, flags.dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
-	oSpec, err := buildOutboxSpec(ctx, env)
+	oSpec, err := buildOutboxSpec(ctx, backend.Name(), env, flags.dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
@@ -333,7 +339,7 @@ func hubSocketMissing(cfg config.Config, env []string) error {
 	return fmt.Errorf("the daemon runs on the hub %s; to forward to it, set hub_socket = \"<path>\" in %s to the hub's $XDG_RUNTIME_DIR/agentbus/hub.sock\nOn the hub, run `agentbus paths --json`, or `echo $XDG_RUNTIME_DIR/agentbus/hub.sock`", cfg.Hub, cfgPath)
 }
 
-func buildTunnelSpec(ctx context.Context, cfg config.Config, env []string, dryRun bool) (pkgservice.Spec, error) {
+func buildTunnelSpec(ctx context.Context, backendName string, cfg config.Config, env []string, dryRun bool) (pkgservice.Spec, error) {
 	if cfg.HubSocket == "" {
 		return pkgservice.Spec{}, hubSocketMissing(cfg, env)
 	}
@@ -367,23 +373,27 @@ func buildTunnelSpec(ctx context.Context, cfg config.Config, env []string, dryRu
 	if spec.identityAgent != "" {
 		vars = append(vars, [2]string{"SSH_AUTH_SOCK", spec.identityAgent})
 	}
-	// ssh -L does not create the socket's directory.
+	// ssh -L does not create the socket's directory, and launchd does not
+	// create the state directory for StandardErrorPath.
 	if !dryRun {
 		if err := os.MkdirAll(filepath.Dir(spec.local), 0o700); err != nil {
 			return pkgservice.Spec{}, fmt.Errorf("create tunnel socket dir: %w", err)
 		}
+		if err := os.MkdirAll(dirs.StateDir, 0o700); err != nil {
+			return pkgservice.Spec{}, fmt.Errorf("create the state dir: %w", err)
+		}
 	}
-	return tunnelUnitSpec(spec, vars), nil
+	return tunnelUnitSpec(backendName, spec, filepath.Join(dirs.StateDir, tunnelLogName), vars), nil
 }
 
 func tunnelPath(goos, home string, env []string) (string, error) {
-	return serviceUnitPath(goos, home, env, tunnelUnitSpec(tunnelSpec{
+	return serviceUnitPath(goos, home, env, tunnelUnitSpec(pkgservice.BackendAuto, tunnelSpec{
 		ssh: "/usr/bin/ssh", target: "hub", local: "/tmp/tunnel.sock", remote: "/tmp/hub.sock",
-	}, nil))
+	}, "", nil))
 }
 
 func outboxPath(goos, home string, env []string) (string, error) {
-	return serviceUnitPath(goos, home, env, outboxUnitSpec("/bin/agentbus", nil))
+	return serviceUnitPath(goos, home, env, outboxUnitSpec(pkgservice.BackendAuto, "/bin/agentbus", "", nil))
 }
 
 // applyStableAgent points a hub client with no ssh_identity_agent at
@@ -449,7 +459,7 @@ func writeIdentityAgent(env []string) error {
 	return nil
 }
 
-func buildOutboxSpec(ctx context.Context, env []string) (pkgservice.Spec, error) {
+func buildOutboxSpec(ctx context.Context, backendName string, env []string, dryRun bool) (pkgservice.Spec, error) {
 	if _, err := homeFrom(env); err != nil {
 		return pkgservice.Spec{}, err
 	}
@@ -457,10 +467,25 @@ func buildOutboxSpec(ctx context.Context, env []string) (pkgservice.Spec, error)
 	if err != nil {
 		return pkgservice.Spec{}, fmt.Errorf("cannot find this executable: %w", err)
 	}
-	return outboxUnitSpec(exe, supervisorEnv(env)), nil
+	state, err := paths.StateDir(env)
+	if err != nil {
+		return pkgservice.Spec{}, fmt.Errorf("locate the outbox log: %w", err)
+	}
+	if !dryRun {
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			return pkgservice.Spec{}, fmt.Errorf("create the state dir: %w", err)
+		}
+	}
+	return outboxUnitSpec(backendName, exe, filepath.Join(state, outboxLogName), supervisorEnv(env)), nil
 }
 
-func outboxUnitSpec(exe string, envVars [][2]string) pkgservice.Spec {
+func outboxUnitSpec(backendName, exe, logPath string, envVars [][2]string) pkgservice.Spec {
+	var stderrPath string
+	var maxLogBytes int64
+	if backendName == pkgservice.BackendLaunchd {
+		stderrPath = logPath
+		maxLogBytes = serviceLogMaxBytes
+	}
 	return pkgservice.Spec{
 		Name:        outboxServiceName,
 		Label:       outboxLaunchdLabel,
@@ -468,12 +493,28 @@ func outboxUnitSpec(exe string, envVars [][2]string) pkgservice.Spec {
 		Mode:        pkgservice.ModeDaemon,
 		Args:        []string{exe, "outbox", "flush", "--watch"},
 		Env:         envVars,
+		StderrPath:  stderrPath,
+		MaxLogBytes: maxLogBytes,
 		Restart:     pkgservice.RestartAlways,
 		RestartSec:  5 * time.Second,
 	}
 }
 
-func tunnelUnitSpec(spec tunnelSpec, envVars [][2]string) pkgservice.Spec {
+func outboxBody(goos, exe, logPath string, envVars [][2]string) (string, error) {
+	backendName := ""
+	if goos == "darwin" {
+		backendName = pkgservice.BackendLaunchd
+	}
+	return renderSpecBody(goos, nil, outboxUnitSpec(backendName, exe, logPath, envVars))
+}
+
+func tunnelUnitSpec(backendName string, spec tunnelSpec, logPath string, envVars [][2]string) pkgservice.Spec {
+	var stderrPath string
+	var maxLogBytes int64
+	if backendName == pkgservice.BackendLaunchd {
+		stderrPath = logPath
+		maxLogBytes = serviceLogMaxBytes
+	}
 	return pkgservice.Spec{
 		Name:        tunnelServiceName,
 		Label:       tunnelLaunchdLabel,
@@ -482,6 +523,8 @@ func tunnelUnitSpec(spec tunnelSpec, envVars [][2]string) pkgservice.Spec {
 		PreStart:    []string{"/bin/mkdir", "-p", filepath.Dir(spec.local)},
 		Args:        spec.sshArgs(),
 		Env:         envVars,
+		StderrPath:  stderrPath,
+		MaxLogBytes: maxLogBytes,
 		Restart:     pkgservice.RestartAlways,
 		RestartSec:  5 * time.Second,
 	}
@@ -490,6 +533,10 @@ func tunnelUnitSpec(spec tunnelSpec, envVars [][2]string) pkgservice.Spec {
 // tunnelBody is the unit that runs the forward and restarts it when it
 // exits. Each start first creates the socket's directory, which a
 // reboot may clear.
-func tunnelBody(goos string, spec tunnelSpec, envVars [][2]string) (string, error) {
-	return renderSpecBody(goos, nil, tunnelUnitSpec(spec, envVars))
+func tunnelBody(goos string, spec tunnelSpec, logPath string, envVars [][2]string) (string, error) {
+	backendName := ""
+	if goos == "darwin" {
+		backendName = pkgservice.BackendLaunchd
+	}
+	return renderSpecBody(goos, nil, tunnelUnitSpec(backendName, spec, logPath, envVars))
 }

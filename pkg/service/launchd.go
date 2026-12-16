@@ -331,18 +331,57 @@ func renderLaunchdPlist(spec Spec) (string, error) {
 }
 
 func launchdProgramArguments(spec Spec) []string {
-	if len(spec.PreStart) == 0 {
+	rotations := launchdLogRotations(spec)
+	if len(spec.PreStart) == 0 && len(rotations) == 0 {
 		return spec.Args
 	}
-	preParts := make([]string, len(spec.PreStart))
-	for i, arg := range spec.PreStart {
-		preParts[i] = shellQuote(arg)
+	var tail string
+	if len(spec.PreStart) > 0 {
+		preParts := make([]string, len(spec.PreStart))
+		for i, arg := range spec.PreStart {
+			preParts[i] = shellQuote(arg)
+		}
+		tail = strings.Join(preParts, " ") + ` && exec "$@"`
+	} else {
+		tail = `exec "$@"`
 	}
-	script := strings.Join(preParts, " ") + ` && exec "$@"`
+	script := tail
+	if len(rotations) > 0 {
+		script = strings.Join(rotations, "; ") + "; " + tail
+	}
 	out := make([]string, 0, 4+len(spec.Args))
 	out = append(out, "/bin/sh", "-c", script, "sh")
 	out = append(out, spec.Args...)
 	return out
+}
+
+func launchdLogRotations(spec Spec) []string {
+	if spec.MaxLogBytes <= 0 {
+		return nil
+	}
+	if spec.StdoutPath != "" && spec.StdoutPath == spec.StderrPath {
+		q := shellQuote(spec.StdoutPath)
+		return []string{launchdRotateLog(spec.StdoutPath, ">>"+q+" 2>&1", spec.MaxLogBytes)}
+	}
+	var out []string
+	if spec.StdoutPath != "" {
+		q := shellQuote(spec.StdoutPath)
+		out = append(out, launchdRotateLog(spec.StdoutPath, ">>"+q, spec.MaxLogBytes))
+	}
+	if spec.StderrPath != "" {
+		q := shellQuote(spec.StderrPath)
+		out = append(out, launchdRotateLog(spec.StderrPath, "2>>"+q, spec.MaxLogBytes))
+	}
+	return out
+}
+
+func launchdRotateLog(path, redir string, maxBytes int64) string {
+	q := shellQuote(path)
+	qBackup := shellQuote(path + ".1")
+	return fmt.Sprintf(
+		`if [ -f %s ] && [ "$(($(wc -c < %s 2>/dev/null || printf 0)))" -ge %d ]; then mv -f %s %s && exec %s; fi`,
+		q, q, maxBytes, q, qBackup, redir,
+	)
 }
 
 func writeLaunchdCalendarIntervals(b *strings.Builder, intervals []calendarInterval) {

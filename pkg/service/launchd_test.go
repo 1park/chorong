@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/xml"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -403,5 +406,175 @@ func TestLaunchdLifecycle(t *testing.T) {
 	}
 	if len(runner.calls) != 1 || runner.calls[0].String() != "launchctl kickstart -k gui/501/com.agentbus.agentbusd" {
 		t.Fatalf("Restart(custom label) calls = %v", runner.calls)
+	}
+}
+
+func TestLaunchdRenderMaxLogBytes(t *testing.T) {
+	b := NewLaunchd(&System{
+		Env:    &fakeEnv{goos: "darwin", uid: 501, vars: map[string]string{"HOME": "/Users/alice"}},
+		FS:     newFakeFS(),
+		Runner: newFakeRunner(),
+	})
+
+	tests := []struct {
+		name        string
+		spec        Spec
+		wantSubstrs []string
+	}{
+		{
+			name: "stderr rotation without prestart",
+			spec: Spec{
+				Name:        "agentbus-outbox",
+				Mode:        ModeDaemon,
+				Args:        []string{"/usr/local/bin/agentbus", "outbox", "flush", "--watch"},
+				StderrPath:  "/state/agentbus/outbox.log",
+				MaxLogBytes: 1 << 20,
+				Restart:     RestartAlways,
+			},
+			wantSubstrs: []string{
+				"<string>/bin/sh</string>",
+				"<string>-c</string>",
+				"mv -f /state/agentbus/outbox.log /state/agentbus/outbox.log.1",
+				"exec 2&gt;&gt;/state/agentbus/outbox.log",
+				"1048576",
+				"<key>StandardErrorPath</key>\n  <string>/state/agentbus/outbox.log</string>",
+				"<string>/usr/local/bin/agentbus</string>",
+			},
+		},
+		{
+			name: "stderr rotation with prestart",
+			spec: Spec{
+				Name:        "agentbus-tunnel",
+				Mode:        ModeDaemon,
+				PreStart:    []string{"/bin/mkdir", "-p", "/rt/agentbus"},
+				Args:        []string{"/usr/bin/ssh", "-N", "me@hub"},
+				StderrPath:  "/state/agentbus/tunnel.log",
+				MaxLogBytes: 1 << 20,
+				Restart:     RestartAlways,
+			},
+			wantSubstrs: []string{
+				"<string>/bin/sh</string>",
+				"mv -f /state/agentbus/tunnel.log /state/agentbus/tunnel.log.1",
+				"/bin/mkdir -p /rt/agentbus",
+				"<key>StandardErrorPath</key>\n  <string>/state/agentbus/tunnel.log</string>",
+				"<string>/usr/bin/ssh</string>",
+			},
+		},
+		{
+			name: "combined stdout and stderr rotation",
+			spec: Spec{
+				Name:        "combined",
+				Mode:        ModeDaemon,
+				Args:        []string{"/usr/local/bin/svc"},
+				StdoutPath:  "/state/my dir/svc.log",
+				StderrPath:  "/state/my dir/svc.log",
+				MaxLogBytes: 4096,
+			},
+			wantSubstrs: []string{
+				"mv -f &#39;/state/my dir/svc.log&#39; &#39;/state/my dir/svc.log.1&#39;",
+				"exec &gt;&gt;&#39;/state/my dir/svc.log&#39; 2&gt;&amp;1",
+				"4096",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			arts, err := b.Render(tc.spec)
+			if err != nil {
+				t.Fatalf("Render() error = %v", err)
+			}
+			assertValidXML(t, arts[0].Content)
+			for _, sub := range tc.wantSubstrs {
+				if !strings.Contains(arts[0].Content, sub) {
+					t.Errorf("plist missing %q\nfull plist:\n%s", sub, arts[0].Content)
+				}
+			}
+		})
+	}
+}
+
+func TestLaunchdLogRotationExecution(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state dir")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "tunnel.log")
+	backupPath := logPath + ".1"
+	preDir := filepath.Join(dir, "sock dir")
+
+	runOnce := func(msg string) {
+		t.Helper()
+		spec := Spec{
+			Name:        "agentbus-tunnel",
+			Mode:        ModeDaemon,
+			PreStart:    []string{"/bin/mkdir", "-p", preDir},
+			Args:        []string{"/bin/sh", "-c", `printf '%s\n' "$1" >&2`, "child", msg},
+			StderrPath:  logPath,
+			MaxLogBytes: 32,
+		}
+		argv := launchdProgramArguments(spec)
+		// Simulate launchd opening StandardErrorPath in append mode before exec.
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // test executes generated launchd wrapper
+		cmd.Stderr = f
+		err = cmd.Run()
+		_ = f.Close()
+		if err != nil {
+			t.Fatalf("runOnce(%q) failed: %v", msg, err)
+		}
+	}
+
+	// Run 1: under the limit, appends to tunnel.log with no backup.
+	runOnce("first-short-line")
+	if _, err := os.Stat(preDir); err != nil {
+		t.Fatalf("PreStart did not create %s: %v", preDir, err)
+	}
+	if _, err := os.Stat(backupPath); err == nil {
+		t.Fatal("rotated before reaching MaxLogBytes")
+	}
+
+	// Run 2: still under 32 bytes at start, pushes file over 32 bytes.
+	runOnce("second-line-pushes-over-32-bytes")
+	if _, err := os.Stat(backupPath); err == nil {
+		t.Fatal("rotated before log exceeded MaxLogBytes prior to start")
+	}
+
+	// Run 3: starts with log >= 32 bytes, rotates to .1 and writes to fresh tunnel.log.
+	runOnce("third-after-rotate")
+	gotCur, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCur) != "third-after-rotate\n" {
+		t.Fatalf("current log = %q, want %q", gotCur, "third-after-rotate\n")
+	}
+	gotBackup, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotBackup), "first-short-line") || !strings.Contains(string(gotBackup), "second-line-pushes-over-32-bytes") {
+		t.Fatalf("backup log = %q, want prior runs", gotBackup)
+	}
+
+	// Run 4 & 5: flap again past MaxLogBytes; .1 is replaced so disk stays bounded.
+	runOnce("fourth-line-pushes-over-32-bytes-again")
+	runOnce("fifth-fresh")
+	gotCur, err = os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCur) != "fifth-fresh\n" {
+		t.Fatalf("current log after second rotation = %q, want %q", gotCur, "fifth-fresh\n")
+	}
+	gotBackup, err = os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(gotBackup), "first-short-line") || !strings.Contains(string(gotBackup), "fourth-line-pushes-over-32-bytes-again") {
+		t.Fatalf("backup log after second rotation = %q, want replaced backup", gotBackup)
 	}
 }

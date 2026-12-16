@@ -34,6 +34,7 @@ func TestSpecValidate(t *testing.T) {
 				PreStart:    []string{"/bin/mkdir", "-p", "/tmp/run"},
 				StdoutPath:  "/tmp/factory.out",
 				StderrPath:  "/tmp/factory.err",
+				MaxLogBytes: 1 << 20,
 				Restart:     RestartAlways,
 				RestartSec:  5 * time.Second,
 				After:       []string{"network-online.target", "herdr.service"},
@@ -221,6 +222,17 @@ func TestSpecValidate(t *testing.T) {
 				WorkDir: "/tmp/a\nb",
 			},
 			wantErr: "work",
+		},
+		{
+			name: "negative max log bytes",
+			spec: Spec{
+				Name:        "good",
+				Mode:        ModeDaemon,
+				Args:        []string{"/bin/true"},
+				StderrPath:  "/tmp/err.log",
+				MaxLogBytes: -1,
+			},
+			wantErr: "max log bytes",
 		},
 		{
 			name: "missing mode",

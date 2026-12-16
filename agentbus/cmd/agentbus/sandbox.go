@@ -30,6 +30,7 @@ import (
 	"github.com/chorong-sh/chorong/pkg/hubcall"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 	"github.com/chorong-sh/chorong/pkg/remotecall"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"github.com/chorong-sh/chorong/pkg/testguard"
 	"github.com/chorong-sh/chorong/pkg/toolcli"
 )
@@ -761,13 +762,50 @@ func reportTunnelExit(ctx context.Context, env []string, stdout io.Writer) {
 		exitFn = fn
 	}
 	code, ok := exitFn(ctx, env)
-	if !ok || code != 255 {
+	if !ok || code == 0 {
 		return
 	}
-	facts := gatherTunnelAuth(ctx, env)
-	facts.Exit255 = true
-	if msg := diagnoseTunnelAuth(facts); msg != "" {
-		fmt.Fprintln(stdout, msg)
+	var msg string
+	if code == 255 {
+		facts := gatherTunnelAuth(ctx, env)
+		facts.Exit255 = true
+		msg = diagnoseTunnelAuth(facts)
+	} else if dirs, err := paths.FromEnv(env); err == nil && checkSocket(ctx, dirs.TunnelSocketPath) == "ok" {
+		msg = fmt.Sprintf("tunnel is up; an old exit %d is stale.", code)
+	} else {
+		msg = fmt.Sprintf("tunnel unit exited %d.", code)
+	}
+	if msg == "" {
+		return
+	}
+	fmt.Fprintln(stdout, msg)
+	cfg, _ := hubSettings(env)
+	if loc := tunnelLogLocation(runtime.GOOS, cfg, env); loc != "" {
+		fmt.Fprintf(stdout, "tunnel log: %s\n", loc)
+	}
+}
+
+func tunnelLogLocation(goos string, cfg config.Config, env []string) string {
+	backend := strings.ToLower(strings.TrimSpace(cfg.Service.Backend))
+	if backend == "" || backend == pkgservice.BackendAuto {
+		switch goos {
+		case "darwin":
+			backend = pkgservice.BackendLaunchd
+		case "linux":
+			backend = pkgservice.BackendSystemd
+		}
+	}
+	switch backend {
+	case pkgservice.BackendLaunchd:
+		state, err := paths.StateDir(env)
+		if err != nil {
+			return ""
+		}
+		return filepath.Join(state, tunnelLogName)
+	case pkgservice.BackendSystemd:
+		return "journalctl --user -u " + tunnelUnitName
+	default:
+		return ""
 	}
 }
 

@@ -74,6 +74,9 @@ type Spec struct {
 	PreStart   []string
 	StdoutPath string
 	StderrPath string
+	// MaxLogBytes rotates StdoutPath and StderrPath to <path>.1 on start when
+	// at or above this size (0 disables rotation).
+	MaxLogBytes int64
 
 	// Daemon options (ModeDaemon).
 	Restart RestartPolicy
@@ -144,6 +147,9 @@ func (s Spec) Validate() error {
 	}
 	if hasControlLineBreak(s.StderrPath) {
 		return errors.New("stderr path must not contain newlines or NUL bytes")
+	}
+	if s.MaxLogBytes < 0 {
+		return fmt.Errorf("max log bytes must be non-negative, got %d", s.MaxLogBytes)
 	}
 	for i, kv := range s.Env {
 		if !envKeyRE.MatchString(kv[0]) {

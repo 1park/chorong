@@ -13,6 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/chorong-sh/chorong/agentbus/internal/config"
+	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 )
 
 func TestTunnelUnitTexts(t *testing.T) {
@@ -24,7 +28,7 @@ func TestTunnelUnitTexts(t *testing.T) {
 		local:  "/rt/agentbus/tunnel.sock",
 		remote: "/run/user/1000/agentbus/hub.sock",
 	}
-	plist, err := tunnelBody("darwin", spec, vars)
+	plist, err := tunnelBody("darwin", spec, "/state/agentbus/tunnel.log", vars)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +46,8 @@ func TestTunnelUnitTexts(t *testing.T) {
 		"<string>/rt/agentbus/tunnel.sock:/run/user/1000/agentbus/hub.sock</string>",
 		"<string>--</string>\n    <string>me@hub</string>",
 		"<key>KeepAlive</key>",
+		"<key>StandardErrorPath</key>\n  <string>/state/agentbus/tunnel.log</string>",
+		"mv -f /state/agentbus/tunnel.log /state/agentbus/tunnel.log.1",
 		"<string>/Users/me</string>",
 	} {
 		if !strings.Contains(plist, want) {
@@ -49,7 +55,7 @@ func TestTunnelUnitTexts(t *testing.T) {
 		}
 	}
 
-	unit, err := tunnelBody("linux", spec, vars)
+	unit, err := tunnelBody("linux", spec, "/state/agentbus/tunnel.log", vars)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +72,9 @@ func TestTunnelUnitTexts(t *testing.T) {
 			t.Fatalf("unit missing %s\n%s", want, unit)
 		}
 	}
+	if strings.Contains(unit, "StandardError=") {
+		t.Fatalf("linux tunnel unit sets StandardError instead of using the journal:\n%s", unit)
+	}
 	path, err := tunnelPath("linux", "/home/me", []string{"XDG_CONFIG_HOME=/cfg"})
 	if err != nil || path != filepath.Join("/cfg", "systemd", "user", tunnelUnitName) {
 		t.Fatalf("systemd path = %s, %v", path, err)
@@ -74,8 +83,53 @@ func TestTunnelUnitTexts(t *testing.T) {
 	if err != nil || path != filepath.Join("/Users/me", "Library", "LaunchAgents", tunnelLaunchdLabel+".plist") {
 		t.Fatalf("launchd path = %s, %v", path, err)
 	}
-	if _, err := tunnelBody("plan9", spec, nil); err == nil {
+	if _, err := tunnelBody("plan9", spec, "", nil); err == nil {
 		t.Fatal("plan9 tunnel body succeeded")
+	}
+}
+
+func TestOutboxUnitTexts(t *testing.T) {
+	t.Parallel()
+	vars := [][2]string{{"HOME", "/Users/me"}}
+	plist, err := outboxBody("darwin", "/opt/bin/agentbus", "/state/agentbus/outbox.log", vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"<string>" + outboxLaunchdLabel + "</string>",
+		"<string>/bin/sh</string>",
+		"<string>/opt/bin/agentbus</string>\n    <string>outbox</string>\n    <string>flush</string>\n    <string>--watch</string>",
+		"<key>KeepAlive</key>",
+		"<key>StandardErrorPath</key>\n  <string>/state/agentbus/outbox.log</string>",
+		"mv -f /state/agentbus/outbox.log /state/agentbus/outbox.log.1",
+		"<string>/Users/me</string>",
+	} {
+		if !strings.Contains(plist, want) {
+			t.Fatalf("outbox plist missing %s\n%s", want, plist)
+		}
+	}
+
+	unit, err := outboxBody("linux", "/opt/bin/agentbus", "/state/agentbus/outbox.log", vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Description=agentbus outbox flush for this hub-mode client\n",
+		"ExecStart=/opt/bin/agentbus outbox flush --watch\n",
+		"Restart=always\n",
+		"RestartSec=5\n",
+		"Environment=HOME=/Users/me\n",
+		"WantedBy=default.target\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("outbox unit missing %s\n%s", want, unit)
+		}
+	}
+	if strings.Contains(unit, "StandardError=") {
+		t.Fatalf("linux outbox unit sets StandardError instead of using the journal:\n%s", unit)
+	}
+	if _, err := outboxBody("plan9", "/opt/bin/agentbus", "", nil); err == nil {
+		t.Fatal("plan9 outbox body succeeded")
 	}
 }
 
@@ -93,11 +147,11 @@ func TestTunnelSSHArgsIncludeIdentityAgent(t *testing.T) {
 	if slices.Index(args, opt) < 0 || slices.Index(args, opt) > slices.Index(args, "-L") {
 		t.Fatalf("ssh args = %q", args)
 	}
-	plist, err := tunnelBody("darwin", spec, nil)
+	plist, err := tunnelBody("darwin", spec, "/state/agentbus/tunnel.log", nil)
 	if err != nil || !strings.Contains(plist, "<string>"+opt+"</string>") {
 		t.Fatalf("plist = %s, %v", plist, err)
 	}
-	unit, err := tunnelBody("linux", spec, nil)
+	unit, err := tunnelBody("linux", spec, "/state/agentbus/tunnel.log", nil)
 	if err != nil || !strings.Contains(unit, `-o IdentityAgent=/Users/me/.ssh/agent.sock`) {
 		t.Fatalf("unit = %s, %v", unit, err)
 	}
@@ -514,11 +568,11 @@ func TestTunnelBodyCarriesSSHAuthSock(t *testing.T) {
 		identityAgent: "/home/u/.ssh/agent.sock",
 	}
 	vars := [][2]string{{"SSH_AUTH_SOCK", "/home/u/.ssh/agent.sock"}}
-	unit, err := tunnelBody("linux", spec, vars)
+	unit, err := tunnelBody("linux", spec, "/state/agentbus/tunnel.log", vars)
 	if err != nil || !strings.Contains(unit, "Environment=SSH_AUTH_SOCK=/home/u/.ssh/agent.sock\n") {
 		t.Fatalf("unit = %s, %v", unit, err)
 	}
-	plist, err := tunnelBody("darwin", spec, vars)
+	plist, err := tunnelBody("darwin", spec, "/state/agentbus/tunnel.log", vars)
 	if err != nil || !strings.Contains(plist, "<key>SSH_AUTH_SOCK</key>") || !strings.Contains(plist, "<string>/home/u/.ssh/agent.sock</string>") {
 		t.Fatalf("plist = %s, %v", plist, err)
 	}
@@ -578,11 +632,101 @@ func TestHubInstallBackendOverride(t *testing.T) {
 	if stdout != "wrote "+wantTunnel+"\nwrote "+wantOutbox+"\nwrote "+wantPolicy+"\n" {
 		t.Fatalf("stdout = %q", stdout)
 	}
-	if data, err := os.ReadFile(wantTunnel); err != nil || !strings.Contains(string(data), "ExecStartPre=/bin/mkdir -p") {
+	if data, err := os.ReadFile(wantTunnel); err != nil || !strings.Contains(string(data), "ExecStartPre=/bin/mkdir -p") || strings.Contains(string(data), "StandardError=") {
 		t.Fatalf("tunnel unit = %s, %v", data, err)
+	}
+	if data, err := os.ReadFile(wantOutbox); err != nil || strings.Contains(string(data), "StandardError=") {
+		t.Fatalf("outbox unit = %s, %v", data, err)
+	}
+
+	home := strings.TrimPrefix(env[0], "HOME=")
+	stateDir, err := paths.StateDir(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = h.runEnv(t, env, "", "install", "--backend", "launchd")
+	if code != 0 {
+		t.Fatalf("install --backend launchd = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	wantTunnelPlist := filepath.Join(home, "Library", "LaunchAgents", tunnelLaunchdLabel+".plist")
+	wantOutboxPlist := filepath.Join(home, "Library", "LaunchAgents", outboxLaunchdLabel+".plist")
+	wantTunnelLog := filepath.Join(stateDir, tunnelLogName)
+	wantOutboxLog := filepath.Join(stateDir, outboxLogName)
+	if data, err := os.ReadFile(wantTunnelPlist); err != nil || !strings.Contains(string(data), "<key>StandardErrorPath</key>\n  <string>"+wantTunnelLog+"</string>") {
+		t.Fatalf("tunnel plist = %s, %v", data, err)
+	}
+	if data, err := os.ReadFile(wantOutboxPlist); err != nil || !strings.Contains(string(data), "<key>StandardErrorPath</key>\n  <string>"+wantOutboxLog+"</string>") {
+		t.Fatalf("outbox plist = %s, %v", data, err)
 	}
 
 	if code, _, _ := h.runEnv(t, env, "", "install", "--backend", "cron"); code != 2 {
 		t.Fatalf("install --backend cron = %d, want 2", code)
 	}
+}
+
+func TestDoctorNamesTunnelLogOnExitStatus(t *testing.T) {
+	t.Parallel()
+	stateEnv := []string{"HOME=/Users/me", "XDG_STATE_HOME=/state"}
+	if got := tunnelLogLocation("darwin", config.Config{}, stateEnv); got != filepath.Join("/state", "agentbus", tunnelLogName) {
+		t.Fatalf("darwin auto log location = %q", got)
+	}
+	if got := tunnelLogLocation("linux", config.Config{}, stateEnv); got != "journalctl --user -u "+tunnelUnitName {
+		t.Fatalf("linux auto log location = %q", got)
+	}
+	if got := tunnelLogLocation("linux", config.Config{Service: pkgservice.Config{Backend: pkgservice.BackendLaunchd}}, stateEnv); got != filepath.Join("/state", "agentbus", tunnelLogName) {
+		t.Fatalf("launchd override log location = %q", got)
+	}
+	if got := tunnelLogLocation("darwin", config.Config{Service: pkgservice.Config{Backend: pkgservice.BackendSystemd}}, stateEnv); got != "journalctl --user -u "+tunnelUnitName {
+		t.Fatalf("systemd override log location = %q", got)
+	}
+
+	t.Run("launchd exit 255", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t, `hub = "me@hub"`, "[service]\nbackend = \"launchd\"")
+		stateDir, err := paths.StateDir(h.env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.hooks.tunnelExitStatus = func(context.Context, []string) (int, bool) { return 255, true }
+		code, stdout, stderr := h.run(t, "", "doctor")
+		if stderr != "" || code > 2 {
+			t.Fatalf("doctor = %d, stderr %q", code, stderr)
+		}
+		wantLog := "tunnel log: " + filepath.Join(stateDir, tunnelLogName)
+		if !strings.Contains(stdout, wantLog) {
+			t.Fatalf("doctor stdout lacks %q:\n%s", wantLog, stdout)
+		}
+	})
+
+	t.Run("systemd exit 255", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t, `hub = "me@hub"`, "[service]\nbackend = \"systemd\"")
+		h.hooks.tunnelExitStatus = func(context.Context, []string) (int, bool) { return 255, true }
+		code, stdout, stderr := h.run(t, "", "doctor")
+		if stderr != "" || code > 2 {
+			t.Fatalf("doctor = %d, stderr %q", code, stderr)
+		}
+		wantLog := "tunnel log: journalctl --user -u " + tunnelUnitName
+		if !strings.Contains(stdout, wantLog) {
+			t.Fatalf("doctor stdout lacks %q:\n%s", wantLog, stdout)
+		}
+	})
+
+	t.Run("non-255 exit reports code and log", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t, `hub = "me@hub"`, "[service]\nbackend = \"launchd\"")
+		stateDir, err := paths.StateDir(h.env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.hooks.tunnelExitStatus = func(context.Context, []string) (int, bool) { return 1, true }
+		code, stdout, stderr := h.run(t, "", "doctor")
+		if stderr != "" || code > 2 {
+			t.Fatalf("doctor = %d, stderr %q", code, stderr)
+		}
+		wantLog := "tunnel log: " + filepath.Join(stateDir, tunnelLogName)
+		if !strings.Contains(stdout, "tunnel unit exited 1") || !strings.Contains(stdout, wantLog) {
+			t.Fatalf("doctor stdout lacks exit 1 or %q:\n%s", wantLog, stdout)
+		}
+	})
 }

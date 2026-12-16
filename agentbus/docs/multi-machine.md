@@ -171,7 +171,11 @@ without a terminal, so the key must work without a prompt. With
 unit of `agentbus hibernate --policy` (see [On a hub-mode client](hibernate.md)).
 `install` also writes `com.agentbus.outbox` (macOS) or
 `agentbus-outbox.service` (Linux), which runs ~agentbus outbox flush
---watch~ and retries queued sends when the tunnel answers.
+--watch~ and retries queued sends when the tunnel answers. On macOS, the
+tunnel and outbox jobs write rotated stderr logs to
+`$XDG_STATE_HOME/agentbus/tunnel.log` and `outbox.log`; under systemd,
+stderr goes to the user journal (`journalctl --user -u
+agentbus-tunnel.service` and `agentbus-outbox.service`).
 
 A send or reply that prints `queued` is not at the hub yet. Do not
 resend it. Check `agentbus status <client-id>`.
