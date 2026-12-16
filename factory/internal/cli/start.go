@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -191,7 +190,7 @@ func startLocal(ctx context.Context, cmd *cobra.Command, in laneStartInput, opts
 		Store:    st,
 		Herdr:    client,
 		Hostname: host,
-		Now:      func() time.Time { return time.Now().UTC() },
+		Now:      nowUTC,
 		Out:      cmd.OutOrStdout(),
 		Caller:   caller,
 		Stash:    gate.GitStashCount(exec),
@@ -253,7 +252,7 @@ func startGate(ctx context.Context, st *store.Store, snap ready.Snapshot, src co
 		Pulls:                   snap.OpenPRs,
 		PRTitlePattern:          cfg.PRTitlePattern,
 		LastStartedAt:           started,
-		Now:                     time.Now().UTC(),
+		Now:                     nowUTC(),
 		LeaseGate:               cfg.Lease.Gate,
 		Lease:                   gate.LeaseReader(agentbus.NewClient(exec, "agentbus")),
 		LeaseOwner:              owner,

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -105,7 +104,7 @@ func runAdopt(ctx context.Context, cmd *cobra.Command, id string, flags adoptFla
 		Snap:     snap,
 		Panes:    panes,
 		Hostname: host,
-		Now:      func() time.Time { return time.Now().UTC() },
+		Now:      nowUTC,
 		Lane:     lane.Name,
 	}, adopt.Request{ID: id, Pane: pane, Tab: tab, PRs: prs})
 }

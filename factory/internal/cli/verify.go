@@ -169,7 +169,7 @@ func verifyInput(ctx context.Context, loaded verifyLoaded) (verify.Input, error)
 	}
 	return verify.Input{
 		ID:       loaded.id,
-		Now:      time.Now().UTC(),
+		Now:      nowUTC(),
 		Cfg:      loaded.cfg,
 		Claim:    loaded.claim,
 		HasClaim: loaded.found,
@@ -241,7 +241,7 @@ func recordSeenPRs(ctx context.Context, st *store.Store, loaded verifyLoaded) er
 		return nil
 	}
 	claim := loaded.claim
-	if err := st.FillClaim(ctx, claim.Source, claim.ID, claim.ClaimedAt, claim.TabID, claim.WorkspaceID, merged, time.Now().UTC()); err != nil {
+	if err := st.FillClaim(ctx, claim.Source, claim.ID, claim.ClaimedAt, claim.TabID, claim.WorkspaceID, merged, nowUTC()); err != nil {
 		return fmt.Errorf("verify %s: record pull request: %w", loaded.id, err)
 	}
 	return nil

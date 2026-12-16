@@ -309,7 +309,7 @@ func buildEngine(ctx context.Context, cmd *cobra.Command, cfg *config.Config, st
 		Wake:           promptWaker(cfg, deps.Exec),
 		Machine:        laneMachine(deps.Exec),
 		Leases:         agentbus.NewClient(deps.Exec, "agentbus").All,
-		Now:            func() time.Time { return time.Now().UTC() },
+		Now:            nowUTC,
 		Hostname:       host,
 		Out:            cmd.OutOrStdout(),
 		Apply:          apply || !cfg.Defaults.DryRun,

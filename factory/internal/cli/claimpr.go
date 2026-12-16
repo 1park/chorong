@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -89,7 +88,7 @@ func runClaimPR(ctx context.Context, cmd *cobra.Command, id, ref string) (err er
 	if store.SameClaimPRs(claim.PRs, merged) {
 		return nil
 	}
-	if err := st.FillClaim(ctx, claim.Source, claim.ID, claim.ClaimedAt, claim.TabID, claim.WorkspaceID, merged, time.Now().UTC()); err != nil {
+	if err := st.FillClaim(ctx, claim.Source, claim.ID, claim.ClaimedAt, claim.TabID, claim.WorkspaceID, merged, nowUTC()); err != nil {
 		return fmt.Errorf("claim-pr %s: %w", it.ID, err)
 	}
 	return nil

@@ -35,6 +35,8 @@ const guardedRepo = `{"guarded": true, "checkout": "/repo"}`
 
 var leaseCheckouts = []ConfigCheckout{{Name: "checkout", Path: "/repo"}}
 
+var leaseTestNow = time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC) //nolint:pkgvar // time.Date with time.UTC does not load zone data
+
 func TestResourceViewReadsLease(t *testing.T) {
 	deadline := time.Date(2026, 11, 11, 14, 20, 0, 0, time.Local)
 	until := deadline.Format("15:04")
@@ -75,7 +77,7 @@ func TestResourceViewReadsLease(t *testing.T) {
 func TestResourceViewLeaseRowWithoutStoredRow(t *testing.T) {
 	bus := &fakeLease{guarded: guardedRepo, status: `{"checkout":"/repo","state":"free","queue":[]}`}
 	stored := []ResourceStatus{{Name: "zeta", Availability: ResourceBusy}}
-	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, time.Now())
+	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, leaseTestNow)
 	if len(rows) != 2 || rows[0].Name != "checkout" || rows[0].Source != SourceLease || rows[1].Name != "zeta" || rows[1].Source != SourceStored {
 		t.Fatalf("rows = %+v", rows)
 	}
@@ -91,7 +93,7 @@ func TestResourceViewLeaseRowWithoutStoredRow(t *testing.T) {
 func TestResourceViewUnguardedShowsStoredRow(t *testing.T) {
 	bus := &fakeLease{guarded: `{"guarded": false}`}
 	stored := []ResourceStatus{{Name: "checkout", Availability: ResourceBusy, Note: "mine"}}
-	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, time.Now())
+	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, leaseTestNow)
 	if len(rows) != 1 || rows[0].Source != SourceStored || rows[0].Guess {
 		t.Fatalf("rows = %+v", rows)
 	}
@@ -109,7 +111,7 @@ func TestResourceViewAgentbusMissingMarksGuess(t *testing.T) {
 		{Name: "checkout", Availability: ResourceBusy, Note: "mine"},
 		{Name: "other", Availability: ResourceFree},
 	}
-	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, time.Now())
+	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, leaseTestNow)
 	if len(rows) != 2 || rows[0].Source != SourceStored || !rows[0].Guess || rows[1].Guess {
 		t.Fatalf("rows = %+v", rows)
 	}
@@ -127,7 +129,7 @@ func TestResourceViewAgentbusMissingMarksGuess(t *testing.T) {
 func TestResourceViewUnreachableDaemonMarksGuess(t *testing.T) {
 	bus := &fakeLease{guarded: guardedRepo, status: "not json"}
 	stored := []ResourceStatus{{Name: "checkout", Availability: ResourceFree}}
-	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, time.Now())
+	rows := ResourceView(context.Background(), stored, leaseCheckouts, bus.run, leaseTestNow)
 	if len(rows) != 1 || !rows[0].Guess || ResourceLine(rows[0]) != "checkout: free (guess)" {
 		t.Fatalf("rows = %+v", rows)
 	}
@@ -164,7 +166,7 @@ func TestResourceViewMachineReadsAllLeasesOnce(t *testing.T) {
 		{Name: "mac", Machine: "mac", Path: "/repo"},
 		{Name: "hub", Machine: "local", Path: "/repo"},
 	}
-	rows := ResourceView(context.Background(), nil, checkouts, bus.run, time.Now())
+	rows := ResourceView(context.Background(), nil, checkouts, bus.run, leaseTestNow)
 	if len(rows) != 2 || ResourceLine(rows[0]) != "hub: free" || ResourceLine(rows[1]) != "mac: held by pm/foo, 1 queued" {
 		t.Fatalf("rows = %+v", rows)
 	}
@@ -187,7 +189,7 @@ func TestResourceViewMachineNoLeaseShowsStoredGuess(t *testing.T) {
 			bus := &fakeLease{all: allLeases}
 			stored := []ResourceStatus{{Name: "checkout", Availability: ResourceBusy, Note: "mine"}}
 			checkouts := []ConfigCheckout{{Name: "checkout", Machine: tt.machine, Path: tt.path}}
-			rows := ResourceView(context.Background(), stored, checkouts, bus.run, time.Now())
+			rows := ResourceView(context.Background(), stored, checkouts, bus.run, leaseTestNow)
 			if len(rows) != 1 || rows[0].Source != SourceStored || !rows[0].Guess {
 				t.Fatalf("rows = %+v", rows)
 			}
@@ -201,7 +203,7 @@ func TestResourceViewMachineNoLeaseShowsStoredGuess(t *testing.T) {
 func TestResourceViewMachineNoLeaseNoStoredRow(t *testing.T) {
 	bus := &fakeLease{all: allLeases}
 	checkouts := []ConfigCheckout{{Name: "checkout", Machine: "linux", Path: "/repo"}}
-	if rows := ResourceView(context.Background(), nil, checkouts, bus.run, time.Now()); len(rows) != 0 {
+	if rows := ResourceView(context.Background(), nil, checkouts, bus.run, leaseTestNow); len(rows) != 0 {
 		t.Fatalf("rows = %+v", rows)
 	}
 }
@@ -210,7 +212,7 @@ func TestResourceViewMachineAgentbusUnreachableMarksGuess(t *testing.T) {
 	bus := &fakeLease{err: errors.New("agentbus: daemon not running")}
 	stored := []ResourceStatus{{Name: "checkout", Availability: ResourceFree}}
 	checkouts := []ConfigCheckout{{Name: "checkout", Machine: "mac", Path: "/repo"}}
-	rows := ResourceView(context.Background(), stored, checkouts, bus.run, time.Now())
+	rows := ResourceView(context.Background(), stored, checkouts, bus.run, leaseTestNow)
 	if len(rows) != 1 || !rows[0].Guess || ResourceLine(rows[0]) != "checkout: free (guess)" {
 		t.Fatalf("rows = %+v", rows)
 	}
@@ -225,7 +227,7 @@ func TestResourceViewMixedMachineAndLocal(t *testing.T) {
 		{Name: "here", Path: "/repo"},
 		{Name: "there", Machine: "mac", Path: "/repo"},
 	}
-	rows := ResourceView(context.Background(), nil, checkouts, bus.run, time.Now())
+	rows := ResourceView(context.Background(), nil, checkouts, bus.run, leaseTestNow)
 	if len(rows) != 2 || ResourceLine(rows[0]) != "here: free" || ResourceLine(rows[1]) != "there: held by pm/foo, 1 queued" {
 		t.Fatalf("rows = %+v", rows)
 	}

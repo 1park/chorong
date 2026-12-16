@@ -54,7 +54,7 @@ func globalInputs(cfg *config.Config, tabs []herdr.Tab, claims []store.Claim, pu
 		PRTitlePattern:          cfg.PRTitlePattern,
 		LastStartedAt:           started,
 		SourceLastStarts:        sourceStarts,
-		Now:                     time.Now().UTC(),
+		Now:                     nowUTC(),
 		CapExcludesClaimsWithPR: cfg.Gate.CapExcludesClaimsWithPR,
 	}
 }

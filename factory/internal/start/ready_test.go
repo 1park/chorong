@@ -178,17 +178,49 @@ func TestPromptOnScreen(t *testing.T) {
 }
 
 func TestForceStartsDeferredItemAndNamesIt(t *testing.T) {
-	h := newHarness(t)
-	later := time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC)
-	it := h.snap.Items[h.id]
-	it.NotBefore = &later
-	h.snap.Items[h.id] = it
-	h.src.inner.Items[h.id] = it
-	if err := h.start(h.snap, okGate, forceOpt); err != nil {
-		t.Fatal(err)
+	cutoff := time.Date(2026, 11, 2, 0, 0, 0, 0, time.Local)
+	notBefore := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+
+	t.Run("before cutoff requires force", func(t *testing.T) {
+		h := newHarness(t)
+		h.starter.Now = func() time.Time { return cutoff.Add(-time.Second) }
+		it := h.snap.Items[h.id]
+		it.NotBefore = &notBefore
+		h.snap.Items[h.id] = it
+		h.src.inner.Items[h.id] = it
+
+		err := h.start(h.snap, okGate, applyOpt)
+		if err == nil || !strings.Contains(err.Error(), "deferred until 2026-11-02") {
+			t.Fatalf("error = %v, want deferred refusal", err)
+		}
+
+		if err := h.start(h.snap, okGate, forceOpt); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(h.out.String(), "warning: --force skips the ready checks (deferred until 2026-11-02)") {
+			t.Fatalf("output =\n%s", h.out.String())
+		}
+		assertStarted(t, h.st, "jira:acme", "PRJ-123", "w1:t1", "w1")
+	})
+
+	for _, tc := range []struct {
+		name string
+		now  time.Time
+	}{
+		{name: "on cutoff", now: cutoff},
+		{name: "after cutoff", now: cutoff.Add(24 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.starter.Now = func() time.Time { return tc.now }
+			it := h.snap.Items[h.id]
+			it.NotBefore = &notBefore
+			h.snap.Items[h.id] = it
+			h.src.inner.Items[h.id] = it
+			if err := h.start(h.snap, okGate, applyOpt); err != nil {
+				t.Fatalf("start %s: %v", tc.name, err)
+			}
+			assertStarted(t, h.st, "jira:acme", "PRJ-123", "w1:t1", "w1")
+		})
 	}
-	if !strings.Contains(h.out.String(), "warning: --force skips the ready checks (deferred until 2099-01-02)") {
-		t.Fatalf("output =\n%s", h.out.String())
-	}
-	assertStarted(t, h.st, "jira:acme", "PRJ-123", "w1:t1", "w1")
 }

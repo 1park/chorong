@@ -681,7 +681,7 @@ func collectDoctor(ctx context.Context, st *store.Store, cfg *config.Config, onl
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	now := nowUTC()
 	trustCache := make(map[string]onlineTrustProbe)
 	var all []doctor.Finding
 	for i := range srcs {

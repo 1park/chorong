@@ -9,7 +9,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -303,7 +302,7 @@ func (w *writeSession) finish(command, summary string, opErr error) error {
 		outcome = "error"
 	}
 	recErr := w.st.AppendRun(w.ctx, store.Run{
-		StartedAt:  time.Now().UTC(),
+		StartedAt:  nowUTC(),
 		Command:    command,
 		Outcome:    outcome,
 		DetailJSON: detail,

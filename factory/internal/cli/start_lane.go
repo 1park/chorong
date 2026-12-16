@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -93,7 +92,7 @@ func runLaneStart(ctx context.Context, cmd *cobra.Command, in laneStartInput, op
 		Rules:    in.cfg.AgentRules,
 		Store:    in.st,
 		Hostname: host,
-		Now:      func() time.Time { return time.Now().UTC() },
+		Now:      nowUTC,
 		Out:      cmd.OutOrStdout(),
 		Caller:   in.caller,
 		Lane:     choice.view.lane.Name,

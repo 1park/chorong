@@ -109,6 +109,9 @@ func (s *Starter) Start(ctx context.Context, id string, snap ready.Snapshot, gat
 		}
 		return err
 	}
+	if snap.Now.IsZero() {
+		snap.Now = s.clock()
+	}
 	ownClaim, err := s.hasOwnClaim(ctx, id)
 	if err != nil {
 		return s.finishOutcome(opts, refusedOutcome(id, err), err)

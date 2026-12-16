@@ -560,7 +560,12 @@ func loadSnapshot(ctx context.Context, st *store.Store, cfg config.Source) (read
 	if err != nil {
 		return ready.Snapshot{}, err
 	}
-	return snapshot.Build(ctx, st, herd, pulls, key, me) //nolint:wrapcheck // propagate context cancellation
+	snap, err := snapshot.Build(ctx, st, herd, pulls, key, me)
+	if err != nil {
+		return ready.Snapshot{}, err //nolint:wrapcheck // propagate context cancellation
+	}
+	snap.Now = nowUTC()
+	return snap, nil
 }
 
 func resolveItem(ctx context.Context, st *store.Store, id, only string) (source.Item, error) {

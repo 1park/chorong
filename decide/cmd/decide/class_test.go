@@ -5,7 +5,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func pinCLINow(t *testing.T, now time.Time) {
+	t.Helper()
+	prev := cliNow
+	cliNow = func() time.Time { return now }
+	t.Cleanup(func() { cliNow = prev })
+}
 
 func TestAskClassesPrefixesAndRequireClassSwitch(t *testing.T) {
 	state := t.TempDir()
@@ -15,11 +23,13 @@ func TestAskClassesPrefixesAndRequireClassSwitch(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "")
 
 	// Before requireClassAfter, missing --class files a decision with a deprecation warning.
+	cutoff := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	pinCLINow(t, cutoff.Add(-time.Second))
 	cfgDir := filepath.Join(cfg, "decide")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"requireClassAfter": "2099-01-01"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"requireClassAfter": "2026-12-08"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stdout, stderr, code := runCLI("ask", "--owner", "ada", "--kind", "relay", "--option", "a:Alpha", "--option", "b:Beta", "--rec", "a", "Pick one?")
@@ -92,10 +102,13 @@ func TestAskRequireClassAfter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before requireClassAfter: warns and defaults to decision.
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"requireClassAfter": "2099-01-01"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"requireClassAfter": "2026-12-08"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	cutoff := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+
+	// Before requireClassAfter (cutoff - 1s): warns and defaults to decision.
+	pinCLINow(t, cutoff.Add(-time.Second))
 	stdout, stderr, code := runCLI("ask", "--owner", "ada", "--kind", "relay", "--option", "a:Alpha", "--option", "b:Beta", "--rec", "a", "Pick one?")
 	if code != 0 {
 		t.Fatalf("ask before requireClassAfter = %d\n%s", code, stderr)
@@ -107,18 +120,26 @@ func TestAskRequireClassAfter(t *testing.T) {
 		t.Fatalf("stderr = %q, want deprecation warning", stderr)
 	}
 
-	// After requireClassAfter: fails with exit 2 and names all seven classes.
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"requireClassAfter": "2020-01-01"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, stderr, code = runCLI("ask", "--owner", "ada", "--kind", "relay", "--option", "a:Alpha", "--option", "b:Beta", "--rec", "a", "Pick one?")
-	if code != 2 {
-		t.Fatalf("ask after requireClassAfter = %d, stderr=%q, want exit 2", code, stderr)
-	}
-	for _, className := range []string{"decision", "approval", "request", "fact", "inbound", "task", "note"} {
-		if !strings.Contains(stderr, className) {
-			t.Fatalf("stderr = %q, missing class %q", stderr, className)
-		}
+	// On and after requireClassAfter: fails with exit 2 and names all seven classes.
+	for _, tc := range []struct {
+		name string
+		now  time.Time
+	}{
+		{name: "on cutoff", now: cutoff},
+		{name: "after cutoff", now: cutoff.Add(time.Second)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pinCLINow(t, tc.now)
+			_, stderr, code := runCLI("ask", "--owner", "ada", "--kind", "relay", "--option", "a:Alpha", "--option", "b:Beta", "--rec", "a", "Pick one?")
+			if code != 2 {
+				t.Fatalf("ask %s = %d, stderr=%q, want exit 2", tc.name, code, stderr)
+			}
+			for _, className := range []string{"decision", "approval", "request", "fact", "inbound", "task", "note"} {
+				if !strings.Contains(stderr, className) {
+					t.Fatalf("stderr = %q, missing class %q", stderr, className)
+				}
+			}
+		})
 	}
 }
 

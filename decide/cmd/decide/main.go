@@ -20,6 +20,9 @@ import (
 	"github.com/chorong-sh/chorong/decide/tui"
 )
 
+// cliNow is the clock used by CLI commands. Tests replace it.
+var cliNow = time.Now
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -855,7 +858,7 @@ func cmdStatusList(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err, 1)
 	}
-	now := time.Now()
+	now := cliNow()
 	resources = decide.ResourceView(context.Background(), resources, cfg.Checkouts, agentbusRun, now)
 	if *jsonOut {
 		return writeJSON(stdout, stderr, struct {
@@ -1101,7 +1104,7 @@ func cmdAsk(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err, 1)
 	}
-	class, err := resolveAskClass(*classFlag, cfg.RequireClassAt(time.Now()), cfg.RequireClassAfterDate(), stderr)
+	class, err := resolveAskClass(*classFlag, cfg.RequireClassAt(cliNow()), cfg.RequireClassAfterDate(), stderr)
 	if err != nil {
 		return fail(stderr, err, 2)
 	}

@@ -146,7 +146,7 @@ func gateInputs(ctx context.Context, st *store.Store, cfg *config.Config, only s
 		PRTitlePattern:          cfg.PRTitlePattern,
 		LastStartedAt:           started,
 		SourceLastStarts:        sourceStarts,
-		Now:                     time.Now().UTC(),
+		Now:                     nowUTC(),
 		LeaseGate:               cfg.Lease.Gate,
 		Lease:                   gate.LeaseReader(agentbus.NewClient(exec, "agentbus")),
 		MaxWorkers:              cfg.Worker.MaxWorkers,
