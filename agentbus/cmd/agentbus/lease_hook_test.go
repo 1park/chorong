@@ -146,6 +146,52 @@ func TestLeaseHookBlocksTheAdopterUntilAdopt(t *testing.T) {
 	assertAllowed(t, "adopter edit after adopt", decision, reason)
 }
 
+func TestLeaseHookNeedsAdoptAllowsWorktreeAddCdAndHeredoc(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	w.noProcs()
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	w.dirty(t)
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+	outside := t.TempDir()
+	cloneDir := filepath.Join(outside, "clone")
+
+	calls := w.countChecks()
+	for _, cmd := range []string{
+		"git worktree add " + filepath.Join(outside, "wt"),
+		"git worktree add ../elsewhere",
+		"git worktree add -b feat ../elsewhere",
+		"git clone --shared " + w.repo + " " + cloneDir,
+		"cd " + outside + " && git clone --shared " + w.repo + " " + cloneDir + " && cd " + cloneDir + " && git checkout main",
+		"(cd " + outside + " && git checkout main)",
+		"cat > notes.txt <<'EOF'\ngit checkout main\nEOF\n",
+	} {
+		decision, reason, _ := w.bash(t, "p1", cmd, w.repo)
+		assertAllowed(t, cmd, decision, reason)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("allowed commands made %d daemon calls", n)
+	}
+
+	for _, cmd := range []string{
+		"git worktree add sub/wt",
+		"git worktree add -f ../elsewhere",
+		"git worktree add --force ../elsewhere",
+		"git worktree add -B main ../elsewhere",
+		"git worktree remove ../elsewhere",
+		"git worktree prune",
+		"cd " + outside + "; git checkout main",
+		"cd " + outside + " | true && git checkout main",
+		"cat > notes.txt <<'EOF'\nhello\nEOF\ngit checkout main",
+	} {
+		decision, reason, _ := w.bash(t, "p1", cmd, w.repo)
+		if decision != "deny" || !strings.Contains(reason, "agentbus lease adopt") {
+			t.Fatalf("%q = %q %q, want deny with adopt hint", cmd, decision, reason)
+		}
+	}
+}
+
 func TestLeaseHookEditOutsideGuardedCheckoutsMakesNoDaemonCall(t *testing.T) {
 	t.Parallel()
 	w := newLeaseWorld(t)

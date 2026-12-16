@@ -5,8 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/checkout"
+	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/lease"
 )
@@ -34,9 +38,10 @@ func leaseAdopt(ctx context.Context, f leaseFlags, largs lease.Args, env []strin
 		fmt.Fprintf(stderr, "agentbus lease adopt: %s\n", err)
 		return 1
 	}
-	forced, ok := checkProcs(ctx, root, f.force, cfg.LeaseIgnoreProcs, stderr)
+	cfgPath, _ := config.Path(env)
+	forced, ok := checkProcs(ctx, root, f.force, cfg.LeaseIgnoreProcs, cfg.LeaseWarnProcs, cfgPath, stderr)
 	if !ok {
-		fmt.Fprintf(stderr, "%s; stop them, or rerun with --force\n", stays)
+		fmt.Fprintf(stderr, "%s; stop them, rerun with --force, or hand it on with 'agentbus lease release'\n", stays)
 		return 1
 	}
 	header := "lease backup of " + largs.Checkout + " before adopt by " + begun.Caller
@@ -80,10 +85,12 @@ func leaseAdopt(ctx context.Context, f leaseFlags, largs lease.Args, env []strin
 	return 0
 }
 
-// checkProcs refuses when a process other than an ignored program or
-// the caller's own chain has its working directory inside root. With
-// force it prints them and goes on, returning their labels.
-func checkProcs(ctx context.Context, root string, force bool, ignore []string, stderr io.Writer) ([]string, bool) {
+// checkProcs refuses when a process other than an ignored program, a
+// warn-only program, or the caller's own chain has its working
+// directory inside root. Warn-only programs are printed without
+// blocking. With force it prints blockers and goes on, returning their
+// labels.
+func checkProcs(ctx context.Context, root string, force bool, ignore, warn []string, cfgPath string, stderr io.Writer) ([]string, bool) {
 	if ignore == nil {
 		ignore = checkout.DefaultIgnoreProcs
 	}
@@ -92,7 +99,13 @@ func checkProcs(ctx context.Context, root string, force bool, ignore []string, s
 		fmt.Fprintf(stderr, "agentbus lease adopt: cannot check for processes in %s: %s\n", root, err)
 		return nil, force
 	}
-	blockers := checkout.Blockers(root, procs, ignore, os.Getpid())
+	blockers, warnings := checkout.PartitionProcs(root, procs, ignore, warn, os.Getpid())
+	if len(warnings) > 0 {
+		fmt.Fprintf(stderr, "agentbus lease adopt: warning: these processes have their working directory in %s (lease_warn_procs):\n", root)
+		for _, p := range warnings {
+			fmt.Fprintf(stderr, "  %s\n", p.Label())
+		}
+	}
 	if len(blockers) == 0 {
 		return nil, true
 	}
@@ -104,8 +117,34 @@ func checkProcs(ctx context.Context, root string, force bool, ignore []string, s
 	}
 	if force {
 		fmt.Fprintln(stderr, "going on anyway (--force)")
+		return labels, true
 	}
-	return labels, force
+	if line := suggestIgnoreProcs(ignore, blockers); line != "" {
+		if cfgPath != "" {
+			fmt.Fprintf(stderr, "to ignore these, set in %s:\n  %s\n", cfgPath, line)
+		} else {
+			fmt.Fprintf(stderr, "to ignore these, set:\n  %s\n", line)
+		}
+	}
+	return labels, false
+}
+
+// suggestIgnoreProcs formats a lease_ignore_procs config line that
+// keeps ignore and appends each unique blocking program name.
+func suggestIgnoreProcs(ignore []string, blockers []checkout.Proc) string {
+	names := slices.Clone(ignore)
+	for _, p := range blockers {
+		name := strings.TrimPrefix(p.Name, "-")
+		if name == "" || strings.Contains(name, "/") || slices.Contains(names, name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = strconv.Quote(n)
+	}
+	return "lease_ignore_procs = [" + strings.Join(quoted, ", ") + "]"
 }
 
 // leaseCaller returns a function that sends op with *largs, as it is at

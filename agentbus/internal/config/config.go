@@ -19,6 +19,7 @@
 //	lease_notify = ["ops/coord"]  # bus names told on would-take-over or takeover
 //	lease_notify_repeat = "1h"    # least time between repeat lease_notify alerts
 //	lease_ignore_procs = ["zsh", "claude"]  # adopt's process check ignores these
+//	lease_warn_procs = ["python3", "tail"]  # adopt warns on these without blocking
 //	hibernate_exempt = ["ops/*"]  # names, handles, or globs hibernate never stops
 //	wake_timeout = "60s"          # how long a woken agent has to get ready
 //	wake_model = "sonnet"         # model a woken Claude Code agent resumes on
@@ -111,6 +112,9 @@ type Config struct {
 	// a checkout does not block lease adopt. Nil means the default list;
 	// a set list replaces it.
 	LeaseIgnoreProcs []string
+	// LeaseWarnProcs are the program names whose working directory in a
+	// checkout prints a warning during lease adopt without blocking it.
+	LeaseWarnProcs []string
 	// LeaseTakeover is lease_takeover as written when it is "log" or
 	// "on", else empty. Read it through TakeoverMode.
 	LeaseTakeover string
@@ -640,7 +644,7 @@ func parseLine(cfg *Config, rawLine, line string, state *parseState) error {
 		return parseRestartPrompt(cfg, value)
 	case "hibernate_policy", "hibernate_below", "hibernate_target", "hibernate_exempt":
 		return parseHibernateKey(cfg, key, value)
-	case "lease_checkouts", "lease_takeover", "lease_notify", "lease_ignore_procs":
+	case "lease_checkouts", "lease_takeover", "lease_notify", "lease_ignore_procs", "lease_warn_procs":
 		return parseLeaseKey(cfg, key, value)
 	case "hub", "machine", "hub_socket", "ssh_identity_agent", "ssh_agent_socket", "herdr_path", "jobs_policy":
 		return parseHubKey(cfg, key, value)
@@ -946,8 +950,10 @@ func parseLeaseKey(cfg *Config, key, value string) error {
 		return nil
 	case "lease_notify":
 		return parseStringList(&cfg.LeaseNotify, key, value, `["ops/coord"]`)
+	case "lease_warn_procs":
+		return parseProcNames(&cfg.LeaseWarnProcs, key, value, `["python3", "tail"]`)
 	default:
-		return parseLeaseIgnoreProcs(cfg, value)
+		return parseProcNames(&cfg.LeaseIgnoreProcs, key, value, `["zsh", "claude"]`)
 	}
 }
 
@@ -1298,14 +1304,14 @@ func parseHibernateExempt(cfg *Config, value string) error {
 	return nil
 }
 
-// parseLeaseIgnoreProcs reads lease_ignore_procs, a list of program
-// names.
-func parseLeaseIgnoreProcs(cfg *Config, value string) error {
+// parseProcNames reads lease_ignore_procs or lease_warn_procs, a list
+// of program names.
+func parseProcNames(dst *[]string, key, value, example string) error {
 	names, ok := parseList(value)
 	if !ok || slices.ContainsFunc(names, func(n string) bool { return strings.Contains(n, "/") }) {
-		return errors.New(`lease_ignore_procs must be a list of program names, such as ["zsh", "claude"]`)
+		return fmt.Errorf("%s must be a list of program names, such as %s", key, example)
 	}
-	cfg.LeaseIgnoreProcs = names
+	*dst = names
 	return nil
 }
 

@@ -136,17 +136,17 @@ func TestLeaveRemovesAWaiter(t *testing.T) {
 	mustClaim(t, tbl, alice, Args{For: "40m"})
 	mustClaim(t, tbl, bob, Args{For: "20m"})
 	mustClaim(t, tbl, carol, Args{For: "10m"})
-	r, err := tbl.Leave(bob, Args{Checkout: key})
+	r, err := tbl.Leave(bob, Args{Checkout: key}, noneGone)
 	if err != nil || r.Result != ResultLeft {
 		t.Fatalf("leave = %+v, %v", r, err)
 	}
 	if got := strings.Join(queueHandles(r.Lease), ","); got != carol {
 		t.Fatalf("queue = %s", got)
 	}
-	if _, err := tbl.Leave(bob, Args{Checkout: key}); err == nil {
+	if _, err := tbl.Leave(bob, Args{Checkout: key}, noneGone); err == nil {
 		t.Fatal("second leave succeeded")
 	}
-	if _, err := tbl.Leave(alice, Args{Checkout: key}); err == nil || !strings.Contains(err.Error(), "hold") {
+	if _, err := tbl.Leave(alice, Args{Checkout: key}, noneGone); err == nil || !strings.Contains(err.Error(), "hold") {
 		t.Fatalf("holder leave = %v", err)
 	}
 }
@@ -257,7 +257,7 @@ func TestEventsAreLogged(t *testing.T) {
 	if _, err := tbl.Extend(alice, Args{Checkout: key, For: "1h"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tbl.Leave(bob, Args{Checkout: key}); err != nil {
+	if _, err := tbl.Leave(bob, Args{Checkout: key}, noneGone); err != nil {
 		t.Fatal(err)
 	}
 	lines, err := eventlog.Open(dir).Read(eventlog.Filter{Name: key})

@@ -532,8 +532,11 @@ Config ($XDG_CONFIG_HOME/agentbus/config.toml):
   lease_ignore_procs = ["zsh", "claude"]
                           programs whose working directory in the checkout
                           does not block lease adopt; replaces the default
-                          sh, bash, zsh, fish, claude, codex, gemini,
+                          sh, bash, zsh, fish, claude, codex, gemini, agy,
                           emacs, vim, nvim, less, agentbus
+  lease_warn_procs = ["python3", "tail"]
+                          programs whose working directory in the checkout
+                          prints a warning during lease adopt without blocking
   hibernate_exempt = ["ops/*"]
                           names, handles, or globs hibernate never stops
   wake_timeout = "60s"    read by the daemon: how long a hibernated agent

@@ -342,3 +342,53 @@ func TestLeaseReleaseJSONCarriesThePullError(t *testing.T) {
 		t.Fatalf("release --json with a failed pull = %+v", r)
 	}
 }
+
+func TestLeaseReleaseAndLeaveHandOnNeedsAdoptWithDirtyTree(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+
+	// Dirty free checkout with one untracked leftover file grants p1 as needs-adopt.
+	leftover := filepath.Join(w.repo, "note.txt")
+	writeFile(t, leftover, []byte("leftover\n"))
+	if out := w.mustLease(t, "p1", "claim", "--for", "40m"); !strings.Contains(out, "needs-adopt") {
+		t.Fatalf("claim dirty checkout = %q", out)
+	}
+	w.mustLease(t, "p2", "claim", "--for", "20m")
+
+	// Release succeeds without --force and without running git or deleting the leftover.
+	out := w.mustLease(t, "p1", "release")
+	if !strings.Contains(out, "handed on local:"+w.repo+" (needs-adopt); granted to "+leaseBob) {
+		t.Fatalf("release needs-adopt = %q", out)
+	}
+	if data, err := os.ReadFile(leftover); err != nil || string(data) != "leftover\n" {
+		t.Fatalf("leftover after release = %q, %v", data, err)
+	}
+	if st := w.mustLease(t, "p2", "status", "--json"); !strings.Contains(st, `"state": "needs-adopt"`) || !strings.Contains(st, `"handle": "`+leaseBob+`"`) {
+		t.Fatalf("status after hand-on release = %s", st)
+	}
+	if len(w.ad.Texts) == 0 || !strings.Contains(w.ad.Texts[len(w.ad.Texts)-1], "as needs-adopt") || !strings.Contains(w.ad.Texts[len(w.ad.Texts)-1], "agentbus lease adopt") {
+		t.Fatalf("wake after hand-on release = %q", w.ad.Texts)
+	}
+
+	// Leave by p2 with nobody waiting hands the lease on unassigned, still needs-adopt.
+	out = w.mustLease(t, "p2", "leave")
+	if !strings.Contains(out, "handed on local:"+w.repo+" (needs-adopt); nobody waiting, unassigned") {
+		t.Fatalf("leave needs-adopt = %q", out)
+	}
+	if data, err := os.ReadFile(leftover); err != nil || string(data) != "leftover\n" {
+		t.Fatalf("leftover after leave = %q, %v", data, err)
+	}
+	if st := w.mustLease(t, "p2", "status", "--json"); !strings.Contains(st, `"state": "needs-adopt"`) || strings.Contains(st, `"holder"`) {
+		t.Fatalf("status after unassigned hand-on = %s", st)
+	}
+
+	// Events were recorded for both release and leave.
+	events := strings.Join(w.leaseEvents(t), "\n")
+	for _, want := range []string{eventlog.EventLeaseRelease + " " + leaseAlice, eventlog.EventLeaseLeave + " " + leaseBob} {
+		if !strings.Contains(events, want) {
+			t.Errorf("events missing %q:\n%s", want, events)
+		}
+	}
+}

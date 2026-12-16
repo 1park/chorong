@@ -142,6 +142,23 @@ func TestParseLeaseIgnoreProcs(t *testing.T) {
 	}
 }
 
+func TestParseLeaseWarnProcs(t *testing.T) {
+	got, err := Parse(`lease_warn_procs = ["python3", "tail"]  # adopt warns on these
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"python3", "tail"}; !reflect.DeepEqual(got.LeaseWarnProcs, want) {
+		t.Fatalf("LeaseWarnProcs = %q, want %q", got.LeaseWarnProcs, want)
+	}
+	if got, err := Parse("lease_warn_procs = []\n"); err != nil || got.LeaseWarnProcs == nil || len(got.LeaseWarnProcs) != 0 {
+		t.Fatalf("empty list = %#v, %v", got.LeaseWarnProcs, err)
+	}
+	if got, _ := Parse(""); got.LeaseWarnProcs != nil {
+		t.Fatalf("unset = %#v, want nil", got.LeaseWarnProcs)
+	}
+}
+
 func TestParseLeaseTimers(t *testing.T) {
 	got, err := Parse(`lease_check_interval = "1m"   # how often
 lease_checkin_repeat = "10m"
@@ -585,6 +602,8 @@ func TestParseErrors(t *testing.T) {
 		{"lease_checkouts = [\"src/repo\"]\n", "line 1: lease_checkouts must be a list of absolute paths"},
 		{"lease_ignore_procs = \"zsh\"\n", "line 1: lease_ignore_procs must be a list of program names"},
 		{"lease_ignore_procs = [\"/bin/zsh\"]\n", "line 1: lease_ignore_procs must be a list of program names"},
+		{"lease_warn_procs = \"tail\"\n", "line 1: lease_warn_procs must be a list of program names"},
+		{"lease_warn_procs = [\"/usr/bin/tail\"]\n", "line 1: lease_warn_procs must be a list of program names"},
 		{"hibernate_below = \"lots\"\n", "line 1: hibernate_below must be a size"},
 		{"hibernate_target = 3\n", "line 1: hibernate_target must be a size"},
 		{"hibernate_min_idle = \"0s\"\n", "line 1: hibernate_min_idle must be a positive duration"},

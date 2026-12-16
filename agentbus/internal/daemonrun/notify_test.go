@@ -35,6 +35,13 @@ func TestDecideArgvOffersAdoptOnlyForANeedsAdoptNote(t *testing.T) {
 	if slices.Contains(paused, "--option") || slices.Contains(paused, "--rec") || paused[len(paused)-1] != note {
 		t.Fatalf("paused argv = %q", paused)
 	}
+	handOn := lease.HandOnNeedsAdoptNote("local:/repo", "a", "refs/lease-backup/x")
+	if argv := decideArgv("decide", handOn); !slices.Contains(argv, "adopt:I will run agentbus lease adopt") || !slices.Contains(argv, "decision") {
+		t.Fatalf("hand-on needs-adopt argv = %q", argv)
+	}
+	if ev := eventForNote(handOn); ev.Kind != "needs_adopt" || ev.Subject != "local:/repo" {
+		t.Fatalf("hand-on event = %+v", ev)
+	}
 }
 
 func TestDecideArgvPassesLongLines(t *testing.T) {

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
+	"github.com/chorong-sh/chorong/agentbus/internal/checkout"
+	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
 	"github.com/chorong-sh/chorong/agentbus/internal/lease"
 )
@@ -198,6 +200,7 @@ func TestLeaseAdoptIsBlockedByASleepInTheCheckoutUntilForced(t *testing.T) {
 		_ = sleep.Wait()
 	}()
 	// An interactive shell in the checkout does not block.
+	var shellLabel string
 	if _, err := exec.LookPath("bash"); err == nil {
 		shell := exec.Command("bash", "--noprofile", "--norc", "-i")
 		shell.Dir = w.repo
@@ -206,6 +209,7 @@ func TestLeaseAdoptIsBlockedByASleepInTheCheckoutUntilForced(t *testing.T) {
 		if err := shell.Start(); err != nil {
 			t.Fatal(err)
 		}
+		shellLabel = "bash (pid " + strconv.Itoa(shell.Process.Pid) + ")"
 		defer func() {
 			stdin.Close()
 			_ = shell.Process.Kill()
@@ -215,10 +219,10 @@ func TestLeaseAdoptIsBlockedByASleepInTheCheckoutUntilForced(t *testing.T) {
 
 	label := "sleep (pid " + strconv.Itoa(sleep.Process.Pid) + ")"
 	code, _, stderr := w.lease(t, "p1", "adopt")
-	if code != 1 || !strings.Contains(stderr, label) || !strings.Contains(stderr, "--force") {
+	if code != 1 || !strings.Contains(stderr, label) || !strings.Contains(stderr, "--force") || !strings.Contains(stderr, "lease_ignore_procs = [") || !strings.Contains(stderr, `"sleep"`) {
 		t.Fatalf("adopt with a sleep = %d %q", code, stderr)
 	}
-	if strings.Contains(stderr, "bash") {
+	if shellLabel != "" && strings.Contains(stderr, shellLabel) {
 		t.Fatalf("an interactive bash blocked adopt: %q", stderr)
 	}
 	if status := w.mustLease(t, "p1", "status", "--json"); !strings.Contains(status, `"state": "needs-adopt"`) || !strings.Contains(status, leaseAlice) {
@@ -275,6 +279,60 @@ func TestLeaseAdoptOfAHeldCheckoutIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(w.repo, "new.txt")); err != nil {
 		t.Fatalf("a refused adopt removed work: %v", err)
+	}
+}
+
+func TestLeaseAdoptRefusalSuggestsIgnoreProcsAndHonorsWarnProcs(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+	w.dirty(t)
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+
+	cfgPath, err := config.Path(w.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.hooks.listProcs = func() ([]checkout.Proc, error) {
+		return []checkout.Proc{
+			{PID: 101, PPID: 1, Name: "python3", Cwd: w.repo},
+			{PID: 102, PPID: 1, Name: "tail", Cwd: w.repo},
+			{PID: 103, PPID: 1, Name: "python3", Cwd: w.repo},
+		}, nil
+	}
+
+	code, _, stderr := w.lease(t, "p1", "adopt")
+	if code != 1 {
+		t.Fatalf("adopt with blockers = %d, want 1", code)
+	}
+	wantLine := `lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", "agy", "emacs", "vim", "nvim", "less", "agentbus", "python3", "tail"]`
+	if !strings.Contains(stderr, wantLine) || !strings.Contains(stderr, cfgPath) {
+		t.Fatalf("refusal missing config suggestion:\n%s\nwant %q and %q", stderr, wantLine, cfgPath)
+	}
+	// The suggested line must parse cleanly as config.
+	if parsed, err := config.Parse(wantLine + "\n"); err != nil || len(parsed.LeaseIgnoreProcs) == 0 {
+		t.Fatalf("suggested config line did not parse: %v", err)
+	}
+
+	// Listing those processes in lease_warn_procs prints a warning and lets
+	// adopt proceed without --force.
+	existing, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, cfgPath, append(existing, []byte("lease_warn_procs = [\"python3\", \"tail\"]\n")...))
+	code, stdout, stderr := w.lease(t, "p1", "adopt")
+	if code != 0 || !strings.Contains(stdout, "adopted ") {
+		t.Fatalf("adopt with warn procs = %d\nstdout %s\nstderr %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "python3 (pid 101)") || !strings.Contains(stderr, "tail (pid 102)") || !strings.Contains(stderr, "lease_warn_procs") {
+		t.Fatalf("adopt warnings stderr = %q", stderr)
+	}
+	w.assertCleanOnMain(t)
+	events := strings.Join(w.leaseEventDetails(t), "\n")
+	if strings.Contains(events, "forced past:") {
+		t.Fatalf("warn-only adopt recorded forced past:\n%s", events)
 	}
 }
 

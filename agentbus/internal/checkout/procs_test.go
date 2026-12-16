@@ -51,6 +51,31 @@ func TestBlockersIgnoresShellsAgentsEditorsAndTheAdoptersTree(t *testing.T) {
 	}
 }
 
+func TestPartitionProcsSplitsBlockersAndWarnings(t *testing.T) {
+	root := "/home/u/src/repo"
+	procs := []Proc{
+		{PID: 10, PPID: 1, Name: "zsh", Cwd: root},
+		{PID: 11, PPID: 1, Name: "python3", Cwd: root},
+		{PID: 12, PPID: 1, Name: "tail", Cwd: root + "/sub"},
+		{PID: 13, PPID: 1, Name: "make", Cwd: root},
+		{PID: 14, PPID: 1, Name: "python3", Cwd: "/tmp"},
+	}
+	blockers, warnings := PartitionProcs(root, procs, DefaultIgnoreProcs, []string{"python3", "tail", "zsh"}, 99)
+	var bPIDs, wPIDs []int
+	for _, p := range blockers {
+		bPIDs = append(bPIDs, p.PID)
+	}
+	for _, p := range warnings {
+		wPIDs = append(wPIDs, p.PID)
+	}
+	if want := []int{13}; !slices.Equal(bPIDs, want) {
+		t.Fatalf("blockers = %v, want %v", bPIDs, want)
+	}
+	if want := []int{11, 12}; !slices.Equal(wPIDs, want) {
+		t.Fatalf("warnings = %v, want %v", wPIDs, want)
+	}
+}
+
 func TestProcfsReadsCwdParentAndName(t *testing.T) {
 	dir := t.TempDir()
 	mk := func(pid, cwd, stat, cmdline, comm string) {

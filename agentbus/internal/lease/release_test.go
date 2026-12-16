@@ -168,3 +168,99 @@ func TestWakeText(t *testing.T) {
 		t.Fatalf("wake without why or branch = %q", got)
 	}
 }
+
+func TestNeedsAdoptReleaseAndLeaveHandOnWithoutLosingBackupRef(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{now: t0()}
+	tbl := openTable(t, dir, c)
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	mustClaim(t, tbl, bob, Args{For: "20m"})
+	mustClaim(t, tbl, carol, Args{For: "10m"})
+
+	// Takeover puts bob in needs-adopt with a backup ref.
+	tk, err := tbl.TakeOver(Watch{Checkout: key, Holder: alice}, "pane gone", noneGone)
+	if err != nil || !tk.Done || tk.To != bob || tk.BackupRef == "" {
+		t.Fatalf("takeover = %+v, %v", tk, err)
+	}
+	backupRef := tk.BackupRef
+
+	// BeginRelease on needs-adopt leaves state needs-adopt (not releasing).
+	begun, err := tbl.BeginRelease(bob, Args{Checkout: key})
+	if err != nil || begun.Lease.State != StateNeedsAdopt || begun.Lease.BackupRef != backupRef {
+		t.Fatalf("begin release on needs-adopt = %+v, %v", begun, err)
+	}
+
+	// Release hands on to carol, still needs-adopt with the same backup ref.
+	r, err := tbl.Release(bob, Args{Checkout: key}, noneGone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Result != ResultReleased || r.Granted != carol || r.Lease.State != StateNeedsAdopt || r.Lease.Holder.Handle != carol || r.Lease.BackupRef != backupRef {
+		t.Fatalf("release needs-adopt = %+v %+v", r, r.Lease)
+	}
+
+	// Queue alice (marked gone) and user, then carol runs Leave.
+	mustClaim(t, tbl, alice, Args{For: "15m"})
+	if _, err := tbl.Pause(Args{Checkout: key}); err != nil {
+		t.Fatal(err)
+	}
+	// User is ranked ahead of alice; make alice wait behind user so user gets it.
+	r, err = tbl.Leave(carol, Args{Checkout: key}, func(h string) bool { return h == alice })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Result != ResultReleased || r.Granted != UserHolder || r.Lease.State != StateNeedsAdopt || r.Lease.Holder.Handle != UserHolder || r.Lease.BackupRef != backupRef {
+		t.Fatalf("leave needs-adopt to user = %+v %+v", r, r.Lease)
+	}
+
+	// Release by user isn't used; test leave with nobody live waiting on a
+	// second checkout.
+	key2 := "local:/repo2"
+	if _, err := tbl.Claim(alice, Args{Checkout: key2, For: "40m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tbl.Claim(bob, Args{Checkout: key2, For: "20m"}); err != nil {
+		t.Fatal(err)
+	}
+	tk2, err := tbl.TakeOver(Watch{Checkout: key2, Holder: alice}, "pane gone", noneGone)
+	if err != nil || !tk2.Done {
+		t.Fatalf("takeover2 = %+v, %v", tk2, err)
+	}
+	r2, err := tbl.Leave(bob, Args{Checkout: key2}, noneGone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.Result != ResultReleased || r2.Granted != "" || r2.Lease.State != StateNeedsAdopt || r2.Lease.Holder != nil || r2.Lease.BackupRef != tk2.BackupRef {
+		t.Fatalf("leave needs-adopt with no waiter = %+v %+v", r2, r2.Lease)
+	}
+	// Next claim gets it still needs-adopt with the same backup ref.
+	cl, err := tbl.Claim(carol, Args{Checkout: key2, For: "30m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cl.Result != ResultGranted || cl.Lease.State != StateNeedsAdopt || cl.Lease.Holder.Handle != carol || cl.Lease.BackupRef != tk2.BackupRef {
+		t.Fatalf("reclaim after unassigned needs-adopt = %+v %+v", cl, cl.Lease)
+	}
+
+	// Events were logged for both release and leave hand-ons.
+	lines, err := eventlog.Open(dir).Read(eventlog.Filter{Name: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawRelease, sawLeave bool
+	for _, line := range lines {
+		ev, err := eventlog.Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Event == eventlog.EventLeaseRelease && ev.Actor == bob && strings.Contains(ev.Detail, "needs-adopt") {
+			sawRelease = true
+		}
+		if ev.Event == eventlog.EventLeaseLeave && ev.Actor == carol && strings.Contains(ev.Detail, "needs-adopt") {
+			sawLeave = true
+		}
+	}
+	if !sawRelease || !sawLeave {
+		t.Fatalf("missing hand-on events: release=%v leave=%v", sawRelease, sawLeave)
+	}
+}

@@ -267,5 +267,5 @@ func (l jobLeases) Free(key, id string) {
 		return
 	}
 	l.s.dropCache(key)
-	l.s.wake(lease.Args{Checkout: key}, r)
+	l.s.wake(lease.JobHolder(id), lease.Args{Checkout: key}, r)
 }

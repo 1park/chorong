@@ -38,10 +38,10 @@ agentbus lease install-hook
 |------------|--------------|
 | `claim --for <d> [--urgent] [--why <text>]` | Take a free checkout, or join its queue. Never blocks. Prints `granted <checkout> until HH:MM; checkout on <branch>` (or `checkout at <sha> (detached)`) or `queued for <checkout>, position N (holder X, bid ends HH:MM, ...)` followed by the same `holder:` line `status` prints (showing pane state and overdue time). Re-claimed by the same holder within 1 hour of a release that switched branches, it adds `(you were on <branch> when you released at HH:MM)`; `--json` adds `branch` and `previous_branch`. |
 | `extend --for <d>` | Holder only. Move the soft deadline to now plus `--for`. |
-| `leave` | Leave the queue. |
+| `leave` | Leave the queue, or hand a `needs-adopt` lease on without adopting. |
 | `status [--all]`, `status --guarded` | Holder (with live pane state `busy`, `idle`, `gone`, or `unknown`, bid end, and `overdue by X`), state, and queue. `--all` lists every checkout the daemon has seen. `--guarded` only tells whether `--path` is in a guarded checkout, from this machine's `lease_checkouts`, without contacting the daemon or hub; it exits 0 either way, and `--json` prints `{"guarded": true, "checkout": "<key>"}` or `{"guarded": false}`. Tools such as prsync use it to skip unguarded checkouts. |
 | `check` | Exit 0 when you hold the lease or the path is not guarded, 1 with a one-line reason when you do not, 3 when it cannot tell. |
-| `release` | Holder only. Leave the checkout clean on the default branch and hand it to the next waiter. See [Release](#release). |
+| `release` | Holder only. Leave the checkout clean on the default branch and hand it to the next waiter, or hand a `needs-adopt` lease on without adopting. See [Release](#release). |
 | `adopt [--force]` | The needs-adopt holder, or the user. Save leftovers to a backup ref, then reset the checkout. See [Takeover and adopt](#takeover-and-adopt). |
 | `pause [--with <pane or name>]...` | The user only. Take the checkout, or go to the front of the queue and ask the holder to release. See [User pause and resume](#user-pause-and-resume). |
 | `unshare <pane or name>...` | The user only. Take panes off the pause's `--with` list. |
@@ -201,6 +201,14 @@ from `agentbus`:
 With nobody waiting, the checkout becomes `free`. A failed pull is
 the `lease_release` event's reason.
 
+If the holder's lease is `needs-adopt`, `release` (or `leave`) skips the
+clean check and runs no git commands. Because the leftovers do not belong
+to this holder, they stay untouched on disk and the lease passes on still
+`needs-adopt` with the same `backup_ref` — granted to the first live
+waiter (with a wake message telling it to run `agentbus lease adopt`), or
+left `needs-adopt` with no holder if nobody is waiting. The hand-on is
+logged as a `lease_release` or `lease_leave` event.
+
 ## Soft deadline and check-in
 
 The `--for` bid is soft: it never cuts anyone off by itself. When a
@@ -313,8 +321,11 @@ nobody waiting it stays `needs-adopt` with no holder, and the next
    `fish`), agent CLIs (`claude`, `codex`, `gemini`, `agy`, and `node` or `bun`
    running one), editors and pagers (`emacs`, `vim`, `nvim`, `less`),
    `agentbus`, and the adopt's own chain of parent processes.
-   `lease_ignore_procs` replaces that list. `adopt --force` prints the
-   processes and goes on.
+   `lease_ignore_procs` replaces that list, and a refusal prints a
+   ready-to-copy `lease_ignore_procs = [...]` line with the blocking
+   programs added. Programs in `lease_warn_procs` are printed as a
+   warning on stderr without blocking adopt. `adopt --force` prints the
+   blockers and goes on.
 2. **Save leftovers.** When the tree is dirty or a rebase, merge,
    cherry-pick, or revert is in progress, commit the whole working tree,
    untracked files included, through a temporary index, to the backup
@@ -341,7 +352,32 @@ and adopts are `lease_takeover` and `lease_adopt` events.
 
 ```toml
 lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", "agy", "emacs", "vim", "nvim", "less", "agentbus"]
+lease_warn_procs = ["python3", "tail"]  # optional: print as warning without blocking adopt
 ```
+
+### When adopt refuses
+
+When `agentbus lease adopt` refuses because processes still have their
+working directory inside the checkout:
+
+1. **Read the blockers.** Check each listed program and PID. A running
+   build, test suite, or git command can corrupt the tree if `adopt`
+   resets underneath it — wait for it to finish or stop it first.
+2. **When `--force` is safe.** If none of the listed processes is writing
+   to the working tree (for example an idle browser renderer, a background
+   daemon, or a `sleep`/`tail` that merely inherited the checkout as its
+   cwd), `agentbus lease adopt --force` is safe. Leftovers are always
+   committed to the backup ref before anything is cleaned, whether or not
+   `--force` is used.
+3. **Stop repeat refusals.** To ignore harmless programs permanently, copy
+   the `lease_ignore_procs = [...]` line printed in the refusal into your
+   config (or list them in `lease_warn_procs` to keep seeing a warning
+   without blocking).
+4. **Hand the lease on instead.** If you do not want to adopt (or are not
+   sure whether a blocker is still writing), run `agentbus lease release`
+   (or `agentbus lease leave`). That runs no git or clean check and hands
+   the lease on still `needs-adopt` with the same backup ref so you are
+   never stuck holding it.
 
 ## User pause and resume
 
@@ -423,15 +459,21 @@ What it checks:
   list~ or `show`), `pull`, `cherry-pick`, `revert`, `am`, `apply`,
   `clean`, `restore`, `rm`, `mv`, `add`, `tag` (not a bare or `-l`
   listing), `branch -d/-D/-m` (and `-M`, `-c`, `-C`, `-f`), and
-  `worktree` (not `worktree list`), in the tool's working directory, a
+  `worktree` (not `worktree list`, and not `worktree add` to a path
+  outside every guarded checkout without `-B`, `-f`, or `--force`), in
+  the tool's working directory, a
   `cd` or `pushd` target, or a `git -C`, `--work-tree`, or `--git-dir`
   target. The reading is conservative: it splits at `;`, `&&`, `||`,
-  `|`, `&`, parentheses, backticks, and newlines, skips `NAME=value`,
+  `|`, `&`, parentheses, backticks, and newlines, skips heredoc bodies
+  (`<<WORD`, `<<'WORD'`, `<<-WORD`) as data, skips `NAME=value`,
   `env`, `command`, `exec`, `nohup`, and `time`, and reads `sh -c` and
-  `bash -c` scripts. A git command after a `cd` counts in both the
-  `cd` target and the starting directory, since a `cd` in a pipe or
-  subshell does not last. Read-only git (`status`, `log`, `diff`,
-  `show`, `fetch`, ...) and any other program pass.
+  `bash -c` scripts. A git command joined to a `cd` purely by top-level
+  `&&` (no `|`, `||`, `;`, newline, `&`, or `(...)` in between, including
+  inside `(cd ... && git ...)`) counts only in the `cd` target; after
+  `;`, newlines, `||`, pipes, or a subshell boundary it counts in both
+  the `cd` target and the starting directory. Read-only git (`status`,
+  `log`, `diff`, `show`, `fetch`, `clone`, ...) and any other program
+  pass.
 
 A matched call runs the `lease check` logic. When the caller does not
 hold the lease (and is not on the user's `--with` list), the call is

@@ -10,20 +10,56 @@ import (
 )
 
 // leaseRelease runs release's git steps here, on the checkout's machine,
-// between telling the daemon the release began and that it is done. A
-// dirty or mid-operation tree is refused before the daemon hears of it;
-// a failed switch puts the lease back to held; a failed pull is reported
-// and the release goes ahead.
+// between telling the daemon the release began and that it is done. When
+// the lease is needs-adopt, it skips the clean check and git steps and
+// hands the lease on still needs-adopt. Otherwise a dirty or
+// mid-operation tree is refused and aborted; a failed switch puts the
+// lease back to held; a failed pull is reported and the release goes
+// ahead.
 func leaseRelease(ctx context.Context, f leaseFlags, largs lease.Args, env []string, stdout, stderr io.Writer) int {
 	root := checkoutRoot(largs.Checkout)
-	if !cleanTree("release", root, env, stderr) {
+	call := leaseCaller(ctx, "release", &largs, env, stderr)
+	begun, ok := call("lease-release-begin")
+	if !ok {
 		return 1
 	}
-	call := leaseCaller(ctx, "release", &largs, env, stderr)
-	if _, ok := call("lease-release-begin"); !ok {
+	if begun.Lease != nil && begun.Lease.State == lease.StateNeedsAdopt {
+		return handOnNeedsAdopt(call, f, &largs, stdout)
+	}
+	if !cleanTree("release", root, env, stderr) {
+		call("lease-release-abort")
 		return 1
 	}
 	return handBack(handOff{sub: "release", verb: "released", abortOp: "lease-release-abort", doneOp: "lease-release"}, call, f, &largs, env, stdout, stderr)
+}
+
+// handOnNeedsAdopt passes a needs-adopt lease on without running any git
+// or clean checks.
+func handOnNeedsAdopt(call func(op string) (*lease.Reply, bool), f leaseFlags, largs *lease.Args, stdout io.Writer) int {
+	r, ok := call("lease-release")
+	if !ok {
+		return 1
+	}
+	if f.jsonOut {
+		writeJSON(stdout, struct {
+			*lease.Reply
+			GrantedTo string `json:"granted_to"` //nolint:tagliatelle // matches the release --json shape
+		}{r, r.Granted})
+		return 0
+	}
+	printHandOnNeedsAdopt(stdout, largs.Checkout, *r)
+	return 0
+}
+
+func printHandOnNeedsAdopt(stdout io.Writer, checkout string, r lease.Reply) {
+	for _, handle := range r.Skipped {
+		fmt.Fprintf(stdout, "skipped %s (pane gone)\n", handle)
+	}
+	if r.Granted != "" {
+		fmt.Fprintf(stdout, "handed on %s (needs-adopt); granted to %s\n", checkout, who(r.Granted, r.Lease.Holder.Name))
+	} else {
+		fmt.Fprintf(stdout, "handed on %s (needs-adopt); nobody waiting, unassigned\n", checkout)
+	}
 }
 
 // leaseResume is release for the user: the daemon checks the caller is

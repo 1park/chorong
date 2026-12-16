@@ -1015,7 +1015,7 @@ func (s *server) leaseOp(req Request, args lease.Args) Response {
 	case "lease-extend":
 		r, err = s.leases.Extend(caller, args)
 	case "lease-leave":
-		r, err = s.leases.Leave(caller, args)
+		r, err = s.leaveLease(caller, args)
 	case "lease-check":
 		r, err = s.leaseCheck(req, caller, args)
 		if err == nil && r.Result == lease.ResultDenied {
@@ -1134,24 +1134,53 @@ func (s *server) releaseLease(caller string, args lease.Args) (lease.Reply, erro
 		return lease.Reply{}, fmt.Errorf("release: %w", err)
 	}
 	s.dropCache(args.Checkout)
-	s.wake(args, r)
+	s.wake(caller, args, r)
 	return r, nil
 }
 
-// wake tells the waiter a release or resume granted the checkout to:
-// an agent by an agentbus message, the user, who has no pane, by a
-// note. The wake names the branch args.Branch says the git steps left.
-func (s *server) wake(args lease.Args, r lease.Reply) {
+// leaveLease takes caller out of the queue, or when caller holds a
+// needs-adopt lease, hands the lease on still needs-adopt and wakes the
+// next live waiter.
+func (s *server) leaveLease(caller string, args lease.Args) (lease.Reply, error) {
+	gone, err := s.goneWaiters(args.Checkout)
+	if err != nil {
+		return lease.Reply{}, err
+	}
+	r, err := s.leases.Leave(caller, args, func(handle string) bool { return gone[handle] })
+	if err != nil {
+		return lease.Reply{}, err //nolint:wrapcheck // the table's errors are the reply
+	}
+	if r.Result == lease.ResultReleased {
+		s.dropCache(args.Checkout)
+		s.wake(caller, args, r)
+	}
+	return r, nil
+}
+
+// wake tells the waiter a release, leave hand-on, or resume granted the
+// checkout to: an agent by an agentbus message, the user, who has no
+// pane, by a note. The wake names the branch args.Branch says the git
+// steps left, or tells the next adopter to adopt when still needs-adopt.
+func (s *server) wake(caller string, args lease.Args, r lease.Reply) {
+	needsAdopt := r.Lease != nil && r.Lease.State == lease.StateNeedsAdopt
 	switch r.Granted {
 	case "":
 	case lease.UserHolder:
 		if s.notify != nil {
-			s.notify(lease.PausedNote(args.Checkout))
+			if needsAdopt {
+				s.notify(lease.HandOnNeedsAdoptNote(args.Checkout, caller, r.Lease.BackupRef))
+			} else {
+				s.notify(lease.PausedNote(args.Checkout))
+			}
 		}
 	default:
+		text := lease.WakeText(args.Checkout, *r.Lease.Holder, args.Branch)
+		if needsAdopt {
+			text = lease.HandOnWakeText(args.Checkout, caller, r.Lease.BackupRef)
+		}
 		// A wake that cannot be queued does not undo the grant; the
 		// mailbox logs why.
-		_, _ = s.box.Post(s.ctx, "agentbus", r.Granted, lease.WakeText(args.Checkout, *r.Lease.Holder, args.Branch))
+		_, _ = s.box.Post(s.ctx, "agentbus", r.Granted, text)
 	}
 }
 
@@ -1439,7 +1468,7 @@ func (s *server) resumeLease(args lease.Args) (lease.Reply, error) {
 		return lease.Reply{}, fmt.Errorf("resume: %w", err)
 	}
 	s.dropCache(args.Checkout)
-	s.wake(args, r)
+	s.wake(lease.UserHolder, args, r)
 	return r, nil
 }
 

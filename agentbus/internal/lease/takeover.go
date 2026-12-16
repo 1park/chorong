@@ -67,6 +67,18 @@ func AdoptWakeText(checkout, from, ref string) string {
 		" and resets the checkout. Release with: agentbus lease release"
 }
 
+// HandOnWakeText is the message the next adopter gets when a
+// needs-adopt holder hands the lease on without adopting.
+func HandOnWakeText(checkout, from, ref string) string {
+	save := "a backup ref"
+	if ref != "" {
+		save = ref
+	}
+	return "[lease] granted " + checkout + " as needs-adopt, handed on by " + from +
+		". Run 'agentbus lease adopt' first: it saves any leftovers to " + save +
+		" and resets the checkout. Release with: agentbus lease release"
+}
+
 // NeedsAdoptMark is in every NeedsAdoptNote.
 const NeedsAdoptMark = " and needs adopt "
 
@@ -82,6 +94,17 @@ func NeedsAdoptNote(tk Takeover) string {
 	}
 	return "agentbus lease: " + tk.Lease.Checkout + " was taken over from " + tk.From +
 		NeedsAdoptMark + "(" + who + "). Leftovers will be saved to " + tk.BackupRef + "."
+}
+
+// HandOnNeedsAdoptNote is the note the user gets when a needs-adopt
+// lease is handed on to the user's queued pause.
+func HandOnNeedsAdoptNote(checkout, from, ref string) string {
+	out := "agentbus lease: " + checkout + " was handed on by " + from +
+		NeedsAdoptMark + "(for your pause; run 'agentbus lease adopt' from a terminal)."
+	if ref != "" {
+		out += " Leftovers will be saved to " + ref + "."
+	}
+	return out
 }
 
 // TakeOver hands w's checkout from its holder to the first waiter whose

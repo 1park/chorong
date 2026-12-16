@@ -20,12 +20,13 @@ var gitChanging = map[string]bool{
 // gitChangeDirs returns the directories where command, a Bash tool
 // command run in cwd, runs a git subcommand that changes a checkout. It
 // is a conservative reading, not a shell: it splits at ; & | && || ( )
-// and newlines, skips variable assignments and the env, command, exec,
-// nohup and time prefixes, reads sh/bash/zsh -c scripts, and follows cd,
-// pushd and git -C, --work-tree and --git-dir. Since a cd inside a pipe
-// or subshell does not last, a git command after a cd counts in both the
-// cd target and the directory the command started in. A cd it cannot
-// resolve (a variable, cd -) leaves the directory as it was.
+// and newlines, skips heredoc bodies, variable assignments and the env,
+// command, exec, nohup and time prefixes, reads sh/bash/zsh -c scripts,
+// and follows cd, pushd and git -C, --work-tree and --git-dir. A git
+// command joined to a cd solely by top-level && counts only in the cd
+// target; after ;, ||, |, newlines, or a subshell boundary, it counts
+// in both the cd target and the directory the command started in. A cd
+// it cannot resolve (a variable, cd -) leaves the directory as it was.
 func gitChangeDirs(command, cwd, home string) []string {
 	var out []string
 	for _, c := range gitChangeList(command, cwd, home) {
@@ -58,36 +59,47 @@ func gitChangeList(command, cwd, home string) []gitChange {
 // scanCommands reads each simple command of script in turn, starting in
 // cwd, and reports the state-changing git commands.
 func scanCommands(script, cwd, home string, add func(gitChange)) {
-	dir, moved := cwd, false
-	for _, words := range splitCommands(script) {
-		words = stripPrefixes(words)
-		if len(words) == 0 {
-			continue
-		}
-		switch name := filepath.Base(words[0]); name {
-		case "cd", "pushd":
-			if target, ok := cdTarget(words[1:], dir, home); ok {
-				dir, moved = target, true
-			}
-		case "sh", "bash", "zsh":
-			if i := slices.Index(words, "-c"); i > 0 && i+1 < len(words) {
-				scanCommands(words[i+1], dir, home, add)
-				if moved {
-					scanCommands(words[i+1], cwd, home, add)
+	dir, moved, exact := cwd, false, true
+	prevSep := sepNone
+	for _, cmd := range splitCommands(script) {
+		words := stripPrefixes(cmd.words)
+		if len(words) > 0 {
+			switch name := filepath.Base(words[0]); name {
+			case "cd", "pushd":
+				if target, abs, ok := cdTarget(words[1:], dir, home); ok {
+					dir = target
+					exact = prevSep != sepPipe && (abs || exact)
+				} else {
+					exact = false
 				}
-			}
-		case "eval":
-			scanCommands(strings.Join(words[1:], " "), dir, home, add)
-		case "git":
-			if target, sub, ok := gitTarget(words[1:], dir); ok {
-				add(gitChange{target, sub})
-				if moved {
-					if again, _, _ := gitTarget(words[1:], cwd); again != "" {
-						add(gitChange{again, sub})
+				moved = true
+			case "sh", "bash", "zsh":
+				if i := slices.Index(words, "-c"); i > 0 && i+1 < len(words) {
+					scanCommands(words[i+1], dir, home, add)
+					if moved && !exact {
+						scanCommands(words[i+1], cwd, home, add)
+					}
+				}
+			case "eval":
+				scanCommands(strings.Join(words[1:], " "), dir, home, add)
+				if moved && !exact {
+					scanCommands(strings.Join(words[1:], " "), cwd, home, add)
+				}
+			case "git":
+				if target, sub, ok := gitTarget(words[1:], dir, home); ok {
+					add(gitChange{target, sub})
+					if moved && !exact {
+						if again, _, _ := gitTarget(words[1:], cwd, home); again != "" {
+							add(gitChange{again, sub})
+						}
 					}
 				}
 			}
 		}
+		if moved && cmd.sep != sepAnd {
+			exact = false
+		}
+		prevSep = cmd.sep
 	}
 }
 
@@ -135,34 +147,45 @@ func isAssignment(w string) bool {
 	return true
 }
 
-// cdTarget is where cd args moves from dir, when it can be told.
-func cdTarget(args []string, dir, home string) (string, bool) {
+// cdTarget is where cd args moves from dir, whether the target is
+// independent of dir (absolute or home), and whether it can be told.
+func cdTarget(args []string, dir, home string) (string, bool, bool) {
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "-" {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return home, home != ""
+		return home, true, home != ""
 	}
 	target := args[0]
 	switch {
 	case target == "-" || strings.ContainsAny(target, "$`"):
-		return "", false
+		return "", false, false
 	case target == "~" || strings.HasPrefix(target, "~/"):
 		if home == "" {
-			return "", false
+			return "", false, false
 		}
 		target = home + target[1:]
 	}
-	return joinDir(dir, target), true
+	return joinDir(dir, target), filepath.IsAbs(target), true
 }
 
 // gitTarget is the directory a git command with args runs in from dir,
 // and its subcommand, when it changes the checkout.
-func gitTarget(args []string, dir string) (string, string, bool) {
+func gitTarget(args []string, dir, home string) (string, string, bool) {
+	workDir := dir
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		opt, value, hasValue := strings.Cut(args[0], "=")
 		switch opt {
-		case "-C", "--work-tree", "--git-dir":
+		case "-C":
+			if !hasValue {
+				if len(args) < 2 {
+					return "", "", false
+				}
+				value, args = args[1], args[1:]
+			}
+			dir = joinDir(dir, value)
+			workDir = joinDir(workDir, value)
+		case "--work-tree", "--git-dir":
 			if !hasValue {
 				if len(args) < 2 {
 					return "", "", false
@@ -177,10 +200,96 @@ func gitTarget(args []string, dir string) (string, string, bool) {
 		}
 		args = args[1:]
 	}
-	if len(args) == 0 || !gitChanges(args[0], args[1:]) {
+	if len(args) == 0 {
 		return "", "", false
 	}
-	return dir, args[0], true
+	sub, subArgs := args[0], args[1:]
+	if sub == "worktree" && len(subArgs) > 0 && subArgs[0] == "add" {
+		if dst, ok := worktreeAddTarget(subArgs[1:], workDir, home); ok {
+			return dst, sub, true
+		}
+		return dir, sub, true
+	}
+	if !gitChanges(sub, subArgs) {
+		return "", "", false
+	}
+	return dir, sub, true
+}
+
+// worktreeAddTarget returns the resolved destination path of a safe
+// `git worktree add` (no -f, --force, or -B, and no unresolvable path),
+// or ("", false) when the command must still be charged to the repo's
+// working directory.
+func worktreeAddTarget(args []string, dir, home string) (string, bool) {
+	var dst string
+	endOpts := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !endOpts && arg == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && strings.HasPrefix(arg, "--") {
+			opt, _, hasEq := strings.Cut(arg, "=")
+			switch opt {
+			case "--force":
+				return "", false
+			case "--reason":
+				if !hasEq {
+					i++
+					if i >= len(args) {
+						return "", false
+					}
+				}
+			case "--detach", "--no-detach", "--checkout", "--no-checkout",
+				"--lock", "--no-lock", "--orphan", "--no-orphan",
+				"--quiet", "--no-quiet", "--track", "--no-track",
+				"--guess-remote", "--no-guess-remote",
+				"--relative-paths", "--no-relative-paths", "--no-force":
+			default:
+				return "", false
+			}
+			continue
+		}
+		if !endOpts && strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			if !parseWorktreeShortOpts(arg[1:], &i, len(args)) {
+				return "", false
+			}
+			continue
+		}
+		if dst == "" {
+			dst = arg
+		}
+	}
+	if dst == "" || strings.ContainsAny(dst, "$`") {
+		return "", false
+	}
+	if dst == "~" || strings.HasPrefix(dst, "~/") {
+		if home == "" {
+			return "", false
+		}
+		dst = home + dst[1:]
+	}
+	return joinDir(dir, dst), true
+}
+
+func parseWorktreeShortOpts(flags string, i *int, n int) bool {
+	for j, r := range flags {
+		switch r {
+		case 'f', 'B':
+			return false
+		case 'b':
+			if j == len(flags)-1 {
+				*i++
+				return *i < n
+			}
+			return true
+		case 'd', 'q':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // gitChanges reports whether git sub with args changes the checkout.
@@ -221,32 +330,54 @@ func joinDir(dir, target string) string {
 	return filepath.Join(dir, target)
 }
 
-// splitCommands splits script into simple commands of words. Quotes
-// group words; ; & | ( ) ` and newlines end a command, so the commands
-// inside $(...), (...) and backticks are read too. A # starting a word
-// comments out the rest of the line.
-func splitCommands(script string) [][]string {
+type cmdSep uint8
+
+const (
+	sepNone  cmdSep = iota // end of script
+	sepAnd                 // &&
+	sepPipe                // | or |&
+	sepOther               // ;, ||, &, (, ), `, newline
+)
+
+type splitCmd struct {
+	words []string
+	sep   cmdSep
+}
+
+type heredoc struct {
+	delim     string
+	stripTabs bool
+}
+
+// splitCommands splits script into simple commands of words and their
+// following separators. Quotes group words; ; & | && || ( ) ` and
+// newlines end a command, so the commands inside $(...), (...) and
+// backticks are read too. Heredoc bodies (<<WORD, <<'WORD', <<-WORD)
+// are skipped as data. A # starting a word comments out the rest of the
+// line.
+func splitCommands(script string) []splitCmd {
 	sp := splitter{rs: []rune(script)}
 	for sp.i = 0; sp.i < len(sp.rs); sp.i++ {
 		sp.step()
 	}
-	sp.endCmd()
+	sp.endCmd(sepNone)
 	return sp.cmds
 }
 
 // splitter is splitCommands' state: the script, the position, and the
-// commands, words and word read so far.
+// commands, words, word, and pending heredocs read so far.
 type splitter struct {
-	rs     []rune
-	i      int
-	cmds   [][]string
-	words  []string
-	word   strings.Builder
-	inWord bool
+	rs       []rune
+	i        int
+	cmds     []splitCmd
+	words    []string
+	word     strings.Builder
+	inWord   bool
+	heredocs []heredoc
 }
 
-// step reads the rune at i, and for a quote, escape or comment the runes
-// it covers, leaving i on the last one read.
+// step reads the rune at i, and for a quote, escape, heredoc or comment
+// the runes it covers, leaving i on the last one read.
 func (sp *splitter) step() {
 	switch r := sp.rs[sp.i]; {
 	case r == '\'':
@@ -264,13 +395,132 @@ func (sp *splitter) step() {
 		for sp.i < len(sp.rs) && sp.rs[sp.i] != '\n' {
 			sp.i++
 		}
-		sp.endCmd()
-	case strings.ContainsRune(";&|()`\n", r):
-		sp.endCmd()
+		sp.endCmd(sepOther)
+		if sp.i < len(sp.rs) && sp.rs[sp.i] == '\n' {
+			sp.skipHeredocs()
+		}
+	case r == '<' && sp.i+1 < len(sp.rs) && sp.rs[sp.i+1] == '<':
+		sp.endWord()
+		if sp.i+2 < len(sp.rs) && sp.rs[sp.i+2] == '<' {
+			// Here-string <<<: not a heredoc.
+			sp.i += 2
+		} else {
+			sp.readHeredoc()
+		}
+	case (r == '>' || r == '<') && sp.i+1 < len(sp.rs) && sp.rs[sp.i+1] == '&':
+		sp.add(r)
+		sp.i++
+		sp.add('&')
+	case r == '&':
+		switch {
+		case sp.i+1 < len(sp.rs) && sp.rs[sp.i+1] == '>':
+			sp.add('&')
+			sp.i++
+			sp.add('>')
+		case sp.i+1 < len(sp.rs) && sp.rs[sp.i+1] == '&':
+			sp.i++
+			sp.endCmd(sepAnd)
+		default:
+			sp.endCmd(sepOther)
+		}
+	case r == '|':
+		switch {
+		case sp.i+1 < len(sp.rs) && sp.rs[sp.i+1] == '|':
+			sp.i++
+			sp.endCmd(sepOther)
+		case sp.i+1 < len(sp.rs) && sp.rs[sp.i+1] == '&':
+			sp.i++
+			sp.endCmd(sepPipe)
+		default:
+			sp.endCmd(sepPipe)
+		}
+	case r == '\n':
+		sp.endCmd(sepOther)
+		sp.skipHeredocs()
+	case strings.ContainsRune(";()`", r):
+		sp.endCmd(sepOther)
 	case r == ' ' || r == '\t' || r == '\r':
 		sp.endWord()
 	default:
 		sp.add(r)
+	}
+}
+
+func (sp *splitter) readHeredoc() {
+	sp.i += 2 // past "<<"
+	stripTabs := false
+	if sp.i < len(sp.rs) && sp.rs[sp.i] == '-' {
+		stripTabs = true
+		sp.i++
+	}
+	for sp.i < len(sp.rs) && (sp.rs[sp.i] == ' ' || sp.rs[sp.i] == '\t') {
+		sp.i++
+	}
+	var delim strings.Builder
+	for sp.i < len(sp.rs) {
+		r := sp.rs[sp.i]
+		if r == '\'' {
+			for sp.i++; sp.i < len(sp.rs) && sp.rs[sp.i] != '\''; sp.i++ {
+				delim.WriteRune(sp.rs[sp.i])
+			}
+			if sp.i < len(sp.rs) {
+				sp.i++
+			}
+			continue
+		}
+		if r == '"' {
+			for sp.i++; sp.i < len(sp.rs) && sp.rs[sp.i] != '"'; sp.i++ {
+				if sp.rs[sp.i] == '\\' && sp.i+1 < len(sp.rs) && strings.ContainsRune("\"\\$`", sp.rs[sp.i+1]) {
+					sp.i++
+				}
+				delim.WriteRune(sp.rs[sp.i])
+			}
+			if sp.i < len(sp.rs) {
+				sp.i++
+			}
+			continue
+		}
+		if r == '\\' && sp.i+1 < len(sp.rs) {
+			sp.i++
+			delim.WriteRune(sp.rs[sp.i])
+			sp.i++
+			continue
+		}
+		if strings.ContainsRune(" \t\r\n;&|()<>`", r) {
+			break
+		}
+		delim.WriteRune(r)
+		sp.i++
+	}
+	sp.i--
+	if d := delim.String(); d != "" {
+		sp.heredocs = append(sp.heredocs, heredoc{delim: d, stripTabs: stripTabs})
+	}
+}
+
+func (sp *splitter) skipHeredocs() {
+	for len(sp.heredocs) > 0 && sp.i < len(sp.rs) {
+		hd := sp.heredocs[0]
+		sp.heredocs = sp.heredocs[1:]
+		for sp.i < len(sp.rs) {
+			start := sp.i + 1
+			if start >= len(sp.rs) {
+				sp.i = len(sp.rs)
+				break
+			}
+			end := start
+			for end < len(sp.rs) && sp.rs[end] != '\n' {
+				end++
+			}
+			line := strings.TrimSuffix(string(sp.rs[start:end]), "\r")
+			if hd.stripTabs {
+				line = strings.TrimLeft(line, "\t")
+			}
+			sp.i = end
+			if line == hd.delim {
+				break
+			}
+		}
 	}
 }
 
@@ -299,10 +549,10 @@ func (sp *splitter) endWord() {
 	}
 }
 
-func (sp *splitter) endCmd() {
+func (sp *splitter) endCmd(sep cmdSep) {
 	sp.endWord()
-	if len(sp.words) > 0 {
-		sp.cmds = append(sp.cmds, sp.words)
+	if len(sp.words) > 0 || sep != sepNone {
+		sp.cmds = append(sp.cmds, splitCmd{words: sp.words, sep: sep})
 		sp.words = nil
 	}
 }

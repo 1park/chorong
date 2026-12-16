@@ -389,14 +389,25 @@ func (t *Table) Extend(caller string, a Args) (Reply, error) {
 	})
 }
 
-// Leave takes caller out of the queue. The holder releases instead.
-func (t *Table) Leave(caller string, a Args) (Reply, error) {
+// Leave takes caller out of the queue, or when caller holds a
+// needs-adopt lease, hands the lease on still needs-adopt without
+// running git. A holder of a held/releasing/paused lease releases
+// instead. gone runs under the table lock, so it must answer from what
+// the caller already knows.
+func (t *Table) Leave(caller string, a Args, gone func(handle string) bool) (Reply, error) {
 	if err := checkCaller(caller); err != nil {
 		return Reply{}, err
 	}
-	return t.update(a.Checkout, func(rec *record, _ time.Time) (Reply, []eventlog.Event, error) {
+	if gone == nil {
+		gone = func(string) bool { return false }
+	}
+	return t.update(a.Checkout, func(rec *record, now time.Time) (Reply, []eventlog.Event, error) {
 		if rec.Holder != nil && rec.Holder.Handle == caller {
-			return Reply{}, nil, fmt.Errorf("you hold %s; release it instead of leaving the queue", a.Checkout)
+			if rec.State != StateNeedsAdopt {
+				return Reply{}, nil, fmt.Errorf("you hold %s; release it instead of leaving the queue", a.Checkout)
+			}
+			r, events := handOnNeedsAdopt(eventlog.EventLeaseLeave, caller, rec, now, gone)
+			return r, events, nil
 		}
 		i := rec.find(caller)
 		if i < 0 {
@@ -453,10 +464,13 @@ func (t *Table) Status(a Args) (Reply, error) {
 
 // BeginRelease marks the holder's lease releasing while the CLI runs
 // the git steps. Calling it again while releasing is allowed, so a
-// release cut short can be run again.
+// release cut short can be run again. A needs-adopt lease stays
+// needs-adopt so the CLI skips the clean check and git steps.
 func (t *Table) BeginRelease(caller string, a Args) (Reply, error) {
 	return t.holderUpdate(caller, a, func(rec *record) Reply {
-		rec.State = StateReleasing
+		if rec.State != StateNeedsAdopt {
+			rec.State = StateReleasing
+		}
 		return Reply{Result: ResultReleasing}
 	})
 }
@@ -474,15 +488,24 @@ func (t *Table) AbortRelease(caller string, a Args) (Reply, error) {
 
 // Release ends caller's hold and grants the checkout to the first
 // waiter whose pane is not gone, dropping the gone ones. With nobody
-// left the checkout is free. gone runs under the table lock, so it must
-// answer from what the caller already knows.
+// left the checkout is free. When the lease is needs-adopt, it passes
+// the lease on still needs-adopt with the same backup ref. gone runs
+// under the table lock, so it must answer from what the caller already
+// knows.
 func (t *Table) Release(caller string, a Args, gone func(handle string) bool) (Reply, error) {
 	if err := checkCaller(caller); err != nil {
 		return Reply{}, err
 	}
+	if gone == nil {
+		gone = func(string) bool { return false }
+	}
 	return t.update(a.Checkout, func(rec *record, now time.Time) (Reply, []eventlog.Event, error) {
 		if rec.Holder == nil || rec.Holder.Handle != caller {
 			return Reply{}, nil, notHolder(rec, caller, "release", a.Checkout)
+		}
+		if rec.State == StateNeedsAdopt {
+			r, events := handOnNeedsAdopt(eventlog.EventLeaseRelease, caller, rec, now, gone)
+			return r, events, nil
 		}
 		r := Reply{Result: ResultReleased, PullError: a.PullError}
 		events := []eventlog.Event{{Event: eventlog.EventLeaseRelease, Actor: caller, Detail: "released", Reason: a.PullError}}
@@ -495,6 +518,39 @@ func (t *Table) Release(caller string, a Args, gone func(handle string) bool) (R
 		events = append(events, grantNext(rec, now, gone, &r)...)
 		return r, events, nil
 	})
+}
+
+// handOnNeedsAdopt passes a needs-adopt checkout on to the first waiter
+// whose pane is not gone, keeping StateNeedsAdopt and BackupRef. With
+// nobody live waiting, it stays needs-adopt with no holder.
+func handOnNeedsAdopt(eventName, caller string, rec *record, now time.Time, gone func(handle string) bool) (Reply, []eventlog.Event) {
+	r := Reply{Result: ResultReleased}
+	detail := "handed on without adopting (needs-adopt)"
+	if rec.BackupRef != "" {
+		detail += "; backup " + rec.BackupRef
+	}
+	events := []eventlog.Event{{Event: eventName, Actor: caller, Detail: detail}}
+	rec.State, rec.Holder = StateNeedsAdopt, nil
+	for len(rec.Queue) > 0 {
+		w := rec.Queue[0]
+		rec.Queue = rec.Queue[1:]
+		if w.Handle != UserHolder && gone(w.Handle) {
+			r.Skipped = append(r.Skipped, w.Handle)
+			events = append(events, eventlog.Event{Event: eventlog.EventLeaseSkip, Actor: w.Handle, Detail: "skipped and dropped from the queue", Reason: "pane gone"})
+			continue
+		}
+		rec.Holder = w.holder(now)
+		r.Granted = w.Handle
+		events = append(events, eventlog.Event{Event: eventlog.EventLeaseGrant, Actor: w.Handle, Detail: grantDetail(rec)})
+		break
+	}
+	if len(rec.Queue) == 0 {
+		rec.Queue = nil
+	}
+	if r.Granted == "" {
+		events[0].Detail += "; nobody waiting, unassigned"
+	}
+	return r, events
 }
 
 // grantNext frees rec and grants it to the first waiter whose pane is

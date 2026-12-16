@@ -66,7 +66,7 @@ extend --for <duration>
          lease_notify set, the daemon also messages each listed name on
          a would-take-over or real takeover (at most once per
          lease_notify_repeat, default 1h, per holder and reason).
-leave    leave the queue
+leave    leave the queue, or hand a needs-adopt lease on without adopting
 status [--all | --guarded]
          holder (with pane state: busy, idle, gone, or unknown, bid end,
          and overdue time), state, and queue; --all lists every checkout
@@ -81,9 +81,11 @@ status [--all | --guarded]
 check    exit 0 when you hold the lease for --path or --path is not
          guarded, 1 with a one-line reason when you do not, 3 when it
          cannot tell; an unguarded path never contacts the daemon
-release  holder only: refuse a dirty tree (modified, staged, or
-         untracked and not ignored; listed) or a rebase, merge or
-         cherry-pick in progress; unpushed commits are fine. Then
+release  holder only: for a needs-adopt lease, skip git and hand it on
+         still needs-adopt with the same backup ref to the next live
+         waiter (or unassigned). Otherwise refuse a dirty tree (modified,
+         staged, or untracked and not ignored; listed) or a rebase, merge
+         or cherry-pick in progress; unpushed commits are fine. Then
          switch to the default branch (origin/HEAD) and run git
          pull --rebase --prune (in a linked worktree whose default
          branch another worktree holds or is rebasing: detach at
@@ -101,9 +103,10 @@ release  holder only: refuse a dirty tree (modified, staged, or
 adopt [--force]
          the needs-adopt holder, or the user from a pane with no agent
          or outside herdr: refuse while a process other than a shell,
-         agent CLI, editor, pager or agentbus (lease_ignore_procs) has
-         its working directory in the checkout, naming them; --force
-         goes on anyway (default: false). Then save any uncommitted
+         agent CLI, editor, pager or agentbus (lease_ignore_procs) or a
+         warn-only program (lease_warn_procs) has its working directory
+         in the checkout, naming them and showing a lease_ignore_procs
+         config line; --force goes on anyway (default: false). Then save any uncommitted
          work, untracked files included, as a commit on
          refs/lease-backup/<UTC time>-<old holder> (never a branch or
          git stash), abort a rebase/merge/cherry-pick/revert after
@@ -135,8 +138,10 @@ hook     the Claude Code PreToolUse hook; reads the hook input on stdin
          a file in a guarded checkout, and Bash running a git command
          that changes a checkout (checkout, switch, commit, merge,
          rebase, reset, stash, pull, cherry-pick, revert, am, apply,
-         clean, restore, rm, mv, add, tag, branch -d/-D/-m, worktree)
-         there, after cd or git -C, are denied unless lease check would
+         clean, restore, rm, mv, add, tag, branch -d/-D/-m, worktree
+         except list and worktree add outside guarded checkouts without
+         -B/-f/--force) there, after cd or git -C (skipping heredoc
+         bodies), are denied unless lease check would
          pass, with its reason and "agentbus lease claim --for
          <duration>". A needs-adopt checkout is denied to everyone,
          the adopter too, until adopt. Read-only git and paths outside
@@ -311,7 +316,7 @@ func leaseOnHub(ctx context.Context, sub string, f leaseFlags, largs lease.Args,
 		largs.With = resolveWith(routed, cfg.Machine, largs.With, env)
 	}
 	code := runLeaseOp(routed, sub, f, largs, env, stdout, stderr)
-	if code == 0 && (sub == "release" || sub == "resume" || sub == "unshare") {
+	if code == 0 && (sub == "release" || sub == "leave" || sub == "resume" || sub == "unshare") {
 		// The hub drops its own cache; this machine's hook cache is here.
 		dropLocalCache(env, largs.Checkout)
 	}
@@ -628,6 +633,8 @@ func printLease(sub string, f leaseFlags, r lease.Reply, branch string, env []st
 		fmt.Fprintf(stdout, "extended until %s\n", clock(s.Holder.Deadline))
 	case lease.ResultLeft:
 		fmt.Fprintf(stdout, "left the queue for %s\n", s.Checkout)
+	case lease.ResultReleased:
+		printHandOnNeedsAdopt(stdout, s.Checkout, r)
 	}
 	return 0
 }

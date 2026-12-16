@@ -216,6 +216,9 @@ func eventForNote(text string) notify.Event {
 		ev.Severity = notify.SeverityWarn
 		ev.Title = "lease needs adopt"
 		ev.Subject = extractBetween(text, "agentbus lease: ", " was taken over from ")
+		if ev.Subject == "" {
+			ev.Subject = extractBetween(text, "agentbus lease: ", " was handed on by ")
+		}
 	case strings.HasPrefix(text, "agentbus lease: your pause of "):
 		ev.Kind = "lease_paused"
 		ev.Severity = notify.SeverityInfo

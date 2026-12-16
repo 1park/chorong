@@ -479,6 +479,7 @@ lease_takeover = "log"            # "on" carries takeovers out; "log" only logs 
 # lease_notify = ["ops/coord"]    # bus names told on would-take-over or real takeover
 lease_notify_repeat = "1h"        # least time between repeat lease_notify alerts
 lease_ignore_procs = ["sh", "bash", "zsh", "fish", "claude", "codex", "gemini", "agy", "emacs", "vim", "nvim", "less", "agentbus"]
+# lease_warn_procs = ["python3", "tail"]  # warn during adopt without blocking
 
 wake_timeout = "60s"              # how long a relaunched agent has to get ready
 # wake_model = "sonnet"           # model a woken Claude Code or agy agent resumes on ("keep" keeps original)

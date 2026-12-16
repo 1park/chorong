@@ -71,6 +71,20 @@ func Blockers(root string, procs []Proc, ignore []string, self int) []Proc {
 	return out
 }
 
+// PartitionProcs splits Blockers into processes that block adopt and
+// processes matching warn, which adopt prints as warnings without
+// blocking.
+func PartitionProcs(root string, procs []Proc, ignore, warn []string, self int) (blockers, warnings []Proc) {
+	for _, p := range Blockers(root, procs, ignore, self) {
+		if len(warn) > 0 && ignored(p, warn) {
+			warnings = append(warnings, p)
+		} else {
+			blockers = append(blockers, p)
+		}
+	}
+	return blockers, warnings
+}
+
 func ignored(p Proc, ignore []string) bool {
 	name := strings.TrimPrefix(p.Name, "-")
 	if slices.Contains(ignore, name) {
