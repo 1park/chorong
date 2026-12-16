@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "go_default_library",
+    srcs = [
+        "linux_parse.go",
+        "os_darwin.go",
+        "os_linux.go",
+        "os_other.go",
+        "sandbox.go",
+    ],
+    importpath = "github.com/chorong-sh/chorong/agentbus/internal/sandbox",
+    visibility = ["//agentbus:__subpackages__"],
+    deps = [
+        "@org_golang_x_sys//unix:go_default_library",
+    ],
+)
+
+go_test(
+    name = "go_default_test",
+    srcs = ["sandbox_test.go"],
+    embed = [":go_default_library"],
+    deps = [
+        "@org_golang_x_sys//unix:go_default_library",
+    ],
+)
+
+filegroup(
+    name = "go_srcs",
+    srcs = glob(
+        ["**/*.go"],
+        exclude = ["**/*_test.go"],
+    ),
+    visibility = ["//tools/lint:__pkg__"],
+)

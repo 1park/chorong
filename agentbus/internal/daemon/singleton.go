@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"github.com/chorong-sh/chorong/agentbus/internal/sandbox"
 	pkgservice "github.com/chorong-sh/chorong/pkg/service"
 	"golang.org/x/sys/unix"
 )
@@ -43,8 +44,12 @@ func lockDaemon(dirs paths.Dirs) (func(), error) {
 
 func lockHeld(dirs paths.Dirs) error {
 	path := filepath.Join(dirs.StateDir, "daemon.lock")
-	if daemonAnswers(dirs.SocketPath) {
+	live, isDaemon, _, probeErr := probeStatus(dirs.SocketPath)
+	if live && isDaemon {
 		return fmt.Errorf("%w", ErrAlreadyRunning)
+	}
+	if sandbox.IsSocketPermissionError(probeErr) {
+		return fmt.Errorf("daemon lock %s is held, and probing %s was denied: %w", path, dirs.SocketPath, probeErr)
 	}
 	if pid := readPIDFile(path); pid > 0 {
 		return fmt.Errorf("daemon lock %s is held (pid %d), but no daemon answers on %s", path, pid, dirs.SocketPath)
@@ -68,7 +73,7 @@ func CheckInstance(dirs paths.Dirs) (InstanceStatus, error) {
 	if lockErr != nil {
 		return InstanceStatus{}, lockErr
 	}
-	live, isDaemon, rev := probeStatus(dirs.SocketPath)
+	live, isDaemon, rev, probeErr := probeStatus(dirs.SocketPath)
 	if isDaemon {
 		if pid == 0 {
 			pid = readPIDFile(filepath.Join(dirs.StateDir, "daemon.pid"))
@@ -80,6 +85,18 @@ func CheckInstance(dirs paths.Dirs) (InstanceStatus, error) {
 			Revision: rev,
 			Detail:   "running",
 		}, nil
+	}
+	if probeErr != nil && !isStaleSocketError(probeErr) {
+		err := fmt.Errorf("probe socket %s: %w", dirs.SocketPath, probeErr)
+		if sandbox.IsSocketPermissionError(probeErr) {
+			err = fmt.Errorf("probe socket %s: %w (sandbox? cannot access daemon socket)", dirs.SocketPath, probeErr)
+		}
+		return InstanceStatus{
+			Running:  false,
+			LockHeld: held,
+			PID:      pid,
+			Detail:   err.Error(),
+		}, err
 	}
 	if held {
 		path := filepath.Join(dirs.StateDir, "daemon.lock")
@@ -194,7 +211,16 @@ func refuseLive(path string) error {
 	} else if err != nil {
 		return fmt.Errorf("stat socket: %w", err)
 	}
-	live, daemon := probe(path)
+	live, daemon, _, err := probeStatus(path)
+	if err != nil {
+		if isStaleSocketError(err) {
+			return nil
+		}
+		if sandbox.IsSocketPermissionError(err) {
+			return fmt.Errorf("probe socket %s: %w (sandbox? refusing to replace socket)", path, err)
+		}
+		return fmt.Errorf("probe socket %s: %w", path, err)
+	}
 	if !live {
 		return nil
 	}
@@ -204,33 +230,36 @@ func refuseLive(path string) error {
 	return fmt.Errorf("socket %s is in use", path)
 }
 
-// probe dials path. live means a listener accepted. daemon means that
-// listener answered a ping.
-func probe(path string) (live, daemon bool) {
-	live, daemon, _ = probeStatus(path)
-	return live, daemon
+// isStaleSocketError reports whether a unix dial failure proves no live
+// listener is bound to the path (missing, refused, or non-socket file).
+// Permission denials (EPERM / EACCES) and other errors are never stale.
+func isStaleSocketError(err error) bool {
+	return errors.Is(err, unix.ENOENT) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, unix.ECONNREFUSED) ||
+		errors.Is(err, unix.ENOTSOCK)
 }
 
-func probeStatus(path string) (live, daemon bool, revision string) {
-	conn, err := net.DialTimeout("unix", path, 200*time.Millisecond)
-	if err != nil {
-		return false, false, ""
+// dialSocket dials a daemon unix socket for liveness probing. Tests replace it.
+var dialSocket = func(path string) (net.Conn, error) {
+	return net.DialTimeout("unix", path, 200*time.Millisecond)
+}
+
+func probeStatus(path string) (live, daemon bool, revision string, err error) {
+	conn, dialErr := dialSocket(path)
+	if dialErr != nil {
+		return false, false, "", dialErr
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(200 * time.Millisecond))
 	if err := json.NewEncoder(conn).Encode(Request{Op: "ping"}); err != nil {
-		return true, false, ""
+		return true, false, "", nil
 	}
 	var resp Response
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil || !resp.OK {
-		return true, false, ""
+		return true, false, "", nil
 	}
-	return true, true, resp.Revision
-}
-
-func daemonAnswers(path string) bool {
-	live, daemon := probe(path)
-	return live && daemon
+	return true, true, resp.Revision, nil
 }
 
 func socketIdentity(path string) (inode, error) {

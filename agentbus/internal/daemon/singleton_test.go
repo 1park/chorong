@@ -155,6 +155,85 @@ func TestListenReplacesAStaleSocket(t *testing.T) {
 	conn.Close()
 }
 
+func TestListenReplacesADeadUnixSocket(t *testing.T) {
+	path := filepath.Join(shortDir(t), "daemon.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = ln.Close()
+
+	sock, err := listen(path)
+	if err != nil {
+		t.Fatalf("listen on dead socket (ECONNREFUSED) = %v, want replace", err)
+	}
+	defer sock.close()
+}
+
+func TestListenNeverUnlinksSocketOnPermissionError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		errno unix.Errno
+	}{
+		{name: "EPERM", errno: unix.EPERM},
+		{name: "EACCES", errno: unix.EACCES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(shortDir(t), "daemon.sock")
+			ln, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			before, err := socketIdentity(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			orig := dialSocket
+			dialSocket = func(string) (net.Conn, error) {
+				return nil, &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", tc.errno)}
+			}
+			t.Cleanup(func() { dialSocket = orig })
+
+			if _, err := listen(path); err == nil || !errors.Is(err, tc.errno) {
+				t.Fatalf("listen() = %v, want error wrapping %v", err, tc.errno)
+			}
+			after, err := socketIdentity(path)
+			if err != nil {
+				t.Fatalf("socket removed after %s: %v", tc.name, err)
+			}
+			if before != after {
+				t.Fatalf("socket inode changed from %v to %v after %s", before, after, tc.name)
+			}
+		})
+	}
+}
+
+func TestCheckInstanceFailsOnSocketEPERM(t *testing.T) {
+	dirs := testDirs(t)
+	if err := os.MkdirAll(filepath.Dir(dirs.SocketPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", dirs.SocketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	orig := dialSocket
+	dialSocket = func(string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", unix.EPERM)}
+	}
+	t.Cleanup(func() { dialSocket = orig })
+
+	st, err := CheckInstance(dirs)
+	if err == nil || !errors.Is(err, unix.EPERM) || st.Running {
+		t.Fatalf("CheckInstance() = (%+v, %v), want running=false and EPERM error", st, err)
+	}
+}
+
 func TestListenDoesNotRemoveALiveSocket(t *testing.T) {
 	path := filepath.Join(shortDir(t), "daemon.sock")
 	ln, err := net.Listen("unix", path)

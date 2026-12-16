@@ -17,6 +17,7 @@ import (
 func TestCLIAnswerAndSendRecordAnswerTypesAndAskingAgent(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortRuntimeDir(t))
 	t.Setenv("HERDR_PANE_ID", "")
 
 	// 1. option via `decide answer`
@@ -102,6 +103,7 @@ func TestStatsAnswersReportWindowsAndJSONParity(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortRuntimeDir(t))
 
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	d1 := now.Add(-10 * 24 * time.Hour) // 10d ago
@@ -328,6 +330,7 @@ func TestCLIStatsAnswersResolvesOldRecordsViaConfigAndBus(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("XDG_RUNTIME_DIR", shortRuntimeDir(t))
 	t.Setenv("DECIDE_HUB", "")
 
 	// Isolate agentbusRun to return a live bus mapping for w1:p9.

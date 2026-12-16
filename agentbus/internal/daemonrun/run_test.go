@@ -2,12 +2,20 @@ package daemonrun
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/hibernate"
+	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"golang.org/x/sys/unix"
 )
 
 func TestLeaseTimingTakeoverMode(t *testing.T) {
@@ -134,4 +142,226 @@ hibernate_below = "1GiB"
 	if !strings.Contains(hibErr.String(), "herdr transport disabled") {
 		t.Fatalf("stderr = %q, want disabled note", hibErr.String())
 	}
+}
+
+func shortRuntimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "dr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestRunRefusesInsideSandboxWithoutTouchingLockOrSocket(t *testing.T) {
+	markers := []string{
+		"AGENTBUS_SANDBOX=1",
+		"AGENTBUS_SANDBOX=true",
+		"SANDBOX_RUNTIME=1",
+		"CODEX_SANDBOX=seatbelt",
+		"CODEX_SANDBOX_NETWORK_DISABLED=1",
+		"APP_SANDBOX_CONTAINER_ID=com.example.sandbox",
+	}
+	for _, marker := range markers {
+		t.Run(marker, func(t *testing.T) {
+			runtimeDir := shortRuntimeDir(t)
+			stateHome := t.TempDir()
+			cfgHome := t.TempDir()
+			home := t.TempDir()
+			env := []string{
+				"HOME=" + home,
+				"XDG_RUNTIME_DIR=" + runtimeDir,
+				"XDG_STATE_HOME=" + stateHome,
+				"XDG_CONFIG_HOME=" + cfgHome,
+				marker,
+			}
+			dirs, err := paths.Locate(env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(dirs.SocketPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dirs.SocketPath, []byte("live-socket-sentinel"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var stderr bytes.Buffer
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			code := Run(ctx, Options{Prefix: "agentbusd"}, env, &stderr)
+			if code != 1 {
+				t.Fatalf("Run(%s) = %d, want 1 (stderr=%q)", marker, code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "refusing to start agentbusd inside a sandbox") {
+				t.Fatalf("Run(%s) stderr = %q, want sandbox refusal message", marker, stderr.String())
+			}
+			if _, err := os.Stat(filepath.Join(dirs.StateDir, "daemon.lock")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("daemon.lock stat = %v, want not created", err)
+			}
+			got, err := os.ReadFile(dirs.SocketPath)
+			if err != nil || string(got) != "live-socket-sentinel" {
+				t.Fatalf("socket modified: data=%q err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestRunRefusesOnHerdrSocketPermissionErrorAndAllowsDisabledOrMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		errno unix.Errno
+	}{
+		{name: "EPERM", errno: unix.EPERM},
+		{name: "EACCES", errno: unix.EACCES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origProbe := probeHerdrSocket
+			origDetect := detectSandbox
+			detectSandbox = func([]string) (bool, string) { return false, "" }
+			probeHerdrSocket = func([]string) error {
+				return fmt.Errorf("connect /tmp/herdr.sock: %w", &net.OpError{
+					Op:  "dial",
+					Net: "unix",
+					Err: os.NewSyscallError("connect", tc.errno),
+				})
+			}
+			t.Cleanup(func() {
+				probeHerdrSocket = origProbe
+				detectSandbox = origDetect
+			})
+
+			runtimeDir := shortRuntimeDir(t)
+			stateHome := t.TempDir()
+			cfgHome := t.TempDir()
+			env := []string{
+				"HOME=" + t.TempDir(),
+				"XDG_RUNTIME_DIR=" + runtimeDir,
+				"XDG_STATE_HOME=" + stateHome,
+				"XDG_CONFIG_HOME=" + cfgHome,
+			}
+			dirs, err := paths.Locate(env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(dirs.SocketPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dirs.SocketPath, []byte("live-socket-sentinel"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var stderr bytes.Buffer
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			code := Run(ctx, Options{Prefix: "agentbusd"}, env, &stderr)
+			if code != 1 {
+				t.Fatalf("Run() = %d, want 1 (stderr=%q)", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "refusing to start agentbusd inside a sandbox") {
+				t.Fatalf("stderr = %q, want sandbox message", stderr.String())
+			}
+			if _, err := os.Stat(filepath.Join(dirs.StateDir, "daemon.lock")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("daemon.lock stat = %v, want not created", err)
+			}
+			got, err := os.ReadFile(dirs.SocketPath)
+			if err != nil || string(got) != "live-socket-sentinel" {
+				t.Fatalf("socket modified: data=%q err=%v", got, err)
+			}
+		})
+	}
+
+	t.Run("herdr disabled skips herdr probe", func(t *testing.T) {
+		origProbe := probeHerdrSocket
+		origDetect := detectSandbox
+		detectSandbox = func([]string) (bool, string) { return false, "" }
+		probeHerdrSocket = func([]string) error {
+			t.Fatal("probeHerdrSocket should not be called when herdr transport is disabled")
+			return nil
+		}
+		t.Cleanup(func() {
+			probeHerdrSocket = origProbe
+			detectSandbox = origDetect
+		})
+
+		cfgHome := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(cfgHome, "agentbus"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgHome, "agentbus", "config.toml"), []byte("disabled_transports = [\"herdr\"]\nhub = \"me@hub\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{
+			"HOME=" + t.TempDir(),
+			"XDG_RUNTIME_DIR=" + t.TempDir(),
+			"XDG_STATE_HOME=" + t.TempDir(),
+			"XDG_CONFIG_HOME=" + cfgHome,
+		}
+		var stderr bytes.Buffer
+		code := Run(context.Background(), Options{Prefix: "agentbusd"}, env, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "hub mode") {
+			t.Fatalf("Run() = %d, stderr=%q, want hub mode refusal without herdr probe", code, stderr.String())
+		}
+	})
+
+	t.Run("AGENTBUS_SANDBOX=0 escape hatch bypasses env markers", func(t *testing.T) {
+		origProbe := probeHerdrSocket
+		probeHerdrSocket = func([]string) error { return nil }
+		t.Cleanup(func() { probeHerdrSocket = origProbe })
+
+		env := []string{
+			"HOME=" + t.TempDir(),
+			"XDG_RUNTIME_DIR=" + t.TempDir(),
+			"XDG_STATE_HOME=" + t.TempDir(),
+			"XDG_CONFIG_HOME=" + t.TempDir(),
+			"SANDBOX_RUNTIME=1",
+			"AGENTBUS_SANDBOX=0",
+			"AGENTBUS_HUB=me@hub",
+		}
+		var stderr bytes.Buffer
+		code := Run(context.Background(), Options{Prefix: "agentbusd"}, env, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "hub mode") {
+			t.Fatalf("Run() = %d, stderr=%q, want hub mode refusal (not sandbox)", code, stderr.String())
+		}
+	})
+
+	t.Run("OS sandbox detection refuses before touching lock or socket", func(t *testing.T) {
+		origDetect := detectSandbox
+		detectSandbox = func([]string) (bool, string) {
+			return true, "macOS Seatbelt sandbox denied write probe"
+		}
+		t.Cleanup(func() { detectSandbox = origDetect })
+
+		runtimeDir := shortRuntimeDir(t)
+		stateHome := t.TempDir()
+		env := []string{
+			"HOME=" + t.TempDir(),
+			"XDG_RUNTIME_DIR=" + runtimeDir,
+			"XDG_STATE_HOME=" + stateHome,
+			"XDG_CONFIG_HOME=" + t.TempDir(),
+		}
+		dirs, err := paths.Locate(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dirs.SocketPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dirs.SocketPath, []byte("live-socket-sentinel"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		code := Run(context.Background(), Options{Prefix: "agentbusd"}, env, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "refusing to start agentbusd inside a sandbox") {
+			t.Fatalf("Run() = %d, stderr=%q, want OS sandbox refusal", code, stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(dirs.StateDir, "daemon.lock")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("daemon.lock stat = %v, want not created", err)
+		}
+		got, err := os.ReadFile(dirs.SocketPath)
+		if err != nil || string(got) != "live-socket-sentinel" {
+			t.Fatalf("socket modified: data=%q err=%v", got, err)
+		}
+	})
 }

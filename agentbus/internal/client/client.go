@@ -20,6 +20,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"github.com/chorong-sh/chorong/agentbus/internal/sandbox"
 	"github.com/chorong-sh/chorong/pkg/testguard"
 )
 
@@ -44,6 +45,12 @@ var supervisorRun = func(ctx context.Context, argv []string) error {
 // spawnDetached starts agentbusd in its own session. Tests replace it.
 var spawnDetached = startDetached
 
+// pingDaemon pings the daemon at socketPath. Tests replace it.
+var pingDaemon = ping
+
+// detectSandbox reports whether this process runs inside a sandbox. Tests replace it.
+var detectSandbox = sandbox.Detect
+
 // Ensure reaches a daemon at dirs. If none is listening, it starts daemonBin
 // in its own session and waits until a ping succeeds. A failure names what
 // is missing and does not report success.
@@ -55,14 +62,21 @@ func Ensure(ctx context.Context, dirs paths.Dirs, daemonBin string, env []string
 	if cfg.Hub != "" {
 		return fmt.Errorf("%w", config.RefuseHubDaemon(cfg.Hub))
 	}
-	if err := ping(ctx, dirs.SocketPath); err == nil {
+	if err := pingDaemon(ctx, dirs.SocketPath); err == nil {
 		return nil
+	} else if sandbox.IsSocketPermissionError(err) {
+		return fmt.Errorf("cannot reach agentbusd socket %s inside a sandbox: %w (allow this unix socket or start agentbusd outside the sandbox)", dirs.SocketPath, err)
 	}
 	if err := waitHeldLock(ctx, dirs); err != nil {
 		return err
 	}
-	if err := ping(ctx, dirs.SocketPath); err == nil {
+	if err := pingDaemon(ctx, dirs.SocketPath); err == nil {
 		return nil
+	} else if sandbox.IsSocketPermissionError(err) {
+		return fmt.Errorf("cannot reach agentbusd socket %s inside a sandbox: %w (allow this unix socket or start agentbusd outside the sandbox)", dirs.SocketPath, err)
+	}
+	if sandboxed, reason := detectSandbox(env); sandboxed {
+		return fmt.Errorf("agentbusd is not running and will not be started inside a sandbox (%s); start agentbusd outside the sandbox", reason)
 	}
 	if daemonBin == "" {
 		return errors.New("agentbusd is not running and no daemon binary was given to start it")
@@ -77,9 +91,12 @@ func Ensure(ctx context.Context, dirs paths.Dirs, daemonBin string, env []string
 	deadline := time.Now().Add(2 * time.Second)
 	var last error
 	for {
-		last = ping(ctx, dirs.SocketPath)
+		last = pingDaemon(ctx, dirs.SocketPath)
 		if last == nil {
 			return nil
+		}
+		if sandbox.IsSocketPermissionError(last) {
+			return fmt.Errorf("cannot reach agentbusd socket %s inside a sandbox: %w (allow this unix socket or start agentbusd outside the sandbox)", dirs.SocketPath, last)
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("agentbusd did not become ready: %w", ctx.Err())
@@ -118,8 +135,10 @@ func waitHeldLock(ctx context.Context, dirs paths.Dirs) error {
 	}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for {
-		if ping(ctx, dirs.SocketPath) == nil {
+		if err := pingDaemon(ctx, dirs.SocketPath); err == nil {
 			return nil
+		} else if sandbox.IsSocketPermissionError(err) {
+			return fmt.Errorf("cannot reach agentbusd socket %s inside a sandbox: %w (allow this unix socket or start agentbusd outside the sandbox)", dirs.SocketPath, err)
 		}
 		pid, held, err := daemon.LockHolder(dirs.StateDir)
 		if err != nil || !held {

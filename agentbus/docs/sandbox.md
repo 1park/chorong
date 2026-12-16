@@ -90,10 +90,16 @@ Inside a sandbox, a tunnel socket that is there but fails (denied, not
 answering, or another protocol) fails the command with
 `reach the hub over the tunnel: ...; not falling back to ssh inside a sandbox`
 instead of falling back to ssh, so ~~/.ssh~ is never needed. Hooks
-still exit 0. agentbus counts as sandboxed when `SANDBOX_RUNTIME` is
-set (Claude Code's sandbox sets it), when `AGENTBUS_SANDBOX=1`, or when
-a connect fails with "operation not permitted";
-`AGENTBUS_SANDBOX=0` turns the environment check off. A failed ssh
+still exit 0. agentbus counts as sandboxed when `SANDBOX_RUNTIME`
+(Claude Code), `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, or
+`APP_SANDBOX_CONTAINER_ID` is set, when `AGENTBUS_SANDBOX=1` (or `true`),
+when OS-level confinement probes fail, or when a connect fails with
+"operation not permitted" / "permission denied"; `AGENTBUS_SANDBOX=0`
+(or `false`) turns the environment and OS probes off. Inside a sandbox,
+`agentbusd` refuses to start (and `agentbus` refuses to auto-spawn it)
+without touching `daemon.lock` or `daemon.sock`, while still allowing
+clients to connect to an already-running unsandboxed daemon when the
+socket is allowlisted. A failed ssh
 fallback inside a sandbox says what ssh needs and points at the tunnel.
 
 `agentbus doctor --sandbox` prints the entries this machine needs in

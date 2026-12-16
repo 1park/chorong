@@ -26,10 +26,19 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
 	"github.com/chorong-sh/chorong/agentbus/internal/memreport"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
+	"github.com/chorong-sh/chorong/agentbus/internal/sandbox"
 	"github.com/chorong-sh/chorong/pkg/hubcall"
 	"github.com/chorong-sh/chorong/pkg/notify"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 )
+
+// detectSandbox reports whether this process runs inside a sandbox. Tests may
+// replace it.
+var detectSandbox = sandbox.Detect
+
+// probeHerdrSocket checks whether dialing the local herdr socket is denied by
+// a sandbox (EPERM/EACCES). Tests may replace it.
+var probeHerdrSocket = sandbox.ProbeHerdrSocket
 
 // Options configures an in-process daemon run.
 type Options struct {
@@ -49,9 +58,8 @@ func Run(ctx context.Context, opts Options, env []string, stderr io.Writer) int 
 	if prefix == "" {
 		prefix = "agentbusd"
 	}
-	dirs, err := paths.FromEnv(env)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
+	if sandboxed, reason := detectSandbox(env); sandboxed {
+		fmt.Fprintf(stderr, "%s: refusing to start agentbusd inside a sandbox (%s); run agentbusd unsandboxed on the host\n", prefix, reason)
 		return 1
 	}
 	days, err := retentionDays(env)
@@ -76,6 +84,17 @@ func Run(ctx context.Context, opts Options, env []string, stderr io.Writer) int 
 	}
 	if hub := hubTarget(env, cfg); hub != "" {
 		fmt.Fprintf(stderr, "%s: %s\n", prefix, config.RefuseHubDaemon(hub))
+		return 1
+	}
+	if !cfg.IsTransportDisabled("herdr") {
+		if err := probeHerdrSocket(env); err != nil {
+			fmt.Fprintf(stderr, "%s: refusing to start agentbusd inside a sandbox (herdr socket probe failed: %s); run agentbusd unsandboxed on the host\n", prefix, err)
+			return 1
+		}
+	}
+	dirs, err := paths.FromEnv(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %s\n", prefix, err)
 		return 1
 	}
 	status, err := daemon.CheckInstance(dirs)

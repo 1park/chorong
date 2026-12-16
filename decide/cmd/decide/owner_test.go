@@ -22,12 +22,26 @@ const (
 	whoamiOpsInbox = "ops/inbox\nwhen: reviewing\n"
 )
 
+// shortRuntimeDir returns a short temporary directory suitable for
+// XDG_RUNTIME_DIR so unix socket paths stay under macOS's 104-byte sun_path
+// limit and never fall back to ~/Library/Caches/agentbus/run.
+func shortRuntimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "dc-run")
+	if err != nil {
+		return t.TempDir()
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // inHerdrPane runs the test in herdr pane w1:p3 of the tab labelled
 // "review", with a fake herdr on PATH.
 func inHerdrPane(t *testing.T) *herdrtest.Fake {
 	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortRuntimeDir(t))
 	t.Setenv("DECIDE_HUB", "")
 	t.Setenv("DECIDE_AS_HANDLE", "")
 	t.Setenv("HERDR_PANE_ID", "w1:p3")
@@ -216,6 +230,7 @@ func TestHubIgnoresTheTabLabelWithoutATrustedCaller(t *testing.T) {
 func TestAskOutsideHerdrDefaultsNotifyPaneToPull(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortRuntimeDir(t))
 	t.Setenv("DECIDE_HUB", "")
 	t.Setenv("DECIDE_AS_HANDLE", "")
 	t.Setenv("HERDR_PANE_ID", "")
@@ -240,6 +255,7 @@ func TestAskOutsideHerdrRespectsConfigNotifyPaneAndExplicitPull(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortRuntimeDir(t))
 	t.Setenv("DECIDE_HUB", "")
 	t.Setenv("DECIDE_AS_HANDLE", "")
 	t.Setenv("HERDR_PANE_ID", "")

@@ -47,7 +47,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "cli state dir: %v\n", err)
 		os.Exit(1)
 	}
-	runtimeDir, err := os.MkdirTemp("", "dc-run")
+	runtimeDir, err := os.MkdirTemp("/tmp", "dc-run")
+	if err != nil {
+		runtimeDir, err = os.MkdirTemp("", "dc-run")
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cli runtime dir: %v\n", err)
 		os.Exit(1)

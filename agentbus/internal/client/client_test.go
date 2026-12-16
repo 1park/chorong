@@ -404,3 +404,158 @@ func TestLiveDaemonGuardsPanicInTests(t *testing.T) {
 		})
 	})
 }
+
+func TestEnsureRefusesOnSocketPermissionErrorWithoutSpawning(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		errno unix.Errno
+	}{
+		{name: "EPERM", errno: unix.EPERM},
+		{name: "EACCES", errno: unix.EACCES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origSup, origSpawn, origPing := supervisorRun, spawnDetached, pingDaemon
+			supervisorRun = func(context.Context, []string) error {
+				t.Fatal("supervisorRun called after socket permission error")
+				return nil
+			}
+			spawnDetached = func(string, []string) error {
+				t.Fatal("spawnDetached called after socket permission error")
+				return nil
+			}
+			pingDaemon = func(context.Context, string) error {
+				return fmt.Errorf("connect to /tmp/daemon.sock: %w", &net.OpError{
+					Op:  "dial",
+					Net: "unix",
+					Err: os.NewSyscallError("connect", tc.errno),
+				})
+			}
+			t.Cleanup(func() { supervisorRun, spawnDetached, pingDaemon = origSup, origSpawn, origPing })
+
+			dirs := paths.Dirs{
+				SocketPath: filepath.Join(shortDir(t), "daemon.sock"),
+				StateDir:   t.TempDir(),
+			}
+			env := []string{
+				"HOME=" + t.TempDir(),
+				"XDG_CONFIG_HOME=" + t.TempDir(),
+				"XDG_STATE_HOME=" + dirs.StateDir,
+				"XDG_RUNTIME_DIR=" + filepath.Dir(dirs.SocketPath),
+			}
+			err := Ensure(context.Background(), dirs, os.Args[0], env)
+			if err == nil || !errors.Is(err, tc.errno) || !strings.Contains(strings.ToLower(err.Error()), "sandbox") {
+				t.Fatalf("Ensure() = %v, want sandbox error wrapping %v", err, tc.errno)
+			}
+		})
+	}
+}
+
+func TestEnsureRefusesToSpawnInsideSandbox(t *testing.T) {
+	markers := []string{
+		"AGENTBUS_SANDBOX=1",
+		"SANDBOX_RUNTIME=1",
+		"CODEX_SANDBOX=seatbelt",
+		"CODEX_SANDBOX_NETWORK_DISABLED=1",
+		"APP_SANDBOX_CONTAINER_ID=com.example.sandbox",
+	}
+	for _, marker := range markers {
+		t.Run(marker, func(t *testing.T) {
+			origSup, origSpawn, origPing := supervisorRun, spawnDetached, pingDaemon
+			supervisorRun = func(context.Context, []string) error {
+				t.Fatal("supervisorRun called inside sandbox")
+				return nil
+			}
+			spawnDetached = func(string, []string) error {
+				t.Fatal("spawnDetached called inside sandbox")
+				return nil
+			}
+			pingDaemon = func(context.Context, string) error {
+				return &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", unix.ENOENT)}
+			}
+			t.Cleanup(func() { supervisorRun, spawnDetached, pingDaemon = origSup, origSpawn, origPing })
+
+			dirs := paths.Dirs{
+				SocketPath: filepath.Join(shortDir(t), "daemon.sock"),
+				StateDir:   t.TempDir(),
+			}
+			env := []string{
+				"HOME=" + t.TempDir(),
+				"XDG_CONFIG_HOME=" + t.TempDir(),
+				"XDG_STATE_HOME=" + dirs.StateDir,
+				"XDG_RUNTIME_DIR=" + filepath.Dir(dirs.SocketPath),
+				marker,
+			}
+			err := Ensure(context.Background(), dirs, os.Args[0], env)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "sandbox") {
+				t.Fatalf("Ensure(%s) = %v, want sandbox refusal", marker, err)
+			}
+		})
+	}
+}
+
+func TestEnsureAllowsReachableDaemonInsideSandbox(t *testing.T) {
+	origSup, origSpawn, origPing := supervisorRun, spawnDetached, pingDaemon
+	supervisorRun = func(context.Context, []string) error {
+		t.Fatal("supervisorRun called when daemon is already reachable")
+		return nil
+	}
+	spawnDetached = func(string, []string) error {
+		t.Fatal("spawnDetached called when daemon is already reachable")
+		return nil
+	}
+	pingDaemon = func(context.Context, string) error {
+		return nil
+	}
+	t.Cleanup(func() { supervisorRun, spawnDetached, pingDaemon = origSup, origSpawn, origPing })
+
+	dirs := paths.Dirs{
+		SocketPath: filepath.Join(shortDir(t), "daemon.sock"),
+		StateDir:   t.TempDir(),
+	}
+	env := []string{
+		"HOME=" + t.TempDir(),
+		"XDG_CONFIG_HOME=" + t.TempDir(),
+		"XDG_STATE_HOME=" + dirs.StateDir,
+		"XDG_RUNTIME_DIR=" + filepath.Dir(dirs.SocketPath),
+		"SANDBOX_RUNTIME=1",
+	}
+	if err := Ensure(context.Background(), dirs, os.Args[0], env); err != nil {
+		t.Fatalf("Ensure() = %v, want nil for reachable daemon inside sandbox", err)
+	}
+}
+
+func TestEnsureRefusesToSpawnOnOSSandboxDetection(t *testing.T) {
+	origSup, origSpawn, origPing, origDetect := supervisorRun, spawnDetached, pingDaemon, detectSandbox
+	supervisorRun = func(context.Context, []string) error {
+		t.Fatal("supervisorRun called inside OS sandbox")
+		return nil
+	}
+	spawnDetached = func(string, []string) error {
+		t.Fatal("spawnDetached called inside OS sandbox")
+		return nil
+	}
+	pingDaemon = func(context.Context, string) error {
+		return &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", unix.ENOENT)}
+	}
+	detectSandbox = func([]string) (bool, string) {
+		return true, "macOS Seatbelt sandbox denied write probe"
+	}
+	t.Cleanup(func() {
+		supervisorRun, spawnDetached, pingDaemon, detectSandbox = origSup, origSpawn, origPing, origDetect
+	})
+
+	dirs := paths.Dirs{
+		SocketPath: filepath.Join(shortDir(t), "daemon.sock"),
+		StateDir:   t.TempDir(),
+	}
+	env := []string{
+		"HOME=" + t.TempDir(),
+		"XDG_CONFIG_HOME=" + t.TempDir(),
+		"XDG_STATE_HOME=" + dirs.StateDir,
+		"XDG_RUNTIME_DIR=" + filepath.Dir(dirs.SocketPath),
+	}
+	err := Ensure(context.Background(), dirs, os.Args[0], env)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "sandbox") {
+		t.Fatalf("Ensure() = %v, want OS sandbox refusal", err)
+	}
+}

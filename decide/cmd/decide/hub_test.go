@@ -34,6 +34,7 @@ func setupHub(t *testing.T, config string) (*sshtest.Fake, string) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", shortRuntimeDir(t))
 	return fake, state
 }
 
@@ -97,7 +98,7 @@ func TestHubUnreachableNeverFallsBack(t *testing.T) {
 func hubDecide(t *testing.T, hubConfig string) (string, string, string) {
 	t.Helper()
 	bin := t.TempDir()
-	hubState, hubCfg := t.TempDir(), t.TempDir()
+	hubState, hubCfg, hubRun := t.TempDir(), t.TempDir(), shortRuntimeDir(t)
 	if err := os.MkdirAll(filepath.Join(hubCfg, "decide"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func hubDecide(t *testing.T, hubConfig string) (string, string, string) {
 	}
 	script := "#!/bin/sh\n" +
 		"unset DECIDE_HUB\n" +
-		"export DECIDE_TEST_CHILD=1 XDG_STATE_HOME=" + hubcall.Quote(hubState) + " XDG_CONFIG_HOME=" + hubcall.Quote(hubCfg) + "\n" +
+		"export DECIDE_TEST_CHILD=1 XDG_STATE_HOME=" + hubcall.Quote(hubState) + " XDG_CONFIG_HOME=" + hubcall.Quote(hubCfg) + " XDG_RUNTIME_DIR=" + hubcall.Quote(hubRun) + "\n" +
 		`printf '%s\n' "$@" > ` + hubcall.Quote(filepath.Join(bin, "args")) + "\n" +
 		"exec " + hubcall.Quote(self) + ` "$@"` + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "decide"), []byte(script), 0o755); err != nil { //nolint:gosec // an executable test script

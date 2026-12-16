@@ -65,6 +65,7 @@ go_library(
         "//agentbus/internal/paths:go_default_library",
         "//agentbus/internal/registry:go_default_library",
         "//agentbus/internal/runner:go_default_library",
+        "//agentbus/internal/sandbox:go_default_library",
         "//pkg/hubcall:go_default_library",
         "//pkg/procinfo:go_default_library",
         "//pkg/remotecall:go_default_library",

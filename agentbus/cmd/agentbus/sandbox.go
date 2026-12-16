@@ -19,8 +19,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/plugin"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
@@ -28,6 +26,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/mailbox"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 	"github.com/chorong-sh/chorong/agentbus/internal/registry"
+	"github.com/chorong-sh/chorong/agentbus/internal/sandbox"
 	"github.com/chorong-sh/chorong/pkg/hubcall"
 	"github.com/chorong-sh/chorong/pkg/procinfo"
 	"github.com/chorong-sh/chorong/pkg/remotecall"
@@ -36,31 +35,26 @@ import (
 )
 
 // sandboxEnv forces sandbox detection on ("1") or off ("0").
-const sandboxEnv = "AGENTBUS_SANDBOX"
+const sandboxEnv = sandbox.EnvVar
 
 // herdrSocketEnv is where herdr tells its panes the server's socket is.
-const herdrSocketEnv = "HERDR_SOCKET_PATH"
+const herdrSocketEnv = sandbox.HerdrSocketEnv
 
 // socketHint ends an error about a unix socket a sandbox denied.
 const socketHint = "(sandbox? allow this unix socket)"
 
 // inSandbox reports whether this process runs inside an agent sandbox:
-// AGENTBUS_SANDBOX=1, or SANDBOX_RUNTIME, which Claude Code's sandbox
-// sets, unless AGENTBUS_SANDBOX=0.
+// AGENTBUS_SANDBOX=1, or a known sandbox marker (SANDBOX_RUNTIME,
+// CODEX_SANDBOX, CODEX_SANDBOX_NETWORK_DISABLED, APP_SANDBOX_CONTAINER_ID),
+// unless AGENTBUS_SANDBOX=0.
 func inSandbox(env []string) bool {
-	switch strings.TrimSpace(envGet(env, sandboxEnv)) {
-	case "1", "true":
-		return true
-	case "0", "false":
-		return false
-	}
-	return envGet(env, "SANDBOX_RUNTIME") != ""
+	return sandbox.InSandbox(env)
 }
 
 // deniedBySandbox reports whether err is a connect the OS refused with
-// EPERM, as a sandbox does. herdr reports it only as text.
+// EPERM/EACCES, as a sandbox does. herdr reports it only as text.
 func deniedBySandbox(err error) bool {
-	return errors.Is(err, unix.EPERM) || strings.Contains(strings.ToLower(err.Error()), "operation not permitted")
+	return sandbox.DeniedBySandbox(err)
 }
 
 // blockedSocketError is a connect to Socket that a sandbox denied.
