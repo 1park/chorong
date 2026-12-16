@@ -3,7 +3,7 @@
 
 # Stable PATH for Bazel tests under --incompatible_strict_action_env.
 BAZEL_TEST_PATH := $(shell \
-	extra=$$(for t in go lsof pkl; do \
+	extra=$$(for t in lsof node pkl; do \
 		p=$$(command -v "$$t" 2>/dev/null || true); \
 		[ -n "$$p" ] && dirname "$$p"; \
 	done | grep -vxE '/usr/local/bin|/usr/bin|/bin|/usr/sbin|/sbin' | LC_ALL=C sort -u | paste -sd: -); \

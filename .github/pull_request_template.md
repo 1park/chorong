@@ -35,7 +35,6 @@ Resolves #
 <!-- Required only if a new or changed test might be flaky. Re-run it enough
      times to be convincing, for example:
 
-       go test -count=100 ./path/to/pkg
        bazel test --runs_per_test=100 //path/to:target
 
      Paste the command and a pass summary (N/N). Delete this subsection

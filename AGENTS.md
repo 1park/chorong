@@ -49,8 +49,9 @@ These instructions apply to every coding agent working in `chorong-sh/chorong`.
 - **ALWAYS run `make check`** before requesting a commit.
   - This runs Bazel tests, `nogo` static analysis, formatters, `shellcheck`, `rumdl`, and `gitleaks`.
   - If `make check` or `make format` changes files, include them in the commit.
+- **Use Bazel, not `go test`:** Always run and iterate on tests with Bazel (`bazel test //path/to/pkg:...`, `--test_filter=...`, and `make check`), never `go test`. Bazel enforces `nogo` static analysis, `BUILD.bazel` coverage, and the hermetic test environment. Run `bazel run //:gazelle` whenever Go source files or imports change.
 - **Use `make` targets:** `make test`, `make lint`, `make fix`, `make format`, `make install`.
-- **Keep standard Go working:** End users never need Bazel. Keep `go.mod` tidy and ensure `GOPACKAGESDRIVER= go test ./...` and `make install` work cleanly.
+- **Keep standard Go working:** End users never need Bazel. Keep `go.mod` tidy and ensure `make install` works cleanly (matching the `Plain Go Build (No Bazel)` CI job in `.github/workflows/bazel-test.yml`).
 - **Documentation:** All docs use GitHub Flavored Markdown (`*.md`).
 
 ## Testing & Host Isolation
