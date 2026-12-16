@@ -7,10 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/chorong-sh/chorong/prsync/internal/dispatch"
 	"github.com/chorong-sh/chorong/prsync/internal/ledger"
@@ -175,6 +176,31 @@ func writeAtomicFile(t *testing.T, path, body string) {
 	}
 }
 
+type promptGateExec struct {
+	base    executor.Executor
+	herdr   string
+	started chan string
+	mu      sync.Mutex
+	release map[string]chan struct{}
+}
+
+func (e *promptGateExec) IsAvailable(name string) bool { return e.base.IsAvailable(name) }
+
+func (e *promptGateExec) Execute(ctx context.Context, cfg executor.ToolConfig) (*executor.ExecutionResult, error) {
+	if cfg.Command == e.herdr && len(cfg.Args) >= 3 && cfg.Args[0] == "agent" && cfg.Args[1] == "prompt" {
+		pane := cfg.Args[2]
+		e.mu.Lock()
+		ch := e.release[pane]
+		e.mu.Unlock()
+		e.started <- pane
+		<-ch
+		return &executor.ExecutionResult{
+			Output: fmt.Sprintf(`{"result":{"agent":{"pane_id":%q,"agent_status":"idle"}}}`, pane),
+		}, nil
+	}
+	return e.base.Execute(ctx, cfg)
+}
+
 func TestDispatchParallel3With5PRsFakeHerdrAndAgentbus(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ghBin, _ := fixtureBins(t)
@@ -196,6 +222,17 @@ func TestDispatchParallel3With5PRsFakeHerdrAndAgentbus(t *testing.T) {
 	restore := swapStdin(t, string(raw))
 	defer restore()
 
+	release := make(map[string]chan struct{}, 5)
+	for i := 1; i <= 5; i++ {
+		release["w2:p"+strconv.Itoa(i)] = make(chan struct{})
+	}
+	execWrap := &promptGateExec{
+		base:    executor.NewBasicExecutor(),
+		herdr:   herdrBin,
+		started: make(chan string, 5),
+		release: release,
+	}
+
 	type cliOut struct {
 		code   int
 		stdout string
@@ -206,31 +243,19 @@ func TestDispatchParallel3With5PRsFakeHerdrAndAgentbus(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := Execute(context.Background(), []string{
 			"dispatch", "--stdin", "--config", cfgPath, "--go", "--parallel", "3",
-		}, &stdout, &stderr, executor.NewBasicExecutor())
+		}, &stdout, &stderr, execWrap)
 		done <- cliOut{code: code, stdout: stdout.String(), stderr: stderr.String()}
 	}()
 
-	startedFile := filepath.Join(herdrState, "started")
-	deadline := time.Now().Add(5 * time.Second)
-	var firstThree []string
-	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(startedFile) //nolint:gosec // test file
-		if err == nil {
-			lines := strings.Fields(string(data))
-			if len(lines) >= 3 {
-				firstThree = lines
-				break
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
+	firstThree := make([]string, 0, 3)
+	for range 3 {
+		firstThree = append(firstThree, <-execWrap.started)
 	}
-	if len(firstThree) != 3 {
-		t.Fatalf("expected exactly 3 started initially, got %v", firstThree)
-	}
-	time.Sleep(40 * time.Millisecond)
-	data, _ := os.ReadFile(startedFile) //nolint:gosec // test file
-	if lines := strings.Fields(string(data)); len(lines) != 3 {
-		t.Fatalf("4th PR started before any of first 3 finished: %v", lines)
+	runtime.Gosched()
+	select {
+	case extra := <-execWrap.started:
+		t.Fatalf("4th PR started before any of first 3 finished: %s", extra)
+	default:
 	}
 
 	// Dirty the repo AND have dispatched firstThree[1] hold the lease before releasing the first pane,
@@ -239,23 +264,19 @@ func TestDispatchParallel3With5PRsFakeHerdrAndAgentbus(t *testing.T) {
 	writeAtomicFile(t, leaseStatus, fmt.Sprintf(`{"checkout":"local:%s","state":"held","holder":{"handle":"herdr:local/default/%s"}}`+"\n", checkout, firstThree[1]))
 
 	// Release first pane; verify 4th PR begins immediately.
-	writeFile(t, filepath.Join(herdrState, "release-"+firstThree[0]), "ok\n")
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		data, _ := os.ReadFile(startedFile) //nolint:gosec // test file
-		if len(strings.Fields(string(data))) >= 4 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	data, _ = os.ReadFile(startedFile) //nolint:gosec // test file
-	if lines := strings.Fields(string(data)); len(lines) != 4 {
-		t.Fatalf("after releasing 1st, started = %v, want 4", lines)
+	close(release[firstThree[0]])
+	fourth := <-execWrap.started
+	if fourth == "" {
+		t.Fatal("expected 4th PR to start")
 	}
 
 	// Release all remaining panes.
 	for i := 1; i <= 5; i++ {
-		writeFile(t, filepath.Join(herdrState, "release-w2:p"+strconv.Itoa(i)), "ok\n")
+		pane := "w2:p" + strconv.Itoa(i)
+		if pane == firstThree[0] {
+			continue
+		}
+		close(release[pane])
 	}
 
 	out := <-done

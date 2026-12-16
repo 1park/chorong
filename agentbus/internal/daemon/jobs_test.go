@@ -136,19 +136,27 @@ func TestJobsWatcherExpiresAndReconciles(t *testing.T) {
 
 // gateDecide is a decide whose only item the user approves in the inbox.
 type gateDecide struct {
-	mu    sync.Mutex
-	asked []string
-	item  decide.Item
-	done  chan string
+	mu      sync.Mutex
+	asked   []string
+	askedCh chan struct{}
+	item    decide.Item
+	done    chan string
 }
 
 func (g *gateDecide) Ask(_ context.Context, question string) (string, error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.asked = append(g.asked, question)
 	g.item = decide.Item{ID: "d1", State: decide.StateOpen, Messages: []decide.Message{
 		{Author: "agentbus", Text: question, Options: []decide.Option{{Key: jobs.OptionApprove}, {Key: jobs.OptionReject}}},
 	}}
+	ch := g.askedCh
+	g.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 	return "d1", nil
 }
 
@@ -173,7 +181,10 @@ func (g *gateDecide) Done(_ context.Context, _, outcome string) error {
 func TestJobsWatcherRunsTheAskGate(t *testing.T) {
 	dirs := jobsDirs(t)
 	ticks := make(chan time.Time)
-	g := &gateDecide{done: make(chan string, 1)}
+	g := &gateDecide{
+		askedCh: make(chan struct{}, 1),
+		done:    make(chan string, 1),
+	}
 	// No policy: every kind is ask.
 	stop := startWith(t, dirs, Config{JobTicks: ticks, JobDecider: g})
 	defer stop()
@@ -183,11 +194,11 @@ func TestJobsWatcherRunsTheAskGate(t *testing.T) {
 	}
 	id := r.Jobs.Job.ID
 	ticks <- time.Now()
-	waitFor(t, func() bool {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		return len(g.asked) == 1
-	})
+	select {
+	case <-g.askedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("gate did not ask")
+	}
 	g.approve()
 	ticks <- time.Now()
 	select {
@@ -200,17 +211,6 @@ func TestJobsWatcherRunsTheAskGate(t *testing.T) {
 	}
 	if r := jobsCall(t, dirs.SocketPath, "jobs-show", jobs.Args{ID: id}); r.Jobs.Job.State != jobs.StateReady || r.Jobs.Job.Decide != "d1" {
 		t.Fatalf("job = %s %q, want ready from d1", r.Jobs.Job.State, r.Jobs.Job.Decide)
-	}
-}
-
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not met within 2s")
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -247,9 +247,12 @@ func TestJobsWatcherSendsAnomaliesToTheRoleOnce(t *testing.T) {
 		return len(lines)
 	}
 	ticks <- now
-	waitFor(t, func() bool { return toRole() == 1 })
+	// Subsequent unbuffered ticks block until the previous tick finishes.
 	ticks <- now
 	ticks <- now
+	if got := toRole(); got != 1 {
+		t.Fatalf("messages to the role = %d, want 1", got)
+	}
 	lines, err := eventlog.Open(dirs.StateDir).Read(eventlog.Filter{Event: eventlog.EventJob})
 	if err != nil {
 		t.Fatal(err)
@@ -267,14 +270,22 @@ func TestJobsWatcherSendsAnomaliesToTheRoleOnce(t *testing.T) {
 
 // statusSink records the rows the daemon publishes.
 type statusSink struct {
-	mu   sync.Mutex
-	rows []string
+	mu    sync.Mutex
+	rows  []string
+	setCh chan struct{}
 }
 
 func (s *statusSink) Set(_ context.Context, name, state, text string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.rows = append(s.rows, name+" "+state+" "+text)
+	ch := s.setCh
+	s.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 
@@ -307,7 +318,7 @@ func TestJobsStatusShowsLeasesAndPublishesOnChange(t *testing.T) {
 		return now
 	}
 	ticks := make(chan time.Time)
-	sink := &statusSink{}
+	sink := &statusSink{setCh: make(chan struct{}, 4)}
 	stop := startWith(t, dirs, Config{
 		Now:       clock,
 		JobTicks:  ticks,
@@ -331,7 +342,11 @@ func TestJobsStatusShowsLeasesAndPublishesOnChange(t *testing.T) {
 
 	want := "jobs@tiger working running 1 since 2026-11-16T12:00:00Z; lease /w/a held by job:j-1"
 	ticks <- advance(time.Second)
-	waitFor(t, func() bool { return len(sink.published()) == 1 })
+	select {
+	case <-sink.setCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("status was not published")
+	}
 	if got := sink.published(); got[0] != want {
 		t.Fatalf("published %q, want %q", got[0], want)
 	}
@@ -343,7 +358,11 @@ func TestJobsStatusShowsLeasesAndPublishesOnChange(t *testing.T) {
 		t.Fatalf("published within the interval: %q", got)
 	}
 	ticks <- advance(time.Minute)
-	waitFor(t, func() bool { return len(sink.published()) == 2 })
+	select {
+	case <-sink.setCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second status was not published")
+	}
 	if got := sink.published()[1]; !strings.HasPrefix(got, "jobs@tiger working queued 1 since 2026-11-16T12:00:02Z, running 1") {
 		t.Fatalf("second publish = %q", got)
 	}

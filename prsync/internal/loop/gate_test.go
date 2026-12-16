@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chorong-sh/chorong/prsync/internal/config"
@@ -266,54 +267,57 @@ func TestLoopGatePauseHeartbeatAndEarlyWake(t *testing.T) {
 
 	t.Run("WakeCh wakes paused loop early", func(t *testing.T) {
 		t.Parallel()
-		cfg := testCfg(t, "wake-sig.config")
-		wakeCh := make(chan struct{}, 1)
-		hbPath := HeartbeatPath(filepath.Dir(cfg.StateFile), cfg.SourcePath)
+		synctest.Test(t, func(t *testing.T) {
+			cfg := testCfg(t, "wake-sig.config")
+			wakeCh := make(chan struct{}, 1)
+			hbPath := HeartbeatPath(filepath.Dir(cfg.StateFile), cfg.SourcePath)
 
-		var mu sync.Mutex
-		rounds := 0
-		runner := RoundFunc(func(_ context.Context, _ config.Config, round int) RoundResult {
-			mu.Lock()
-			rounds++
-			mu.Unlock()
-			if round == 1 {
-				go func() {
-					// Wait briefly until heartbeat enters paused state, then signal wake.
-					for i := 0; i < 100; i++ {
-						if hb, ok, err := ReadHeartbeat(hbPath); err == nil && ok && hb.State == StatePaused {
-							wakeCh <- struct{}{}
-							return
-						}
-						time.Sleep(5 * time.Millisecond)
+			var mu sync.Mutex
+			rounds := 0
+			runner := RoundFunc(func(_ context.Context, _ config.Config, round int) RoundResult {
+				mu.Lock()
+				rounds++
+				mu.Unlock()
+				if round == 1 {
+					return RoundResult{
+						GateChecked: true,
+						Gated:       true,
+						GateReason:  "quota low",
+						GatePause:   30 * time.Second,
 					}
-					wakeCh <- struct{}{}
-				}()
-				return RoundResult{
-					GateChecked: true,
-					Gated:       true,
-					GateReason:  "quota low",
-					GatePause:   30 * time.Second,
 				}
-			}
-			return RoundResult{GateChecked: true}
-		})
+				return RoundResult{GateChecked: true}
+			})
 
-		start := time.Now()
-		err := Run(context.Background(), cfg, runner, Options{
-			MaxRounds:         2,
-			HeartbeatInterval: time.Hour,
-			WakeCh:            wakeCh,
+			start := time.Now()
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- Run(context.Background(), cfg, runner, Options{
+					MaxRounds:         2,
+					HeartbeatInterval: time.Hour,
+					WakeCh:            wakeCh,
+				})
+			}()
+
+			// Wait until Run enters waitForPause (durably blocked after writing StatePaused).
+			synctest.Wait()
+			if hb, ok, err := ReadHeartbeat(hbPath); err != nil || !ok || hb.State != StatePaused {
+				t.Fatalf("heartbeat = %+v, ok=%v, err=%v, want paused", hb, ok, err)
+			}
+			wakeCh <- struct{}{}
+
+			err := <-errCh
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if rounds != 2 {
+				t.Fatalf("rounds = %d, want 2", rounds)
+			}
+			if elapsed > 3*time.Second {
+				t.Fatalf("wake took %s, expected instant wake from 30s pause", elapsed)
+			}
 		})
-		elapsed := time.Since(start)
-		if err != nil {
-			t.Fatalf("Run() error = %v", err)
-		}
-		if rounds != 2 {
-			t.Fatalf("rounds = %d, want 2", rounds)
-		}
-		if elapsed > 3*time.Second {
-			t.Fatalf("wake took %s, expected instant wake from 30s pause", elapsed)
-		}
 	})
 
 	t.Run("AgentbusWakeWaiter wakes early on message and cancels cleanly", func(t *testing.T) {

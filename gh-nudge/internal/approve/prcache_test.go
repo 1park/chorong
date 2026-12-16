@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chorong-sh/chorong/gh-nudge/internal/config"
@@ -434,6 +435,7 @@ type parallelFakeClient struct {
 	approving   atomic.Int32
 	maxApprove  atomic.Int32
 	loadDelay   time.Duration
+	sleep       func(time.Duration)
 	rateLimitN  atomic.Int32
 }
 
@@ -446,8 +448,8 @@ func (p *parallelFakeClient) LoadApprovalPullRequest(ref github.PullRef) (github
 		}
 	}
 	defer p.inFlight.Add(-1)
-	if p.loadDelay > 0 {
-		time.Sleep(p.loadDelay)
+	if p.loadDelay > 0 && p.sleep != nil {
+		p.sleep(p.loadDelay)
 	}
 	if p.rateLimitN.Load() > 0 && p.rateLimitN.Add(-1) >= 0 {
 		return github.ApprovalPullRequest{}, errors.New("HTTP 403: You have exceeded a secondary rate limit")
@@ -464,56 +466,61 @@ func (p *parallelFakeClient) ApprovePullRequest(ref github.PullRef, sha, body st
 		}
 	}
 	defer p.approving.Add(-1)
-	time.Sleep(2 * time.Millisecond)
+	if p.sleep != nil {
+		p.sleep(2 * time.Millisecond)
+	}
 	return p.fakeClient.ApprovePullRequest(ref, sha, body)
 }
 
 func TestParallelLoadRespectsConcurrencyOrderAndSequentialApprovals(t *testing.T) {
-	var prs []github.ApprovalPullRequest
-	for i := 1; i <= 8; i++ {
-		prs = append(prs, prNumber(i))
-	}
-	pFake := &parallelFakeClient{
-		fakeClient: newFake(prs...),
-		loadDelay:  10 * time.Millisecond,
-	}
-	var out, logBuf bytes.Buffer
-	runner := &Runner{
-		Client: pFake,
-		Config: config.ApproveConfig{
-			Body:            "LGTM",
-			LoadConcurrency: 3,
-			Rules:           []config.ApproveRule{dashboardRule},
-		},
-		Out: &out,
-		Log: &logBuf,
-		Now: fixedNow,
-	}
-	if err := runner.Run(Options{Apply: true}); err != nil {
-		t.Fatal(err)
-	}
-	if pFake.maxInFlight.Load() > 3 {
-		t.Fatalf("max concurrent loads = %d, want <= 3", pFake.maxInFlight.Load())
-	}
-	if pFake.maxInFlight.Load() < 2 {
-		t.Fatalf("max concurrent loads = %d, expected parallel execution", pFake.maxInFlight.Load())
-	}
-	if pFake.maxApprove.Load() != 1 {
-		t.Fatalf("max concurrent approvals = %d, want 1", pFake.maxApprove.Load())
-	}
-	entries := decodeLog(t, &logBuf)
-	if len(entries) != 8 {
-		t.Fatalf("entries = %d, want 8", len(entries))
-	}
-	for i, e := range entries {
-		wantPR := fmt.Sprintf("acme/widgets#%d", i+1)
-		if e.PR != wantPR {
-			t.Fatalf("entry[%d].PR = %s, want %s (candidate order)", i, e.PR, wantPR)
+	synctest.Test(t, func(t *testing.T) {
+		var prs []github.ApprovalPullRequest
+		for i := 1; i <= 8; i++ {
+			prs = append(prs, prNumber(i))
 		}
-		if e.Action != ActionApproved {
-			t.Fatalf("entry[%d].Action = %s, want approved", i, e.Action)
+		pFake := &parallelFakeClient{
+			fakeClient: newFake(prs...),
+			loadDelay:  10 * time.Millisecond,
+			sleep:      func(d time.Duration) { time.Sleep(d) },
 		}
-	}
+		var out, logBuf bytes.Buffer
+		runner := &Runner{
+			Client: pFake,
+			Config: config.ApproveConfig{
+				Body:            "LGTM",
+				LoadConcurrency: 3,
+				Rules:           []config.ApproveRule{dashboardRule},
+			},
+			Out: &out,
+			Log: &logBuf,
+			Now: fixedNow,
+		}
+		if err := runner.Run(Options{Apply: true}); err != nil {
+			t.Fatal(err)
+		}
+		if pFake.maxInFlight.Load() > 3 {
+			t.Fatalf("max concurrent loads = %d, want <= 3", pFake.maxInFlight.Load())
+		}
+		if pFake.maxInFlight.Load() < 2 {
+			t.Fatalf("max concurrent loads = %d, expected parallel execution", pFake.maxInFlight.Load())
+		}
+		if pFake.maxApprove.Load() != 1 {
+			t.Fatalf("max concurrent approvals = %d, want 1", pFake.maxApprove.Load())
+		}
+		entries := decodeLog(t, &logBuf)
+		if len(entries) != 8 {
+			t.Fatalf("entries = %d, want 8", len(entries))
+		}
+		for i, e := range entries {
+			wantPR := fmt.Sprintf("acme/widgets#%d", i+1)
+			if e.PR != wantPR {
+				t.Fatalf("entry[%d].PR = %s, want %s (candidate order)", i, e.PR, wantPR)
+			}
+			if e.Action != ActionApproved {
+				t.Fatalf("entry[%d].Action = %s, want approved", i, e.Action)
+			}
+		}
+	})
 }
 
 func TestSecondaryRateLimitBacksOffAndKeepsGoing(t *testing.T) {

@@ -188,6 +188,9 @@ type Config struct {
 	// Revision overrides the VCS revision reported on ping replies.
 	// Empty uses version.ReadInfo().Revision().
 	Revision string
+	// Ready, when not nil, is closed once Serve has bound its sockets and is
+	// ready to accept connections.
+	Ready chan<- struct{}
 }
 
 // ProtocolVersion is the request format a hub-socket client must speak.
@@ -427,6 +430,9 @@ func Serve(ctx context.Context, dirs paths.Dirs, cfg Config) (err error) {
 		stopDetail = "socket rebound"
 		cancel()
 	})
+	if cfg.Ready != nil {
+		close(cfg.Ready)
+	}
 	return srv.serve(ctx, socks[0].ln, hubListener(socks))
 }
 

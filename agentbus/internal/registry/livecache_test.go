@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
@@ -18,7 +19,6 @@ import (
 type slowAdapter struct {
 	*fake.Adapter
 	mu     sync.Mutex
-	delay  time.Duration
 	gate   chan struct{}
 	failOn string
 	states atomic.Int32
@@ -27,9 +27,8 @@ type slowAdapter struct {
 
 func (a *slowAdapter) wait() {
 	a.mu.Lock()
-	delay, gate := a.delay, a.gate
+	gate := a.gate
 	a.mu.Unlock()
-	time.Sleep(delay)
 	if gate != nil {
 		<-gate
 	}
@@ -121,88 +120,91 @@ func livenessOf(rows []Row) map[string]string {
 	return out
 }
 
-// waitRefreshed waits until no background liveness refresh runs.
+// waitRefreshed waits until no background liveness refresh runs inside a
+// synctest bubble.
 func waitRefreshed(t *testing.T, reg *Registry) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		reg.mu.Lock()
-		busy := reg.liveBusy
-		reg.mu.Unlock()
-		if !busy {
-			return
-		}
-		time.Sleep(time.Millisecond)
+	synctest.Wait()
+	reg.mu.Lock()
+	busy := reg.liveBusy
+	reg.mu.Unlock()
+	if busy {
+		t.Fatal("background refresh did not finish")
 	}
-	t.Fatal("background refresh did not finish")
 }
 
 func TestListCachedAnswersWithoutAdapterCalls(t *testing.T) {
-	reg, ad, clk := openSlow(t)
-	ad.set(func() { ad.delay = time.Second })
-	ad.states.Store(0)
-	ad.invs.Store(0)
-	clk.advance(3 * time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		reg, ad, clk := openSlow(t)
+		gate := make(chan struct{})
+		defer close(gate)
+		ad.set(func() { ad.gate = gate })
+		ad.states.Store(0)
+		ad.invs.Store(0)
+		clk.advance(3 * time.Second)
 
-	start := time.Now()
-	rows := reg.ListCached(context.Background())
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
-		t.Fatalf("cached list took %s", elapsed)
-	}
-	if got := livenessOf(rows); got["ops/local"] != "alive" || got["ops/remote"] != "alive" {
-		t.Fatalf("cached liveness = %v", got)
-	}
-	for _, row := range rows {
-		if age := clk.Now().Sub(row.Observed); age != 3*time.Second {
-			t.Fatalf("%s observed %s ago, want 3s", row.Name, age)
+		start := time.Now()
+		rows := reg.ListCached(context.Background())
+		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+			t.Fatalf("cached list took %s", elapsed)
 		}
-	}
-	if s, i := ad.states.Load(), ad.invs.Load(); s != 0 || i != 0 {
-		t.Fatalf("cached list made %d state and %d inventory calls", s, i)
-	}
+		if got := livenessOf(rows); got["ops/local"] != "alive" || got["ops/remote"] != "alive" {
+			t.Fatalf("cached liveness = %v", got)
+		}
+		for _, row := range rows {
+			if age := clk.Now().Sub(row.Observed); age != 3*time.Second {
+				t.Fatalf("%s observed %s ago, want 3s", row.Name, age)
+			}
+		}
+		if s, i := ad.states.Load(), ad.invs.Load(); s != 0 || i != 0 {
+			t.Fatalf("cached list made %d state and %d inventory calls", s, i)
+		}
+	})
 }
 
 func TestListCachedStartsOneBackgroundRefreshWhenStale(t *testing.T) {
-	reg, ad, clk := openSlow(t)
-	gate := make(chan struct{})
-	ad.set(func() {
-		ad.gate = gate
-		ad.Reach[localHandle] = adapter.StateBlocked
-	})
-	ad.states.Store(0)
-	clk.advance(DefaultListMaxAge + time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		reg, ad, clk := openSlow(t)
+		gate := make(chan struct{})
+		ad.set(func() {
+			ad.gate = gate
+			ad.Reach[localHandle] = adapter.StateBlocked
+		})
+		ad.states.Store(0)
+		clk.advance(DefaultListMaxAge + time.Second)
 
-	var wg sync.WaitGroup
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			rows := reg.ListCached(context.Background())
-			if got := livenessOf(rows); got["ops/local"] != "alive" {
-				t.Errorf("stale list liveness = %v, want the cached alive", got)
-			}
-		}()
-	}
-	wg.Wait()
-	close(gate)
-	waitRefreshed(t, reg)
-
-	// One refresh probes each of the two handles once.
-	if n := ad.states.Load(); n != 2 {
-		t.Fatalf("state calls = %d, want 2 from one refresh", n)
-	}
-	rows := reg.ListCached(context.Background())
-	if got := livenessOf(rows); got["ops/local"] != "blocked" {
-		t.Fatalf("refreshed liveness = %v", got)
-	}
-	for _, row := range rows {
-		if !row.Observed.Equal(clk.Now()) {
-			t.Fatalf("%s observed at %s, want %s", row.Name, row.Observed, clk.Now())
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rows := reg.ListCached(context.Background())
+				if got := livenessOf(rows); got["ops/local"] != "alive" {
+					t.Errorf("stale list liveness = %v, want the cached alive", got)
+				}
+			}()
 		}
-	}
-	if n := ad.states.Load(); n != 2 {
-		t.Fatalf("a fresh cache started another refresh: %d state calls", n)
-	}
+		wg.Wait()
+		close(gate)
+		waitRefreshed(t, reg)
+
+		// One refresh probes each of the two handles once.
+		if n := ad.states.Load(); n != 2 {
+			t.Fatalf("state calls = %d, want 2 from one refresh", n)
+		}
+		rows := reg.ListCached(context.Background())
+		if got := livenessOf(rows); got["ops/local"] != "blocked" {
+			t.Fatalf("refreshed liveness = %v", got)
+		}
+		for _, row := range rows {
+			if !row.Observed.Equal(clk.Now()) {
+				t.Fatalf("%s observed at %s, want %s", row.Name, row.Observed, clk.Now())
+			}
+		}
+		if n := ad.states.Load(); n != 2 {
+			t.Fatalf("a fresh cache started another refresh: %d state calls", n)
+		}
+	})
 }
 
 func TestListFreshProbesAndUpdatesTheCache(t *testing.T) {
@@ -231,16 +233,18 @@ func TestListFreshProbesAndUpdatesTheCache(t *testing.T) {
 }
 
 func TestBackgroundRefreshMarksOnlyTheUnreachableMachine(t *testing.T) {
-	reg, ad, clk := openSlow(t)
-	ad.set(func() { ad.failOn = "herdr:linux2/" })
-	clk.advance(DefaultListMaxAge + time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		reg, ad, clk := openSlow(t)
+		ad.set(func() { ad.failOn = "herdr:linux2/" })
+		clk.advance(DefaultListMaxAge + time.Second)
 
-	reg.ListCached(context.Background())
-	waitRefreshed(t, reg)
-	got := livenessOf(reg.ListCached(context.Background()))
-	if got["ops/remote"] != "unreachable" || got["ops/local"] != "alive" {
-		t.Fatalf("liveness = %v, want only ops/remote unreachable", got)
-	}
+		reg.ListCached(context.Background())
+		waitRefreshed(t, reg)
+		got := livenessOf(reg.ListCached(context.Background()))
+		if got["ops/remote"] != "unreachable" || got["ops/local"] != "alive" {
+			t.Fatalf("liveness = %v, want only ops/remote unreachable", got)
+		}
+	})
 }
 
 func TestInventoryAndDeliveryUpdateTheCache(t *testing.T) {
@@ -267,13 +271,15 @@ func TestInventoryAndDeliveryUpdateTheCache(t *testing.T) {
 }
 
 func TestListCachedNeverObservedIsUnreachable(t *testing.T) {
-	reg := openReg(t, &fake.Adapter{AdapterName: "herdr"})
-	reg.mu.Lock()
-	reg.names["ops/old"] = record{Handle: "herdr:local/default/w9:p9", When: "old"}
-	reg.mu.Unlock()
-	rows := reg.ListCached(context.Background())
-	if len(rows) != 1 || rows[0].Liveness != "unreachable" || !rows[0].Observed.IsZero() {
-		t.Fatalf("rows = %+v", rows)
-	}
-	waitRefreshed(t, reg)
+	synctest.Test(t, func(t *testing.T) {
+		reg := openReg(t, &fake.Adapter{AdapterName: "herdr"})
+		reg.mu.Lock()
+		reg.names["ops/old"] = record{Handle: "herdr:local/default/w9:p9", When: "old"}
+		reg.mu.Unlock()
+		rows := reg.ListCached(context.Background())
+		if len(rows) != 1 || rows[0].Liveness != "unreachable" || !rows[0].Observed.IsZero() {
+			t.Fatalf("rows = %+v", rows)
+		}
+		waitRefreshed(t, reg)
+	})
 }

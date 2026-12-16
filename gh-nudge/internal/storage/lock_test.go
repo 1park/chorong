@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -248,15 +249,19 @@ func TestLockManager_ConcurrentAccess(t *testing.T) {
 	lockPath2 := filepath.Join(tempDir, "lock2.lock")
 
 	done := make(chan error, 2)
+	acquired1 := make(chan struct{})
+	acquired2 := make(chan struct{})
 
 	// Goroutine 1: acquire lock1
 	go func() {
 		err := lm.AcquireLock(lockPath1)
 		if err != nil {
+			close(acquired1)
 			done <- err
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
+		close(acquired1)
+		<-acquired2
 		err = lm.ReleaseLock(lockPath1)
 		done <- err
 	}()
@@ -265,10 +270,12 @@ func TestLockManager_ConcurrentAccess(t *testing.T) {
 	go func() {
 		err := lm.AcquireLock(lockPath2)
 		if err != nil {
+			close(acquired2)
 			done <- err
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
+		close(acquired2)
+		<-acquired1
 		err = lm.ReleaseLock(lockPath2)
 		done <- err
 	}()
@@ -357,12 +364,12 @@ func TestLockManager_StaleLockDetection(t *testing.T) {
 	manager := NewLockManager()
 	tempDir := t.TempDir()
 	lockPath := filepath.Join(tempDir, "test_stale.lock")
+	lockedAt := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC).Format(time.RFC3339)
 
 	t.Run("should detect and clean up stale lock", func(t *testing.T) {
 		// Create a stale lock file with a non-existent PID
 		stalePID := 999999 // Very unlikely to exist
-		lockContent := fmt.Sprintf("locked_at: %s\npid: %d\n",
-			time.Now().Format(time.RFC3339), stalePID)
+		lockContent := fmt.Sprintf("locked_at: %s\npid: %d\n", lockedAt, stalePID)
 
 		if err := os.WriteFile(lockPath, []byte(lockContent), 0o600); err != nil {
 			t.Fatalf("Failed to create stale lock file: %v", err)
@@ -382,8 +389,7 @@ func TestLockManager_StaleLockDetection(t *testing.T) {
 	t.Run("should not remove lock for running process", func(t *testing.T) {
 		// Create a lock file with current process PID
 		currentPID := os.Getpid()
-		lockContent := fmt.Sprintf("locked_at: %s\npid: %d\n",
-			time.Now().Format(time.RFC3339), currentPID)
+		lockContent := fmt.Sprintf("locked_at: %s\npid: %d\n", lockedAt, currentPID)
 
 		if err := os.WriteFile(lockPath, []byte(lockContent), 0o600); err != nil {
 			t.Fatalf("Failed to create lock file: %v", err)
@@ -400,7 +406,7 @@ func TestLockManager_StaleLockDetection(t *testing.T) {
 
 	t.Run("should handle lock file without PID", func(t *testing.T) {
 		// Create a lock file without PID (legacy format)
-		lockContent := fmt.Sprintf("locked_at: %s\n", time.Now().Format(time.RFC3339))
+		lockContent := fmt.Sprintf("locked_at: %s\n", lockedAt)
 
 		if err := os.WriteFile(lockPath, []byte(lockContent), 0o600); err != nil {
 			t.Fatalf("Failed to create lock file: %v", err)
@@ -420,52 +426,54 @@ func TestLockManager_StaleLockRaceCondition(t *testing.T) {
 	tempDir := t.TempDir()
 	lockPath := filepath.Join(tempDir, "test_race.lock")
 
-	// Create stale lock
-	stalePID := 999999
-	lockContent := fmt.Sprintf("locked_at: %s\npid: %d\n",
-		time.Now().Format(time.RFC3339), stalePID)
+	synctest.Test(t, func(t *testing.T) {
+		// Create stale lock
+		stalePID := 999999
+		lockContent := fmt.Sprintf("locked_at: %s\npid: %d\n",
+			time.Now().Format(time.RFC3339), stalePID)
 
-	if err := os.WriteFile(lockPath, []byte(lockContent), 0o600); err != nil {
-		t.Fatalf("Failed to create stale lock file: %v", err)
-	}
+		if err := os.WriteFile(lockPath, []byte(lockContent), 0o600); err != nil {
+			t.Fatalf("Failed to create stale lock file: %v", err)
+		}
 
-	// Multiple managers try to clean up and acquire the stale lock simultaneously
-	var wg sync.WaitGroup
-	initialSuccessCount := int32(0)
-	totalAttempts := 5
+		// Multiple managers try to clean up and acquire the stale lock simultaneously
+		var wg sync.WaitGroup
+		initialSuccessCount := int32(0)
+		totalAttempts := 5
 
-	// Use a channel to coordinate so we can test the initial race condition
-	start := make(chan struct{})
+		// Use a channel to coordinate so we can test the initial race condition
+		start := make(chan struct{})
 
-	for i := 0; i < totalAttempts; i++ {
-		wg.Add(1)
-		go func(_ int) {
-			defer wg.Done()
-			// Wait for all goroutines to be ready
-			<-start
+		for i := 0; i < totalAttempts; i++ {
+			wg.Add(1)
+			go func(_ int) {
+				defer wg.Done()
+				// Wait for all goroutines to be ready
+				<-start
 
-			manager := NewLockManager()
-			if err := manager.AcquireLock(lockPath); err == nil {
-				atomic.AddInt32(&initialSuccessCount, 1)
-				// Hold lock very briefly to prevent immediate re-acquisition
-				time.Sleep(1 * time.Millisecond)
-				if err := manager.ReleaseLock(lockPath); err != nil {
-					// Don't fail the test here as this could be a race condition
-					// where another goroutine cleaned up the lock file
-					t.Logf("Warning: Failed to release lock: %v", err)
+				manager := NewLockManager()
+				if err := manager.AcquireLock(lockPath); err == nil {
+					atomic.AddInt32(&initialSuccessCount, 1)
+					// Hold lock very briefly to prevent immediate re-acquisition
+					time.Sleep(1 * time.Millisecond)
+					if err := manager.ReleaseLock(lockPath); err != nil {
+						// Don't fail the test here as this could be a race condition
+						// where another goroutine cleaned up the lock file
+						t.Logf("Warning: Failed to release lock: %v", err)
+					}
 				}
-			}
-		}(i)
-	}
+			}(i)
+		}
 
-	// Signal all goroutines to start simultaneously
-	close(start)
-	wg.Wait()
+		// Signal all goroutines to start simultaneously
+		close(start)
+		wg.Wait()
 
-	// At least one should succeed (could be more if they acquire after release)
-	if initialSuccessCount == 0 {
-		t.Fatal("Expected at least 1 success, got 0")
-	}
+		// At least one should succeed (could be more if they acquire after release)
+		if initialSuccessCount == 0 {
+			t.Fatal("Expected at least 1 success, got 0")
+		}
 
-	t.Logf("Successful lock acquisitions: %d out of %d attempts", initialSuccessCount, totalAttempts)
+		t.Logf("Successful lock acquisitions: %d out of %d attempts", initialSuccessCount, totalAttempts)
+	})
 }

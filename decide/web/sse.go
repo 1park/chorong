@@ -271,17 +271,20 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if !e.frame(ev) {
 		return
 	}
+	s.streamEvents(r.Context(), sub, e, ev.Seq)
+}
+
+func (s *Server) streamEvents(ctx context.Context, sub *subscriber, e *eventStream, seq int64) {
 	ping := s.PingEvery
 	if ping <= 0 {
 		ping = defaultPingEvery
 	}
 	tick := time.NewTicker(ping)
 	defer tick.Stop()
-	seq := ev.Seq
 	for {
 		alive := true
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-sub.dropped:
 			return

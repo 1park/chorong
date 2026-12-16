@@ -2,6 +2,7 @@ package web
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,7 +10,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chorong-sh/chorong/decide"
@@ -25,7 +28,9 @@ type sseClient struct {
 	t      *testing.T
 	resp   *http.Response
 	frames chan sseFrame
+	done   chan struct{}
 	cancel context.CancelFunc
+	once   sync.Once
 }
 
 func openSSE(t *testing.T, srv *httptest.Server, path string, header map[string]string) *sseClient {
@@ -44,8 +49,9 @@ func openSSE(t *testing.T, srv *httptest.Server, path string, header map[string]
 		cancel()
 		t.Fatal(err)
 	}
-	c := &sseClient{t: t, resp: resp, frames: make(chan sseFrame, 64), cancel: cancel}
+	c := &sseClient{t: t, resp: resp, frames: make(chan sseFrame, 64), done: make(chan struct{}), cancel: cancel}
 	go func() {
+		defer close(c.done)
 		defer close(c.frames)
 		sc := bufio.NewScanner(resp.Body)
 		var f sseFrame
@@ -71,8 +77,11 @@ func openSSE(t *testing.T, srv *httptest.Server, path string, header map[string]
 }
 
 func (c *sseClient) close() {
-	c.cancel()
-	_ = c.resp.Body.Close()
+	c.once.Do(func() {
+		c.cancel()
+		_ = c.resp.Body.Close()
+		<-c.done
+	})
 }
 
 func (c *sseClient) next(skipPing bool) sseFrame {
@@ -175,19 +184,15 @@ func TestEventsPingAndCleanup(t *testing.T) {
 		t.Fatalf("subscribers = %d", n)
 	}
 	c.close()
-	deadline := time.Now().Add(5 * time.Second)
-	for a.server.state().hub.subscribers() != 0 || a.server.state().hub.running() {
-		if time.Now().After(deadline) {
-			t.Fatal("hub still running after disconnect")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	srv.CloseClientConnections()
-	for runtime.NumGoroutine() > base+2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("goroutines %d, base %d", runtime.NumGoroutine(), base)
-		}
-		time.Sleep(10 * time.Millisecond)
+	srv.Client().CloseIdleConnections()
+	srv.Close()
+	if a.server.state().hub.subscribers() != 0 || a.server.state().hub.running() {
+		t.Fatal("hub still running after disconnect")
+	}
+	runtime.Gosched()
+	if n := runtime.NumGoroutine(); n > base+2 {
+		t.Fatalf("goroutines %d, base %d", n, base)
 	}
 }
 
@@ -265,7 +270,7 @@ func TestEventsPanelChangeEmitsDeltaOnce(t *testing.T) {
 	select {
 	case f := <-c.frames:
 		t.Fatalf("unexpected idle frame: %+v", f)
-	case <-time.After(80 * time.Millisecond):
+	default:
 	}
 
 	store, err := decide.OpenPanels(a.dir)
@@ -289,4 +294,88 @@ func TestEventsPanelChangeEmitsDeltaOnce(t *testing.T) {
 	if !ok || len(panels) != 1 || panels[0].(map[string]any)["id"] != "build" {
 		t.Fatalf("delta panels = %v", d.data["panels"])
 	}
+}
+
+type memSSEWriter struct {
+	header http.Header
+	buf    bytes.Buffer
+	frames chan sseFrame
+}
+
+func (w *memSSEWriter) Header() http.Header         { return w.header }
+func (w *memSSEWriter) WriteHeader(int)             {}
+func (w *memSSEWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
+func (w *memSSEWriter) Flush() {
+	var f sseFrame
+	for line := range strings.SplitSeq(strings.TrimSuffix(w.buf.String(), "\n\n"), "\n") {
+		switch {
+		case strings.HasPrefix(line, "id: "):
+			f.id = line[4:]
+		case strings.HasPrefix(line, "event: "):
+			f.event = line[7:]
+		case strings.HasPrefix(line, "data: "):
+			_ = json.Unmarshal([]byte(line[6:]), &f.data)
+		}
+	}
+	w.buf.Reset()
+	if f.event != "" {
+		w.frames <- f
+	}
+}
+
+func TestStreamEventsPingAndIdleBubble(t *testing.T) {
+	a := newAPI(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		w := &memSSEWriter{header: make(http.Header), frames: make(chan sseFrame, 8)}
+		h := &hub{}
+		sub := h.add(0)
+		defer h.remove(sub)
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e := &eventStream{s: a.server, w: w, flusher: w}
+			a.server.streamEvents(ctx, sub, e, 0)
+		}()
+
+		// Idle stream emits nothing before PingEvery (defaultPingEvery).
+		synctest.Wait()
+		time.Sleep(defaultPingEvery - time.Millisecond)
+		synctest.Wait()
+		select {
+		case f := <-w.frames:
+			t.Fatalf("unexpected early frame: %+v", f)
+		default:
+		}
+
+		// At defaultPingEvery, a single ping frame is emitted.
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		select {
+		case f := <-w.frames:
+			if f.event != "ping" {
+				t.Fatalf("frame = %+v, want ping", f)
+			}
+		default:
+			t.Fatal("expected ping frame")
+		}
+
+		// Broadcast delta is emitted immediately.
+		h.broadcast(inboxrpc.WatchEvent{Seq: 1})
+		synctest.Wait()
+		select {
+		case f := <-w.frames:
+			if f.event != "delta" || f.id != "1" {
+				t.Fatalf("frame = %+v, want delta id=1", f)
+			}
+		default:
+			t.Fatal("expected delta frame")
+		}
+
+		cancel()
+		<-done
+	})
 }

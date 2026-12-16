@@ -10,7 +10,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestPanelStoreValidationAndRoundTrip(t *testing.T) {
@@ -319,6 +322,121 @@ func TestPanelMonitorIdleAndStalenessWake(t *testing.T) {
 	}
 }
 
+type fakePanelWatcher struct {
+	evCh  chan fsnotify.Event
+	errCh chan error
+	dirOK bool
+}
+
+func (f *fakePanelWatcher) events() <-chan fsnotify.Event { return f.evCh }
+func (f *fakePanelWatcher) errors() <-chan error          { return f.errCh }
+func (f *fakePanelWatcher) addDirIfExists(dir string) bool {
+	if !f.dirOK {
+		return false
+	}
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
+}
+
+func TestPanelWatchLoopStalenessWakeupAndNoIdleEvents(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		w := &fakePanelWatcher{
+			evCh:  make(chan fsnotify.Event, 8),
+			errCh: make(chan error),
+			dirOK: true,
+		}
+		panelsDir := PanelsDir(dir)
+		watched := false
+		mon := NewPanelMonitor(dir, time.Now)
+		initial, err := mon.Start()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(initial) != 0 {
+			t.Fatalf("initial = %+v, want empty", initial)
+		}
+
+		events := make(chan []PanelEntry, 8)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runPanelWatchLoop(ctx, w, panelsDir, &watched, mon, func(panels []PanelEntry) {
+				events <- panels
+			})
+		}()
+
+		synctest.Wait()
+		select {
+		case p := <-events:
+			t.Fatalf("unexpected idle event before set: %+v", p)
+		default:
+		}
+
+		store, err := OpenPanels(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.SetClock(time.Now)
+		if _, err := store.Set(Panel{
+			ID:         "ci",
+			Title:      "CI",
+			Kind:       "kv",
+			Data:       json.RawMessage(`{"pass":true}`),
+			StaleAfter: "5m",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		w.evCh <- fsnotify.Event{Name: panelsDir, Op: fsnotify.Create}
+
+		synctest.Wait()
+		select {
+		case p := <-events:
+			if len(p) != 1 || p[0].ID != "ci" || p[0].Stale {
+				t.Fatalf("after set = %+v", p)
+			}
+		default:
+			t.Fatal("expected panel set event")
+		}
+
+		// Just before updatedAt + staleAfter, no staleness event yet.
+		time.Sleep(5*time.Minute - time.Millisecond)
+		synctest.Wait()
+		select {
+		case p := <-events:
+			t.Fatalf("unexpected early stale event: %+v", p)
+		default:
+		}
+
+		// Crossing updatedAt + staleAfter fires the one-shot staleness wakeup.
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		select {
+		case p := <-events:
+			if len(p) != 1 || !p[0].Stale {
+				t.Fatalf("after stale wakeup = %+v", p)
+			}
+		default:
+			t.Fatal("expected staleness wakeup event")
+		}
+
+		// No further events while idle after becoming stale.
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		select {
+		case p := <-events:
+			t.Fatalf("unexpected event after stale: %+v", p)
+		default:
+		}
+
+		cancel()
+		<-done
+	})
+}
+
 func TestWatchPanelsFSNotifyAndNoIdleEvents(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -342,13 +460,6 @@ func TestWatchPanelsFSNotifyAndNoIdleEvents(t *testing.T) {
 		t.Fatal("timed out waiting for initial snapshot")
 	}
 
-	// No events while idle.
-	select {
-	case p := <-events:
-		t.Fatalf("unexpected idle event: %+v", p)
-	case <-time.After(100 * time.Millisecond):
-	}
-
 	// Write a panel file (creates panels/ directory too); triggers exactly one event.
 	store, err := OpenPanels(dir)
 	if err != nil {
@@ -359,7 +470,7 @@ func TestWatchPanelsFSNotifyAndNoIdleEvents(t *testing.T) {
 		Title:      "CI",
 		Kind:       "kv",
 		Data:       json.RawMessage(`{"pass":true}`),
-		StaleAfter: "150ms",
+		StaleAfter: "1h",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -371,23 +482,6 @@ func TestWatchPanelsFSNotifyAndNoIdleEvents(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for panel set event")
-	}
-
-	// Wait for the one-shot staleness wakeup at updatedAt + staleAfter.
-	select {
-	case p := <-events:
-		if len(p) != 1 || !p[0].Stale {
-			t.Fatalf("after stale wakeup = %+v", p)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for staleness wakeup")
-	}
-
-	// No further events while idle after becoming stale.
-	select {
-	case p := <-events:
-		t.Fatalf("unexpected event after stale: %+v", p)
-	case <-time.After(150 * time.Millisecond):
 	}
 
 	cancel()

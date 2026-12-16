@@ -270,26 +270,19 @@ func TestServeRunsLeaseChecksOnEachTick(t *testing.T) {
 	}
 	c.Set(ciT0().Add(41 * time.Minute))
 	ticks <- c.Now()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		lines, err := eventlog.Open(stateDir).Read(eventlog.Filter{Name: ciKey, Event: eventlog.EventLeaseCheckIn})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(lines) == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			stop()
-			t.Fatal("no check-in after a tick")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	select {
 	case <-delivered:
 	case <-time.After(2 * time.Second):
 		stop()
 		t.Fatal("no check-in delivery after a tick")
+	}
+	lines, err := eventlog.Open(stateDir).Read(eventlog.Filter{Name: ciKey, Event: eventlog.EventLeaseCheckIn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 {
+		stop()
+		t.Fatalf("check-in events = %d, want 1", len(lines))
 	}
 	stop()
 	if len(ad.Texts) != 1 || !strings.Contains(ad.Texts[0], lease.CheckInText(ciKey)) {

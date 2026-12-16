@@ -204,6 +204,20 @@ func IsRelevantPanelFSEvent(panelsDir string, ev fsnotify.Event) bool {
 	return false
 }
 
+type panelWatcher interface {
+	events() <-chan fsnotify.Event
+	errors() <-chan error
+	addDirIfExists(dir string) bool
+}
+
+type fsnotifyPanelWatcher struct {
+	fsw *fsnotify.Watcher
+}
+
+func (w fsnotifyPanelWatcher) events() <-chan fsnotify.Event  { return w.fsw.Events }
+func (w fsnotifyPanelWatcher) errors() <-chan error           { return w.fsw.Errors }
+func (w fsnotifyPanelWatcher) addDirIfExists(dir string) bool { return addDirIfExists(w.fsw, dir) }
+
 // WatchPanels watches panels/ under stateDir using fsnotify (and a single
 // one-shot wakeup timer for the earliest updatedAt + staleAfter) with no
 // periodic polling. It emits the initial snapshot and every subsequent change
@@ -231,7 +245,7 @@ func WatchPanels(ctx context.Context, stateDir string, now func() time.Time, emi
 	}
 	emit(initial)
 
-	runPanelWatchLoop(ctx, fsw, panelsDir, &panelsWatched, mon, emit)
+	runPanelWatchLoop(ctx, fsnotifyPanelWatcher{fsw: fsw}, panelsDir, &panelsWatched, mon, emit)
 	return nil
 }
 
@@ -248,12 +262,12 @@ func stopPanelTimer(timer **time.Timer) {
 	*timer = nil
 }
 
-func handlePanelFSEvent(fsw *fsnotify.Watcher, panelsDir string, panelsWatched *bool, first fsnotify.Event, mon *PanelMonitor, emit func([]PanelEntry)) {
-	relevant, removed := drainPanelFSEvents(panelsDir, first, fsw.Events)
+func handlePanelFSEvent(w panelWatcher, panelsDir string, panelsWatched *bool, first fsnotify.Event, mon *PanelMonitor, emit func([]PanelEntry)) {
+	relevant, removed := drainPanelFSEvents(panelsDir, first, w.events())
 	if removed {
 		*panelsWatched = false
 	}
-	if !*panelsWatched && addDirIfExists(fsw, panelsDir) {
+	if !*panelsWatched && w.addDirIfExists(panelsDir) {
 		*panelsWatched = true
 		relevant = true
 	}
@@ -265,7 +279,7 @@ func handlePanelFSEvent(fsw *fsnotify.Watcher, panelsDir string, panelsWatched *
 	}
 }
 
-func runPanelWatchLoop(ctx context.Context, fsw *fsnotify.Watcher, panelsDir string, panelsWatched *bool, mon *PanelMonitor, emit func([]PanelEntry)) {
+func runPanelWatchLoop(ctx context.Context, w panelWatcher, panelsDir string, panelsWatched *bool, mon *PanelMonitor, emit func([]PanelEntry)) {
 	var timer *time.Timer
 	defer stopPanelTimer(&timer)
 
@@ -283,12 +297,12 @@ func runPanelWatchLoop(ctx context.Context, fsw *fsnotify.Watcher, panelsDir str
 			if updated, ok := mon.Poll(); ok {
 				emit(updated)
 			}
-		case ev, ok := <-fsw.Events:
+		case ev, ok := <-w.events():
 			if !ok {
 				return
 			}
-			handlePanelFSEvent(fsw, panelsDir, panelsWatched, ev, mon, emit)
-		case _, ok := <-fsw.Errors:
+			handlePanelFSEvent(w, panelsDir, panelsWatched, ev, mon, emit)
+		case _, ok := <-w.errors():
 			if !ok {
 				return
 			}

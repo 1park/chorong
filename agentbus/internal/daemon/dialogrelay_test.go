@@ -420,5 +420,8 @@ func TestDialogWatcherRunsInDaemonServeAndSkipsNopNotifier(t *testing.T) {
 	now = now.Add(time.Minute)
 	mu.Unlock()
 	ticks <- fixedTick
-	waitFor(t, func() bool { return n.count() == 1 })
+	ticks <- fixedTick
+	if got := n.count(); got != 1 {
+		t.Fatalf("notify count = %d, want 1", got)
+	}
 }

@@ -85,16 +85,18 @@ func TestServeWaitsForTheInventoryPollBeforeReturning(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	ready := make(chan struct{})
 	errc := make(chan error, 1)
 	go func() {
-		errc <- Serve(ctx, dirs, Config{Adapters: []adapter.Adapter{ad}, PollInterval: time.Hour})
+		errc <- Serve(ctx, dirs, Config{Adapters: []adapter.Adapter{ad}, PollInterval: time.Hour, Ready: ready})
 	}()
-	for ping(dirs.SocketPath) != nil {
-		select {
-		case err := <-errc:
-			t.Fatalf("Serve: %v", err)
-		case <-time.After(10 * time.Millisecond):
-		}
+	select {
+	case <-ready:
+	case err := <-errc:
+		t.Fatalf("Serve: %v", err)
+	}
+	if err := ping(dirs.SocketPath); err != nil {
+		t.Fatalf("ping: %v", err)
 	}
 	cancel()
 	<-ad.cancelled
@@ -355,15 +357,22 @@ func start(t *testing.T, dirs paths.Dirs) func() {
 func startWith(t *testing.T, dirs paths.Dirs, cfg Config) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	cfg.Ready = ready
 	errc := make(chan error, 1)
 	go func() { errc <- Serve(ctx, dirs, cfg) }()
-	deadline := time.Now().Add(2 * time.Second)
-	for ping(dirs.SocketPath) != nil {
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("daemon did not listen: %v", <-errc)
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-ready:
+	case err := <-errc:
+		cancel()
+		t.Fatalf("daemon did not listen: %v", err)
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("daemon did not listen")
+	}
+	if err := ping(dirs.SocketPath); err != nil {
+		cancel()
+		t.Fatalf("ping after ready: %v", err)
 	}
 	return func() {
 		cancel()
@@ -407,22 +416,23 @@ func queuedMessage(handle, id, body, sentAt string) string {
 func startDaemon(t *testing.T, dirs paths.Dirs, cfg Config) (context.CancelFunc, <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	cfg.Ready = ready
 	errc := make(chan error, 1)
 	go func() { errc <- Serve(ctx, dirs, cfg) }()
 	t.Cleanup(cancel)
-	deadline := time.Now().Add(2 * time.Second)
-	for ping(dirs.SocketPath) != nil {
-		select {
-		case err := <-errc:
-			cancel()
-			t.Fatalf("Serve: %v", err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatal("daemon did not listen")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-ready:
+	case err := <-errc:
+		cancel()
+		t.Fatalf("Serve: %v", err)
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("daemon did not listen")
+	}
+	if err := ping(dirs.SocketPath); err != nil {
+		cancel()
+		t.Fatalf("ping after ready: %v", err)
 	}
 	return cancel, errc
 }
@@ -455,7 +465,7 @@ func waitForState(t *testing.T, dir, id, want string) {
 		if ok && got == want {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:testsynctest // real Unix-socket daemon integration test: waits for async messages.json write after PasteBound expires
 	}
 	t.Fatalf("message %s state = %q, want %q", id, got, want)
 }

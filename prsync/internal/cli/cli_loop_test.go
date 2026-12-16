@@ -21,6 +21,7 @@ import (
 	"github.com/chorong-sh/chorong/prsync/internal/loop"
 	"github.com/chorong-sh/chorong/prsync/internal/policy"
 	"github.com/chorong-sh/chorong/prsync/internal/runlog"
+	"github.com/fsnotify/fsnotify"
 	executor "github.com/jaeyeom/go-cmdexec"
 	"golang.org/x/sys/unix"
 )
@@ -753,6 +754,41 @@ func TestCLILoopPreRoundGateBlocksDispatchAndExitZeroDispatches(t *testing.T) {
 	})
 }
 
+func waitForPausedHeartbeat(t *testing.T, hbPath string) (loop.Heartbeat, bool) {
+	t.Helper()
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fsw.Close()
+
+	if err := fsw.Add(filepath.Dir(hbPath)); err != nil {
+		t.Fatal(err)
+	}
+	if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
+		return hb, true
+	}
+	timeout := time.NewTimer(4 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case _, ok := <-fsw.Events:
+			if !ok {
+				return loop.Heartbeat{}, false
+			}
+			if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
+				return hb, true
+			}
+		case _, ok := <-fsw.Errors:
+			if !ok {
+				return loop.Heartbeat{}, false
+			}
+		case <-timeout.C:
+			return loop.Heartbeat{}, false
+		}
+	}
+}
+
 func TestCLILoopSIGUSR1WakesPausedLoopEarly(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ghBin, herdrBin := fixtureBins(t)
@@ -780,12 +816,8 @@ exit 0
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 400; i++ {
-			if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
-				_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if _, ok := waitForPausedHeartbeat(t, hbPath); ok {
+			_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
 		}
 	}()
 
@@ -854,17 +886,12 @@ sleep 5
 	doctorDone := make(chan struct{})
 	go func() {
 		defer close(doctorDone)
-		for i := 0; i < 400; i++ {
-			if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
-				docOut := runDoctorJSON(t, cfgPath)
-				chk := findDoctorCheck(t, docOut, "loop")
-				if chk.Status == toolcli.StatusOK {
-					doctorDetail = chk.Detail
-				}
-				_ = os.WriteFile(wakeTrigger, []byte("wake\n"), 0o600)
-				return
+		if _, ok := waitForPausedHeartbeat(t, hbPath); ok {
+			docOut := runDoctorJSON(t, cfgPath)
+			chk := findDoctorCheck(t, docOut, "loop")
+			if chk.Status == toolcli.StatusOK {
+				doctorDetail = chk.Detail
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 		_ = os.WriteFile(wakeTrigger, []byte("wake\n"), 0o600)
 	}()
@@ -1064,17 +1091,12 @@ func TestCLILoopQuietPauseAndDoctorReportsReason(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 400; i++ {
-			if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
-				docOut := runDoctorJSON(t, cfgPath)
-				chk := findDoctorCheck(t, docOut, "loop")
-				if chk.Status == toolcli.StatusOK {
-					doctorDetail = chk.Detail
-				}
-				_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
-				return
+		if _, ok := waitForPausedHeartbeat(t, hbPath); ok {
+			docOut := runDoctorJSON(t, cfgPath)
+			chk := findDoctorCheck(t, docOut, "loop")
+			if chk.Status == toolcli.StatusOK {
+				doctorDetail = chk.Detail
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 		_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
 	}()
@@ -1139,18 +1161,13 @@ esac
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 400; i++ {
-			if hb, ok, err := loop.ReadHeartbeat(hbPath); err == nil && ok && hb.State == loop.StatePaused {
-				pauseHB = hb
-				docOut := runDoctorJSON(t, cfgPath)
-				chk := findDoctorCheck(t, docOut, "loop")
-				if chk.Status == toolcli.StatusOK {
-					doctorDetail = chk.Detail
-				}
-				_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
-				return
+		if hb, ok := waitForPausedHeartbeat(t, hbPath); ok {
+			pauseHB = hb
+			docOut := runDoctorJSON(t, cfgPath)
+			chk := findDoctorCheck(t, docOut, "loop")
+			if chk.Status == toolcli.StatusOK {
+				doctorDetail = chk.Detail
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 		_ = unix.Kill(os.Getpid(), unix.SIGUSR1)
 	}()
