@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/chorong-sh/chorong/pkg/toolcli"
@@ -68,6 +69,14 @@ func TestShouldHandleToolCLI(t *testing.T) {
 	for _, tc := range cases {
 		if got := shouldHandleToolCLI(tc.args); got != tc.want {
 			t.Errorf("shouldHandleToolCLI(%v) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestSkillIncludesServiceAndLeaseGuidance(t *testing.T) {
+	for _, want := range []string{"agentbus service <status|restart", "agentbus lease <claim"} {
+		if !strings.Contains(skillText, want) {
+			t.Errorf("skillText missing %q:\n%s", want, skillText)
 		}
 	}
 }

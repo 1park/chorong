@@ -265,6 +265,171 @@ func TestBeginAdoptOfAHeldLeaseIsRefused(t *testing.T) {
 	if _, err := tbl.BeginAdopt(alice, Args{Checkout: key}); err == nil || !strings.Contains(err.Error(), "does not need adopt") {
 		t.Fatalf("begin adopt of a held lease = %v", err)
 	}
+	if _, err := tbl.BeginAdopt(UserHolder, Args{Checkout: key}); err == nil || !strings.Contains(err.Error(), "agentbus lease takeover") {
+		t.Fatalf("user begin adopt of a held lease = %v, want takeover hint", err)
+	}
+}
+
+func TestForceTakeOver(t *testing.T) {
+	c := &clock{now: t0()}
+	tbl := openTable(t, t.TempDir(), c)
+
+	// Free checkout refused.
+	if _, _, err := tbl.ForceTakeOver(Args{Checkout: key}, PaneGone, noneGone); err == nil || !strings.Contains(err.Error(), "is free") {
+		t.Fatalf("force takeover of free = %v", err)
+	}
+
+	// Held by live non-overdue agent: refused without --force, succeeds with --force.
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	c.now = t0().Add(10 * time.Minute)
+	if _, _, err := tbl.ForceTakeOver(Args{Checkout: key}, PaneBusy, noneGone); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("force takeover of live non-overdue = %v", err)
+	}
+	tk, r, err := tbl.ForceTakeOver(Args{Checkout: key, Force: true}, PaneBusy, noneGone)
+	if err != nil || !tk.Done || r.Result != ResultTakenOver || r.From != alice || r.Lease.State != StateNeedsAdopt || r.Lease.Holder != nil {
+		t.Fatalf("forced takeover of live = tk=%+v r=%+v err=%v", tk, r, err)
+	}
+
+	// Already needs-adopt refused.
+	if _, _, err := tbl.ForceTakeOver(Args{Checkout: key}, PaneGone, noneGone); err == nil || !strings.Contains(err.Error(), "already needs adopt") {
+		t.Fatalf("force takeover of needs-adopt = %v", err)
+	}
+
+	// User-held (after adopt) refused.
+	if _, err := tbl.BeginAdopt(UserHolder, Args{Checkout: key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tbl.Adopt(UserHolder, Args{Checkout: key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tbl.ForceTakeOver(Args{Checkout: key, Force: true}, PaneUnknown, noneGone); err == nil || !strings.Contains(err.Error(), "held by the user") {
+		t.Fatalf("force takeover of user = %v", err)
+	}
+	if _, err := tbl.Resume(Args{Checkout: key}, noneGone); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overdue agent with pane unknown and 0 waiters succeeds without --force.
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	c.now = c.now.Add(50 * time.Minute)
+	tk, r, err = tbl.ForceTakeOver(Args{Checkout: key}, PaneUnknown, noneGone)
+	if err != nil || !tk.Done || r.Result != ResultTakenOver || r.From != alice || r.Lease.State != StateNeedsAdopt || r.Lease.Holder != nil {
+		t.Fatalf("overdue takeover with pane unknown = tk=%+v r=%+v err=%v", tk, r, err)
+	}
+
+	// Gone pane before deadline succeeds without --force and grants next live waiter.
+	if _, err := tbl.BeginAdopt(UserHolder, Args{Checkout: key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tbl.Adopt(UserHolder, Args{Checkout: key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tbl.Resume(Args{Checkout: key}, noneGone); err != nil {
+		t.Fatal(err)
+	}
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	mustClaim(t, tbl, bob, Args{For: "20m"})
+	c.now = c.now.Add(5 * time.Minute)
+	tk, r, err = tbl.ForceTakeOver(Args{Checkout: key}, PaneGone, noneGone)
+	if err != nil || !tk.Done || r.Granted != bob || r.Lease.State != StateNeedsAdopt || r.Lease.Holder.Handle != bob {
+		t.Fatalf("gone takeover before deadline = tk=%+v r=%+v err=%v", tk, r, err)
+	}
+}
+
+func TestTakeoverBlockedReason(t *testing.T) {
+	now := t0().Add(time.Hour)
+	overdueDeadline := t0().Add(40 * time.Minute).Format(time.RFC3339)
+	futureDeadline := t0().Add(2 * time.Hour).Format(time.RFC3339)
+	tests := []struct {
+		name      string
+		status    Status
+		mode      TakeoverMode
+		wantParts []string
+		wantEmpty bool
+	}{
+		{
+			name:      "free checkout",
+			status:    Status{Checkout: key, State: StateFree},
+			mode:      TakeoverOn,
+			wantEmpty: true,
+		},
+		{
+			name: "live non-overdue holder",
+			status: Status{
+				Checkout: key,
+				State:    StateHeld,
+				Holder:   &HolderView{Handle: alice, Deadline: futureDeadline, Pane: PaneBusy},
+			},
+			mode:      TakeoverOn,
+			wantEmpty: true,
+		},
+		{
+			name: "overdue busy holder auto-extends and is not blocked",
+			status: Status{
+				Checkout: key,
+				State:    StateHeld,
+				Holder:   &HolderView{Handle: alice, Deadline: overdueDeadline, Pane: PaneBusy},
+			},
+			mode:      TakeoverLog,
+			wantEmpty: true,
+		},
+		{
+			name: "overdue pane unknown with adapter detail",
+			status: Status{
+				Checkout: key,
+				State:    StateHeld,
+				Holder:   &HolderView{Handle: alice, Deadline: overdueDeadline, Pane: PaneUnknown, PaneDetail: "herdr: socket missing"},
+			},
+			mode:      TakeoverOn,
+			wantParts: []string{"pane unknown (herdr: socket missing)"},
+		},
+		{
+			name: "overdue idle with 0 queued and log mode",
+			status: Status{
+				Checkout: key,
+				State:    StateHeld,
+				Holder:   &HolderView{Handle: alice, Deadline: overdueDeadline, Pane: PaneIdle},
+			},
+			mode:      TakeoverLog,
+			wantParts: []string{"lease_takeover=log", "0 queued"},
+		},
+		{
+			name: "overdue pane gone with 0 queued under takeover on is not blocked",
+			status: Status{
+				Checkout: key,
+				State:    StateHeld,
+				Holder:   &HolderView{Handle: alice, Deadline: overdueDeadline, Pane: PaneGone},
+			},
+			mode:      TakeoverOn,
+			wantEmpty: true,
+		},
+		{
+			name: "not overdue pane gone with 0 queued",
+			status: Status{
+				Checkout: key,
+				State:    StateHeld,
+				Holder:   &HolderView{Handle: alice, Deadline: futureDeadline, Pane: PaneGone},
+			},
+			mode:      TakeoverOn,
+			wantParts: []string{"0 queued"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := TakeoverBlockedReason(tc.status, tc.mode, now)
+			if tc.wantEmpty {
+				if got != "" {
+					t.Fatalf("TakeoverBlockedReason = %q, want empty", got)
+				}
+				return
+			}
+			for _, want := range tc.wantParts {
+				if !strings.Contains(got, want) {
+					t.Errorf("TakeoverBlockedReason = %q, missing %q", got, want)
+				}
+			}
+		})
+	}
 }
 
 func leaseEventDetails(t *testing.T, dir string) string {

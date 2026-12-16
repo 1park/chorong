@@ -798,3 +798,47 @@ func TestParseLeaseKey(t *testing.T) {
 		})
 	}
 }
+
+func TestLeaseStatusExplainsBlockedTakeoverAndAdapterDetail(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	now := w.cfg.Now()
+	w.cfg.Now = func() time.Time { return now }
+	w.cfg.LeaseTiming.Takeover = lease.TakeoverLog
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+	now = now.Add(time.Hour)
+	w.ad.StateErr = map[string]error{leaseAlice: errors.New("connection refused")}
+
+	text := w.mustLease(t, "p1", "status")
+	for _, want := range []string{
+		"pane unknown (herdr: connection refused)",
+		"takeover blocked:",
+		"lease_takeover=log",
+		"herdr: connection refused",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status text missing %q:\n%s", want, text)
+		}
+	}
+
+	raw := w.mustLease(t, "p1", "status", "--json")
+	var got struct {
+		Holder struct {
+			Pane       string `json:"pane"`
+			PaneDetail string `json:"pane_detail"`
+		} `json:"holder"`
+		TakeoverBlocked string `json:"takeover_blocked"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("unmarshal status --json: %v\n%s", err, raw)
+	}
+	if got.Holder.Pane != "unknown" || got.Holder.PaneDetail != "herdr: connection refused" {
+		t.Errorf("holder = %+v, want unknown with detail", got.Holder)
+	}
+	if !strings.Contains(got.TakeoverBlocked, "herdr: connection refused") || !strings.Contains(got.TakeoverBlocked, "lease_takeover=log") {
+		t.Errorf("takeover_blocked = %q", got.TakeoverBlocked)
+	}
+}

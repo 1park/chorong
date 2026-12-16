@@ -201,8 +201,10 @@ func TestObserveWithNoWaiterChecksInOnceThenLeavesTheHolderAlone(t *testing.T) {
 	if checkIns != 1 {
 		t.Fatalf("check-ins = %d", checkIns)
 	}
-	if len(tbl.Watched()) != 0 {
-		t.Fatalf("watched = %+v, want none once checked in with nobody waiting", tbl.Watched())
+	// An overdue holder stays watched so a dead pane (PaneGone) can be
+	// reclaimed, while a live idle holder gets no second check-in or takeover.
+	if len(tbl.Watched()) != 1 {
+		t.Fatalf("watched = %+v, want overdue holder kept watched for PaneGone reclamation", tbl.Watched())
 	}
 	// A waiter who arrives later starts the silence timer.
 	mustClaim(t, tbl, bob, Args{For: "20m"})
@@ -226,6 +228,23 @@ func TestObserveGoneWithAWaiterTakesOverAtOnce(t *testing.T) {
 	d := observe(t, tbl, PaneGone)
 	if !strings.Contains(d.TakeOver, "gone") || d.CheckIn != "" {
 		t.Fatalf("gone with a waiter = %+v", d)
+	}
+}
+
+func TestObserveOverdueGoneWithNoWaiterTakesOver(t *testing.T) {
+	c := &clock{now: t0()}
+	tbl := openTable(t, t.TempDir(), c)
+	mustClaim(t, tbl, alice, Args{For: "40m"})
+	// At deadline with pane idle: sends one check-in, no takeover.
+	c.now = t0().Add(40 * time.Minute)
+	if d := observe(t, tbl, PaneIdle); d.CheckIn == "" || d.TakeOver != "" {
+		t.Fatalf("at deadline idle = %+v", d)
+	}
+	// Later, the overdue holder's pane dies with 0 waiters queued: reclaim it.
+	c.now = t0().Add(45 * time.Minute)
+	d := observe(t, tbl, PaneGone)
+	if !strings.Contains(d.TakeOver, "gone") || d.CheckIn != "" {
+		t.Fatalf("overdue gone with no waiter = %+v, want takeover", d)
 	}
 }
 

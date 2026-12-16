@@ -4,6 +4,7 @@ package fake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
@@ -140,7 +141,7 @@ func (a *Adapter) Identify(_ context.Context, env []string) (string, error) {
 		}
 		handle, ok := a.PaneHandles[pane]
 		if !ok || handle == "" {
-			return "", errors.New("herdr pane " + pane + " is not in the agent list")
+			return "", fmt.Errorf("herdr pane %s is not in the agent list: %w", pane, adapter.ErrNoAgent)
 		}
 		return handle, nil
 	}

@@ -57,9 +57,10 @@ const (
 	ResultAdopting = "adopting"
 	ResultAdopted  = "adopted"
 	// ResultPaused: the user holds the checkout.
-	ResultPaused   = "paused"
-	ResultResumed  = "resumed"
-	ResultUnshared = "unshared"
+	ResultPaused    = "paused"
+	ResultResumed   = "resumed"
+	ResultUnshared  = "unshared"
+	ResultTakenOver = "taken-over"
 )
 
 // stateFile is the persisted table in the daemon state directory.
@@ -89,6 +90,8 @@ type Args struct {
 	Backups []string `json:"backups,omitempty"`
 	// Forced names the processes adopt --force went past.
 	Forced []string `json:"forced,omitempty"`
+	// Force allows takeover even when the holder's pane is live and its bid has not ended.
+	Force bool `json:"force,omitempty"`
 	// With are the handles pause shares the user's hold with, or unshare
 	// takes off.
 	With []string `json:"with,omitempty"`
@@ -124,6 +127,8 @@ type Reply struct {
 	Leases []Status `json:"leases,omitempty"`
 	// Granted is the waiter a release handed the checkout to.
 	Granted string `json:"granted,omitempty"`
+	// From is the holder a manual takeover removed.
+	From string `json:"from,omitempty"`
 	// Skipped are the waiters a release dropped because their pane was
 	// gone.
 	Skipped []string `json:"skipped,omitempty"`
@@ -166,12 +171,13 @@ type Status struct {
 
 // HolderView is the holder in Status. Times are RFC3339.
 type HolderView struct {
-	Handle   string `json:"handle"`
-	Name     string `json:"name"`
-	Since    string `json:"since"`
-	Deadline string `json:"deadline"`
-	Why      string `json:"why"`
-	Pane     Pane   `json:"pane,omitempty"`
+	Handle     string `json:"handle"`
+	Name       string `json:"name"`
+	Since      string `json:"since"`
+	Deadline   string `json:"deadline"`
+	Why        string `json:"why"`
+	Pane       Pane   `json:"pane,omitempty"`
+	PaneDetail string `json:"pane_detail,omitempty"` //nolint:tagliatelle // stable status shape
 }
 
 // WaiterView is one queue entry in Status.

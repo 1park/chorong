@@ -18,6 +18,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
+	"github.com/chorong-sh/chorong/agentbus/internal/lease"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 	"github.com/chorong-sh/chorong/pkg/hubcall"
 	"github.com/chorong-sh/chorong/pkg/version"
@@ -60,6 +61,7 @@ type failureReport struct {
 	command capturedCommand
 	health  string
 	doctor  string
+	leases  string
 
 	msgID  string
 	status string
@@ -91,6 +93,7 @@ func cmdReportFailure(ctx context.Context, args, env []string, stdin io.Reader, 
 	healthText, healthDown := bus.health(ctx)
 	daemonRev := bus.daemonRevision(ctx, healthDown)
 	doctorText := runReportDoctor(ctx, env)
+	leasesText := bus.leases(ctx, healthDown)
 
 	rep := failureReport{
 		agentbusVersion: info.String(),
@@ -100,6 +103,7 @@ func cmdReportFailure(ctx context.Context, args, env []string, stdin io.Reader, 
 		command:         captured,
 		health:          healthText,
 		doctor:          doctorText,
+		leases:          leasesText,
 		msgID:           opts.msgID,
 		sinceRaw:        opts.sinceRaw,
 		since:           opts.since,
@@ -351,6 +355,30 @@ func (b reportBus) daemonRevision(ctx context.Context, healthDown bool) string {
 		}
 	}
 	return "unknown"
+}
+
+func (b reportBus) leases(ctx context.Context, healthDown bool) string {
+	if healthDown {
+		return ""
+	}
+	if b.isHub() && !b.tunneled {
+		out, code, err := b.runHubSSH(ctx, "lease", "status", "--all")
+		if err != nil || code != 0 {
+			return ""
+		}
+		text := strings.TrimSpace(out)
+		if text == "" || text == "takeover: log" || text == "takeover: on" {
+			return ""
+		}
+		return text
+	}
+	resp, err := b.dial(ctx, daemon.Request{Op: "lease-status", Lease: &lease.Args{All: true}})
+	if err != nil || !resp.OK || resp.Lease == nil || len(resp.Lease.Leases) == 0 {
+		return ""
+	}
+	var buf bytes.Buffer
+	printStatusReply(leaseFlags{all: true}, *resp.Lease, b.env, &buf)
+	return strings.TrimSpace(buf.String())
 }
 
 func (b reportBus) status(ctx context.Context, msgID string) string {
@@ -697,6 +725,11 @@ func renderFailureReport(r failureReport) string {
 
 	b.WriteString("\n## Doctor\n\n")
 	writeCodeBlock(&b, "text", r.doctor)
+
+	if r.leases != "" {
+		b.WriteString("\n## Leases\n\n")
+		writeCodeBlock(&b, "text", r.leases)
+	}
 
 	if r.msgID != "" {
 		fmt.Fprintf(&b, "\n## Message `%s`\n\n", r.msgID)

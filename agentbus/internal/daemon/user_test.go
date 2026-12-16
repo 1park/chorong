@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -174,5 +175,66 @@ func TestPausedHoldIsNeverCheckedInOnOrTakenOver(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlainHerdrShellPaneNotInAgentListResolvesToUser(t *testing.T) {
+	w := newCheckinWorld(t, false).withPanes()
+	if _, err := w.srv.leases.Release(ciAlice, lease.Args{Checkout: ciKey}, func(string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	// p6 has HERDR_PANE_ID set, like a plain shell pane inside herdr, and is
+	// absent from herdr's agent list.
+	resp := w.call("lease-pause", "p6", lease.Args{With: []string{"p2"}})
+	if !resp.OK || resp.Lease.Result != lease.ResultPaused || resp.Lease.Caller != lease.UserHolder {
+		t.Fatalf("pause from plain herdr shell pane p6 = %+v", resp)
+	}
+	if resp := w.call("lease-unshare", "p6", lease.Args{With: []string{"p2"}}); !resp.OK {
+		t.Fatalf("unshare from plain herdr shell pane p6 = %+v", resp)
+	}
+	if resp := w.call("lease-resume", "p6", lease.Args{}); !resp.OK || resp.Lease.Result != lease.ResultResumed {
+		t.Fatalf("resume from plain herdr shell pane p6 = %+v", resp)
+	}
+	// Adopt from plain shell pane p6 also resolves to UserHolder.
+	if _, err := w.srv.leases.Claim(ciAlice, lease.Args{Checkout: ciKey, For: "40m", Tree: "dirty"}); err != nil {
+		t.Fatal(err)
+	}
+	if resp := w.call("lease-adopt-begin", "p6", lease.Args{}); !resp.OK || resp.Lease.Caller != lease.UserHolder {
+		t.Fatalf("adopt-begin from plain herdr shell pane p6 = %+v", resp)
+	}
+}
+
+func TestAdoptCallerErrorsWhenHerdrUnreachable(t *testing.T) {
+	w := newCheckinWorld(t, false).withPanes()
+	w.ad.SelfTestErr = context.DeadlineExceeded
+	resp := w.call("lease-pause", "p1", lease.Args{})
+	if resp.OK || !strings.Contains(resp.Error, "herdr transport is unreachable") {
+		t.Fatalf("pause when herdr down = %+v, want herdr unreachable error", resp)
+	}
+	if strings.Contains(resp.Error, "cannot register") {
+		t.Fatalf("pause error mentioned registration: %q", resp.Error)
+	}
+}
+
+func TestUserTakeoverUnblocksOverdueAndGoneLeases(t *testing.T) {
+	w := newCheckinWorld(t, false).withPanes()
+	w.srv.timing.Takeover = lease.TakeoverLog
+	// Agent pane cannot run lease takeover.
+	if resp := w.call("lease-takeover", "p2", lease.Args{}); resp.OK || !strings.Contains(resp.Error, "runs an agent") {
+		t.Fatalf("takeover from agent pane = %+v", resp)
+	}
+	// Live non-overdue holder refused without --force.
+	if resp := w.call("lease-takeover", "p6", lease.Args{}); resp.OK || !strings.Contains(resp.Error, "--force") {
+		t.Fatalf("takeover of live non-overdue holder = %+v", resp)
+	}
+	// Overdue holder with pane unknown and 0 waiters succeeds even with lease_takeover=log.
+	w.clock.Set(ciT0().Add(60 * time.Minute))
+	w.ad.Reach[ciAlice] = adapter.StateUnknown
+	resp := w.call("lease-takeover", "p6", lease.Args{})
+	if !resp.OK || resp.Lease.Result != lease.ResultTakenOver || resp.Lease.From != ciAlice || resp.Lease.Lease.State != lease.StateNeedsAdopt {
+		t.Fatalf("takeover of overdue unknown holder = %+v", resp)
+	}
+	if len(*w.notes) != 1 || !strings.Contains((*w.notes)[0], "needs adopt") {
+		t.Fatalf("notes = %q", *w.notes)
 	}
 }

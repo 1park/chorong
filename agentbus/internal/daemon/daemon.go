@@ -997,7 +997,7 @@ func (s *server) leaseOp(req Request, args lease.Args) Response {
 		return leaseResponse(r, err)
 	case "lease-adopt-begin", "lease-adopt":
 		return s.leaseAdopt(req, args)
-	case "lease-pause", "lease-unshare", "lease-resume-begin", "lease-resume-abort", "lease-resume":
+	case "lease-pause", "lease-unshare", "lease-resume-begin", "lease-resume-abort", "lease-resume", "lease-takeover":
 		return s.leaseUser(req, args)
 	}
 	caller, _, err := s.reg.WhoAmI(s.ctx, req.Env)
@@ -1184,47 +1184,51 @@ func (s *server) wake(caller string, args lease.Args, r lease.Reply) {
 	}
 }
 
-// paneGone reports whether every adapter that answers says handle is
-// gone. An error or an unknown state is not gone.
+// paneGone reports whether the adapter owning handle's scheme says
+// handle is gone. An error, an unknown state, or a missing adapter is
+// not gone.
 func (s *server) paneGone(handle string) bool {
-	answered := false
-	for _, ad := range s.adapters {
-		state, err := ad.State(s.ctx, handle)
-		if err != nil {
-			continue
-		}
-		if state != adapter.StateGone {
-			return false
-		}
-		answered = true
+	ad, ok := adapter.ForHandle(s.adapters, handle)
+	if !ok {
+		return false
 	}
-	return answered
+	state, err := ad.State(s.ctx, handle)
+	return err == nil && state == adapter.StateGone
 }
 
-// pane reads handle's state for the soft deadline. The first adapter
-// that knows the pane decides. An error or unknown state from any
-// adapter before that is unknown, so an unreachable machine is never
-// taken for gone. Gone needs every adapter to say gone.
+// paneState reads handle's state from the adapter owning handle's
+// scheme, returning the lease pane state and, when unknown, a short
+// diagnostic reason naming the adapter or error.
+func (s *server) paneState(handle string) (lease.Pane, string) {
+	scheme, ok := adapter.Scheme(handle)
+	if !ok {
+		return lease.PaneUnknown, "handle has no transport scheme"
+	}
+	ad, ok := adapter.ForHandle(s.adapters, handle)
+	if !ok {
+		return lease.PaneUnknown, fmt.Sprintf("no %s transport configured", scheme)
+	}
+	state, err := ad.State(s.ctx, handle)
+	switch {
+	case err != nil:
+		return lease.PaneUnknown, fmt.Sprintf("%s: %s", ad.Name(), err)
+	case state == adapter.StateUnknown:
+		return lease.PaneUnknown, fmt.Sprintf("%s returned unknown", ad.Name())
+	case state == adapter.StateWorking || state == adapter.StateBlocked:
+		return lease.PaneBusy, ""
+	case state == adapter.StateGone:
+		return lease.PaneGone, ""
+	default:
+		// idle, done, no-agent
+		return lease.PaneIdle, ""
+	}
+}
+
+// pane reads handle's state for the soft deadline from the adapter
+// owning handle's scheme.
 func (s *server) pane(handle string) lease.Pane {
-	gone := false
-	for _, ad := range s.adapters {
-		state, err := ad.State(s.ctx, handle)
-		switch {
-		case err != nil || state == adapter.StateUnknown:
-			return lease.PaneUnknown
-		case state == adapter.StateWorking || state == adapter.StateBlocked:
-			return lease.PaneBusy
-		case state == adapter.StateGone:
-			gone = true
-		default:
-			// idle, done, no-agent
-			return lease.PaneIdle
-		}
-	}
-	if gone {
-		return lease.PaneGone
-	}
-	return lease.PaneUnknown
+	p, _ := s.paneState(handle)
+	return p
 }
 
 // watchLeases runs the soft-deadline checks on each tick until ctx ends.
@@ -1282,13 +1286,17 @@ func (s *server) takeOver(w lease.Watch, reason string) {
 	if err != nil || !tk.Done {
 		return
 	}
-	s.dropCache(w.Checkout)
+	s.finishTakeOver(w.Checkout, tk)
+}
+
+func (s *server) finishTakeOver(checkout string, tk lease.Takeover) {
+	s.dropCache(checkout)
 	// Messages that cannot be queued are logged by the mailbox.
-	if tk.FromHeld {
-		_, _ = s.box.Post(s.ctx, "agentbus", tk.From, lease.TakenOverText(w.Checkout, tk.BackupRef))
+	if tk.FromHeld && lease.IsPaneHolder(tk.From) {
+		_, _ = s.box.Post(s.ctx, "agentbus", tk.From, lease.TakenOverText(checkout, tk.BackupRef))
 	}
 	if tk.To != "" && tk.To != lease.UserHolder {
-		_, _ = s.box.Post(s.ctx, "agentbus", tk.To, lease.AdoptWakeText(w.Checkout, tk.From, tk.BackupRef))
+		_, _ = s.box.Post(s.ctx, "agentbus", tk.To, lease.AdoptWakeText(checkout, tk.From, tk.BackupRef))
 	}
 	if s.notify != nil {
 		s.notify(lease.NeedsAdoptNote(tk))
@@ -1313,22 +1321,28 @@ func (s *server) fillHolderPane(st *lease.Status) {
 	if st == nil || st.Holder == nil || !lease.IsPaneHolder(st.Holder.Handle) {
 		return
 	}
-	st.Holder.Pane = s.pane(st.Holder.Handle)
+	st.Holder.Pane, st.Holder.PaneDetail = s.paneState(st.Holder.Handle)
 }
 
 func (s *server) fillHolderPanes(leases []lease.Status) {
-	seen := map[string]lease.Pane{}
+	type paneResult struct {
+		pane   lease.Pane
+		detail string
+	}
+	seen := map[string]paneResult{}
 	for i := range leases {
 		h := leases[i].Holder
 		if h == nil || !lease.IsPaneHolder(h.Handle) {
 			continue
 		}
-		p, ok := seen[h.Handle]
+		res, ok := seen[h.Handle]
 		if !ok {
-			p = s.pane(h.Handle)
-			seen[h.Handle] = p
+			p, detail := s.paneState(h.Handle)
+			res = paneResult{pane: p, detail: detail}
+			seen[h.Handle] = res
 		}
-		h.Pane = p
+		h.Pane = res.pane
+		h.PaneDetail = res.detail
 	}
 }
 
@@ -1370,44 +1384,66 @@ func (s *server) leaseAdopt(req Request, args lease.Args) Response {
 	return leaseResponse(r, err)
 }
 
-// adoptCaller identifies the caller of an adopt. A caller outside herdr,
-// or in a pane that runs no agent, is the user, who may always adopt. A
-// request on the hub socket always comes from a pane: its handle.
+// adoptCaller identifies the caller of a user or adopt lease op. A
+// caller outside any active transport, or in a plain shell pane with no
+// running agent, is the user. A forwarded hub caller always resolves to
+// its stamped handle unless its owning transport reports StateNoAgent.
 func (s *server) adoptCaller(env []string) (string, error) {
 	_, forwarded := adapter.ForwardedCaller(s.ctx)
-	if !forwarded && envValue(env, "HERDR_PANE_ID") == "" && envValue(env, "AGENTBUS_AS_HANDLE") == "" {
-		if caller := s.identifyNonHerdrCaller(env); caller != "" {
-			return caller, nil
+	if forwarded || envValue(env, "AGENTBUS_AS_HANDLE") != "" {
+		caller, _, err := s.reg.WhoAmI(s.ctx, env)
+		if err != nil {
+			return "", fmt.Errorf("identify the lease caller: %w", err)
 		}
-		return lease.UserHolder, nil
+		if ad, ok := adapter.ForHandle(s.adapters, caller); ok {
+			if state, err := ad.State(s.ctx, caller); err == nil && state == adapter.StateNoAgent {
+				return lease.UserHolder, nil
+			}
+		}
+		return caller, nil
 	}
-	caller, _, err := s.reg.WhoAmI(s.ctx, env)
+	paneID := envValue(env, "HERDR_PANE_ID")
+	usable, err := s.reg.Usable(s.ctx)
 	if err != nil {
 		return "", fmt.Errorf("identify the lease caller: %w", err)
 	}
+	var herdrAd adapter.Adapter
 	for _, ad := range s.adapters {
-		if state, err := ad.State(s.ctx, caller); err == nil && state == adapter.StateNoAgent {
-			return lease.UserHolder, nil
+		if ad != nil && ad.Name() == "herdr" {
+			herdrAd = ad
+			break
 		}
 	}
-	return caller, nil
-}
-
-func (s *server) identifyNonHerdrCaller(env []string) string {
-	for _, ad := range s.adapters {
-		if ad == nil || ad.Name() == "herdr" {
+	var herdrErr error
+	for _, ad := range usable {
+		handle, idErr := ad.Identify(s.ctx, env)
+		if idErr != nil {
+			if ad.Name() == "herdr" && paneID != "" && !errors.Is(idErr, adapter.ErrNoAgent) {
+				herdrErr = idErr
+			}
 			continue
 		}
-		if handle, err := ad.Identify(s.ctx, env); err == nil && handle != "" {
-			if scheme, ok := adapter.Scheme(handle); ok && scheme == ad.Name() {
-				if state, sErr := ad.State(s.ctx, handle); sErr == nil && state == adapter.StateNoAgent {
-					return ""
-				}
-				return handle
-			}
+		if handle == "" {
+			continue
+		}
+		scheme, ok := adapter.Scheme(handle)
+		if !ok || scheme != ad.Name() {
+			continue
+		}
+		if state, sErr := ad.State(s.ctx, handle); sErr == nil && state == adapter.StateNoAgent {
+			return lease.UserHolder, nil
+		}
+		return handle, nil
+	}
+	if paneID != "" && herdrAd != nil {
+		if herdrErr != nil {
+			return "", fmt.Errorf("identify the lease caller: herdr: %w", herdrErr)
+		}
+		if !slices.Contains(usable, herdrAd) {
+			return "", errors.New("identify the lease caller: herdr transport is unreachable")
 		}
 	}
-	return ""
+	return lease.UserHolder, nil
 }
 
 // leaseUser handles the user's ops: pause, unshare, and resume's begin,
@@ -1446,6 +1482,8 @@ func (s *server) leaseUser(req Request, args lease.Args) Response {
 		r, err = s.leases.BeginResume(args)
 	case "lease-resume-abort":
 		r, err = s.leases.AbortResume(args)
+	case "lease-takeover":
+		r, err = s.forceTakeOverLease(args)
 	default:
 		r, err = s.resumeLease(args)
 	}
@@ -1454,6 +1492,32 @@ func (s *server) leaseUser(req Request, args lease.Args) Response {
 	}
 	r.Caller = caller
 	return leaseResponse(r, err)
+}
+
+// forceTakeOverLease carries out a user-initiated takeover (`agentbus
+// lease takeover`), reading the holder's pane state and gone waiters
+// before locking the lease table.
+func (s *server) forceTakeOverLease(args lease.Args) (lease.Reply, error) {
+	st, err := s.leases.Status(lease.Args{Checkout: args.Checkout})
+	if err != nil {
+		return lease.Reply{}, fmt.Errorf("read lease status: %w", err)
+	}
+	pane := lease.PaneUnknown
+	if h := st.Leases[0].Holder; h != nil && lease.IsPaneHolder(h.Handle) {
+		pane = s.pane(h.Handle)
+	}
+	gone := map[string]bool{}
+	for _, w := range st.Leases[0].Queue {
+		gone[w.Handle] = s.paneGone(w.Handle)
+	}
+	tk, r, err := s.leases.ForceTakeOver(args, pane, func(handle string) bool { return gone[handle] })
+	if err != nil {
+		return lease.Reply{}, err //nolint:wrapcheck // the table's errors are the reply
+	}
+	if tk.Done {
+		s.finishTakeOver(args.Checkout, tk)
+	}
+	return r, nil
 }
 
 // resumeLease ends the user's hold and grants and wakes the next live

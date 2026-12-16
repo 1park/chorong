@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
@@ -212,5 +214,43 @@ func TestLeaseResumeWhileQueuedWithdrawsThePause(t *testing.T) {
 	}
 	if got := w.git(t, w.repo, "status", "--porcelain"); got == "" {
 		t.Fatal("withdrawing the pause touched the tree")
+	}
+}
+
+func TestLeaseTakeoverFromPlainHerdrPaneAndAdoptRecovery(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	w.noProcs()
+	now := w.cfg.Now()
+	w.cfg.Now = func() time.Time { return now }
+	w.cfg.LeaseTiming.Takeover = lease.TakeoverLog
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+	// Agent pane cannot run takeover.
+	if code, _, stderr := w.lease(t, "p2", "takeover"); code != 1 || !strings.Contains(stderr, "is for the user") {
+		t.Fatalf("takeover from agent pane = %d %q", code, stderr)
+	}
+	// Advance past deadline and make holder pane unknown (adapter error).
+	now = now.Add(time.Hour)
+	w.ad.StateErr = map[string]error{leaseAlice: errors.New("herdr socket down")}
+
+	// p6 is a plain herdr shell pane (HERDR_PANE_ID=p6, absent from agent list).
+	// Attempting adopt on a held lease explains to run takeover first.
+	if code, _, stderr := w.lease(t, "p6", "adopt"); code != 1 || !strings.Contains(stderr, "does not need adopt") || !strings.Contains(stderr, "agentbus lease takeover") {
+		t.Fatalf("adopt on held lease from plain pane = %d %q", code, stderr)
+	}
+	out := w.mustLease(t, "p6", "takeover")
+	for _, want := range []string{"took over local:" + w.repo + " from " + leaseAlice, "needs-adopt", "agentbus lease adopt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("takeover output missing %q:\n%s", want, out)
+		}
+	}
+	// User adopts from the same plain herdr shell pane, then resumes to free it.
+	w.mustLease(t, "p6", "adopt")
+	res := w.mustLease(t, "p6", "resume")
+	if !strings.Contains(res, "checkout free") {
+		t.Fatalf("resume after takeover+adopt = %q", res)
 	}
 }

@@ -293,3 +293,90 @@ func TestServeRunsLeaseChecksOnEachTick(t *testing.T) {
 func pathsFor(socketDir, stateDir string) paths.Dirs {
 	return paths.Dirs{SocketPath: filepath.Join(socketDir, "daemon.sock"), StateDir: stateDir}
 }
+
+func TestMultiTransportPaneAndPaneGoneRouteByScheme(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	herdrAd := &fake.Adapter{
+		AdapterName: "herdr",
+		Reach:       map[string]adapter.State{ciBob: adapter.StateWorking},
+		Result:      map[string]adapter.Result{ciBob: adapter.ResultAccepted},
+	}
+	// A second transport plugin (like paseo) does not own herdr: handles and
+	// reports StateUnknown (or an error) for them.
+	paseoAd := &fake.Adapter{
+		AdapterName: "paseo",
+		Reach:       map[string]adapter.State{ciAlice: adapter.StateUnknown},
+	}
+	c := &clock{now: ciT0()}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	cfg := Config{
+		Adapters:    []adapter.Adapter{herdrAd, paseoAd},
+		Now:         c.Now,
+		LeaseTiming: lease.Timing{Takeover: lease.TakeoverOn},
+	}
+	srv, err := newServer(ctx, dir, cfg, eventlog.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.leases.Claim(ciAlice, lease.Args{Checkout: ciKey, For: "40m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.leases.Claim(ciBob, lease.Args{Checkout: ciKey, For: "20m"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.pane(ciAlice); got != lease.PaneGone {
+		t.Fatalf("pane(ciAlice) = %q, want %q", got, lease.PaneGone)
+	}
+	if !srv.paneGone(ciAlice) {
+		t.Fatal("paneGone(ciAlice) = false, want true")
+	}
+	// Even when the non-owning adapter returns an error for herdr handles,
+	// routing by scheme skips it and auto-takeover succeeds.
+	paseoAd.StateErr = map[string]error{ciAlice: context.DeadlineExceeded}
+	if got := srv.pane(ciAlice); got != lease.PaneGone {
+		t.Fatalf("pane(ciAlice) with paseo err = %q, want %q", got, lease.PaneGone)
+	}
+	srv.checkLeases()
+	st, err := srv.leases.Status(lease.Args{Checkout: ciKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Leases[0]; got.State != lease.StateNeedsAdopt || got.Holder == nil || got.Holder.Handle != ciBob {
+		t.Fatalf("status after multi-transport takeover = %+v, want needs-adopt held by bob", got)
+	}
+}
+
+func TestMultiTransportPaneStateReportsAdapterDetail(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	herdrAd := &fake.Adapter{
+		AdapterName: "herdr",
+		StateErr:    map[string]error{ciAlice: context.DeadlineExceeded},
+		Reach:       map[string]adapter.State{ciBob: adapter.StateUnknown},
+	}
+	srv, err := newServer(t.Context(), dir, Config{Adapters: []adapter.Adapter{herdrAd}}, eventlog.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, detail := srv.paneState(ciAlice); p != lease.PaneUnknown || !strings.Contains(detail, "herdr:") || !strings.Contains(detail, "deadline exceeded") {
+		t.Fatalf("paneState(err) = %q, %q", p, detail)
+	}
+	if p, detail := srv.paneState(ciBob); p != lease.PaneUnknown || detail != "herdr returned unknown" {
+		t.Fatalf("paneState(unknown) = %q, %q", p, detail)
+	}
+	if p, detail := srv.paneState("paseo:local/ag-1"); p != lease.PaneUnknown || detail != "no paseo transport configured" {
+		t.Fatalf("paneState(missing scheme) = %q, %q", p, detail)
+	}
+}
+
+func TestCheckLeasesReclaimsOverdueGoneWithZeroWaiters(t *testing.T) {
+	w := newCheckinWorld(t, false)
+	w.at(5, adapter.StateGone)
+	st, err := w.srv.leases.Status(lease.Args{Checkout: ciKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Leases[0]; got.State != lease.StateNeedsAdopt || got.Holder != nil || got.BackupRef == "" {
+		t.Fatalf("status after overdue gone with 0 waiters = %+v, want unassigned needs-adopt with backup", got)
+	}
+}

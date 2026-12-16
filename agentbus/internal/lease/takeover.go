@@ -120,38 +120,8 @@ func (t *Table) TakeOver(w Watch, reason string, gone func(handle string) bool) 
 		if !paneHolder(h) || h.Handle != w.Holder || !takeable(rec.State) {
 			return Reply{}, nil, nil
 		}
-		oldHolder := *h
-		tk = Takeover{Done: true, From: h.Handle, FromHeld: rec.State != StateNeedsAdopt}
-		if tk.FromHeld || rec.BackupRef == "" {
-			who := t.names(h.Handle)
-			if who == "" {
-				who = h.Handle
-			}
-			rec.BackupRef = BackupRef(now, who)
-		}
-		tk.BackupRef = rec.BackupRef
-		rec.State, rec.Holder = StateNeedsAdopt, nil
-		events := []eventlog.Event{{Event: eventlog.EventLeaseTakeover, Actor: tk.From, Detail: "taken over; backup " + rec.BackupRef, Reason: reason}}
-		for len(rec.Queue) > 0 {
-			next := rec.Queue[0]
-			rec.Queue = rec.Queue[1:]
-			if next.Handle != UserHolder && gone(next.Handle) {
-				tk.Skipped = append(tk.Skipped, next.Handle)
-				events = append(events, eventlog.Event{Event: eventlog.EventLeaseSkip, Actor: next.Handle, Detail: "skipped and dropped from the queue", Reason: "pane gone"})
-				continue
-			}
-			rec.Holder = next.holder(now)
-			tk.To = next.Handle
-			events = append(events, eventlog.Event{Event: eventlog.EventLeaseGrant, Actor: next.Handle, Detail: grantDetail(rec)})
-			break
-		}
-		if len(rec.Queue) == 0 {
-			rec.Queue = nil
-		}
-		if tk.To == "" {
-			events[0].Detail += "; nobody waiting, unassigned"
-		}
-		tk.Notify = t.alertText(w.Checkout, &oldHolder, StateNeedsAdopt, reason, tk.To, rec.BackupRef, true, now)
+		var events []eventlog.Event
+		tk, events = t.applyTakeover(rec, w.Checkout, h.Handle, "taken over", reason, gone, now)
 		return Reply{}, events, nil
 	})
 	if err != nil {
@@ -161,6 +131,96 @@ func (t *Table) TakeOver(w Watch, reason string, gone func(handle string) bool) 
 		tk.Lease = *r.Lease
 	}
 	return tk, nil
+}
+
+// ForceTakeOver is the user-only escape hatch (`agentbus lease takeover`)
+// that moves a held or releasing lease to needs-adopt with a backup ref
+// regardless of lease_takeover mode, queue length, or pane unknown.
+// Unless a.Force is set, a live agent holder whose bid has not ended
+// (and any job holder) is refused.
+func (t *Table) ForceTakeOver(a Args, p Pane, gone func(handle string) bool) (Takeover, Reply, error) {
+	if gone == nil {
+		gone = func(string) bool { return false }
+	}
+	var tk Takeover
+	r, err := t.update(a.Checkout, func(rec *record, now time.Time) (Reply, []eventlog.Event, error) {
+		h := rec.Holder
+		switch {
+		case rec.State == StateNeedsAdopt:
+			return Reply{}, nil, fmt.Errorf("%s already needs adopt; run: agentbus lease adopt", a.Checkout)
+		case rec.State == StateFree || h == nil:
+			return Reply{}, nil, fmt.Errorf("%s is free; nothing to take over", a.Checkout)
+		case h.Handle == UserHolder:
+			return Reply{}, nil, fmt.Errorf("%s is held by the user; run: agentbus lease resume", a.Checkout)
+		case IsJobHolder(h.Handle):
+			if !a.Force {
+				return Reply{}, nil, fmt.Errorf("%s is held by %s; wait for the job to finish or rerun with --force", a.Checkout, h.Handle)
+			}
+		default:
+			overdue := !h.Deadline.IsZero() && !now.Before(h.Deadline)
+			if !a.Force && p != PaneGone && !overdue {
+				end := h.Deadline.Local().Format("15:04")
+				return Reply{}, nil, fmt.Errorf("%s is held by %s (bid ends %s, pane %s); wait for release, run 'agentbus lease pause', or rerun with --force", a.Checkout, h.Handle, end, p)
+			}
+		}
+		reason := "user takeover"
+		switch {
+		case p == PaneGone:
+			reason = "user takeover (pane gone)"
+		case !h.Deadline.IsZero() && !now.Before(h.Deadline):
+			reason = "user takeover (overdue)"
+		case a.Force:
+			reason = "user takeover (--force)"
+		}
+		var events []eventlog.Event
+		tk, events = t.applyTakeover(rec, a.Checkout, UserHolder, "taken over from "+h.Handle, reason, gone, now)
+		reply := Reply{Result: ResultTakenOver, From: tk.From, Granted: tk.To, Skipped: tk.Skipped}
+		return reply, events, nil
+	})
+	if err != nil {
+		return Takeover{}, Reply{}, err
+	}
+	if tk.Done {
+		tk.Lease = *r.Lease
+	}
+	return tk, r, nil
+}
+
+func (t *Table) applyTakeover(rec *record, checkout, actor, detailPrefix, reason string, gone func(handle string) bool, now time.Time) (Takeover, []eventlog.Event) {
+	h := rec.Holder
+	oldHolder := *h
+	tk := Takeover{Done: true, From: h.Handle, FromHeld: rec.State != StateNeedsAdopt}
+	if tk.FromHeld || rec.BackupRef == "" {
+		who := t.names(h.Handle)
+		if who == "" {
+			who = h.Handle
+		}
+		rec.BackupRef = BackupRef(now, who)
+	}
+	tk.BackupRef = rec.BackupRef
+	rec.State, rec.Holder = StateNeedsAdopt, nil
+	events := []eventlog.Event{{Event: eventlog.EventLeaseTakeover, Actor: actor, Detail: detailPrefix + "; backup " + rec.BackupRef, Reason: reason}}
+	for len(rec.Queue) > 0 {
+		next := rec.Queue[0]
+		rec.Queue = rec.Queue[1:]
+		if next.Handle != UserHolder && gone(next.Handle) {
+			tk.Skipped = append(tk.Skipped, next.Handle)
+			events = append(events, eventlog.Event{Event: eventlog.EventLeaseSkip, Actor: next.Handle, Detail: "skipped and dropped from the queue", Reason: "pane gone"})
+			continue
+		}
+		rec.Holder = next.holder(now)
+		tk.To = next.Handle
+		events = append(events, eventlog.Event{Event: eventlog.EventLeaseGrant, Actor: next.Handle, Detail: grantDetail(rec)})
+		break
+	}
+	if len(rec.Queue) == 0 {
+		rec.Queue = nil
+	}
+	if tk.To == "" {
+		events[0].Detail += "; nobody waiting, unassigned"
+	}
+	tk.Notify = t.alertText(checkout, &oldHolder, StateNeedsAdopt, reason, tk.To, rec.BackupRef, true, now)
+	return tk, events
 }
 
 // BeginAdopt starts caller's adopt of a needs-adopt checkout and
@@ -174,6 +234,12 @@ func (t *Table) BeginAdopt(caller string, a Args) (Reply, error) {
 	}
 	return t.update(a.Checkout, func(rec *record, now time.Time) (Reply, []eventlog.Event, error) {
 		if rec.State != StateNeedsAdopt {
+			if rec.State == StateHeld || rec.State == StateReleasing {
+				if caller == UserHolder {
+					return Reply{}, nil, fmt.Errorf("%s does not need adopt; it is %s (run 'agentbus lease takeover' to take over a stale lease, then 'agentbus lease adopt')", a.Checkout, rec.State)
+				}
+				return Reply{}, nil, fmt.Errorf("%s does not need adopt; it is %s (only needs-adopt leases can be adopted)", a.Checkout, rec.State)
+			}
 			return Reply{}, nil, fmt.Errorf("%s does not need adopt; it is %s", a.Checkout, rec.State)
 		}
 		var events []eventlog.Event

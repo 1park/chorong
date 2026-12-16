@@ -141,8 +141,6 @@ go_test(
         "//agentbus/internal/client:go_default_library",
         "//agentbus/internal/config:go_default_library",
         "//agentbus/internal/daemon:go_default_library",
-        "//agentbus/internal/daemonrun:go_default_library",
-        "//agentbus/internal/dialog:go_default_library",
         "//agentbus/internal/eventlog:go_default_library",
         "//agentbus/internal/hibernate:go_default_library",
         "//agentbus/internal/jobs:go_default_library",
@@ -158,7 +156,6 @@ go_test(
         "//pkg/remotecall:go_default_library",
         "//pkg/service:go_default_library",
         "//pkg/toolcli:go_default_library",
-        "//pkg/version:go_default_library",
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )

@@ -36,7 +36,7 @@ func TestDiagnoseHerdr(t *testing.T) {
 			in:   mismatch,
 			want: []string{
 				"agentbusd (pid 42) was started at 2026-11-15T08:19:33Z by systemd with a PATH that does not include /home/u/.local/bin, where herdr is.",
-				"fix: run `agentbus install` from a login shell, then: systemctl --user restart agentbus",
+				"fix: run `agentbus install` from a login shell, then: agentbus service restart",
 			},
 		},
 		{
@@ -44,7 +44,7 @@ func TestDiagnoseHerdr(t *testing.T) {
 			in:   mac,
 			want: []string{
 				"by launchd with a PATH that does not include /home/u/.local/bin, where herdr is.",
-				"fix: run `agentbus install` from a login shell, then: launchctl kickstart -k gui/501/com.agentbus.agentbusd",
+				"fix: run `agentbus install` from a login shell, then: agentbus service restart",
 			},
 		},
 		{
@@ -101,7 +101,7 @@ func TestDiagnoseSandboxAndDaemonBinary(t *testing.T) {
 		t.Fatal("missing settings file was reported")
 	}
 
-	restart := "systemctl --user restart agentbus"
+	restart := "agentbus service restart"
 	old := diagnoseDaemon(daemonFacts{
 		Checked: true, Running: true, PID: 9,
 		RunningBuild: "abc", InstalledBuild: "def",
@@ -113,7 +113,7 @@ func TestDiagnoseSandboxAndDaemonBinary(t *testing.T) {
 		}
 	}
 	down := diagnoseDaemon(daemonFacts{Checked: true, Restart: restart})
-	if !strings.Contains(down, "agentbusd is not running.") || !strings.Contains(down, restart) {
+	if !strings.Contains(down, "agentbusd is not running.") || !strings.Contains(down, "agentbus service status") || !strings.Contains(down, restart) {
 		t.Fatalf("not running = %q", down)
 	}
 	if diagnoseDaemon(daemonFacts{Checked: true, Running: true, RunningBuild: "abc", InstalledBuild: "abc"}) != "" {

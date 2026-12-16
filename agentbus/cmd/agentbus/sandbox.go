@@ -507,7 +507,12 @@ func checkTunnelSocket(ctx context.Context, env []string) toolcli.CheckResult {
 	if state == "ok" {
 		return toolcli.CheckResult{Name: "tunnel-socket", Status: toolcli.StatusOK, Detail: detail}
 	}
-	return toolcli.CheckResult{Name: "tunnel-socket", Status: toolcli.StatusWarn, Detail: detail}
+	return toolcli.CheckResult{
+		Name:   "tunnel-socket",
+		Status: toolcli.StatusWarn,
+		Detail: detail,
+		Hint:   "inspect or restart the managed service with: agentbus service status / agentbus service restart",
+	}
 }
 
 func checkSSHProbe(ctx context.Context, env []string, offline bool) toolcli.CheckResult {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/chorong-sh/chorong/agentbus/internal/adapter"
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/herdr"
 	"github.com/chorong-sh/chorong/agentbus/internal/config"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
@@ -88,7 +89,10 @@ func leaseHubRoute(ctx context.Context, cfg config.Config, env []string, bound b
 	if mayIdentifyCaller(cfg, env) {
 		caller, err := callerHandle(ctx, cfg, env)
 		if err != nil {
-			return ctx, err
+			if !errors.Is(err, adapter.ErrNoAgent) {
+				return ctx, err
+			}
+			caller = ""
 		}
 		r.handle = caller
 	}

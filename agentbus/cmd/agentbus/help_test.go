@@ -196,3 +196,21 @@ func TestSendAndReplyHelpListTheExitCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaseHelpClarifiesAdoptAndTakeover(t *testing.T) {
+	noDaemon(t)
+	code, stdout, stderr := runHelp("lease", "--help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("lease --help = %d, stderr %q", code, stderr)
+	}
+	for _, want := range []string{
+		"needs-adopt leases only",
+		"takeover [--force]",
+		"agentbus lease takeover",
+		"takeover blocked:",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("lease --help missing %q:\n%s", want, stdout)
+		}
+	}
+}

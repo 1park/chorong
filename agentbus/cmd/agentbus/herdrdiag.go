@@ -51,7 +51,7 @@ func diagnoseHerdr(f herdrFacts) string {
 	}
 	if callerDir != "" && !pathHasDir(f.DaemonPATH, callerDir) && f.PID > 0 && f.Started != "" && f.Supervisor != "" {
 		return fmt.Sprintf("agentbusd (pid %d) was started at %s by %s with a PATH that does not include %s, where herdr is.\nfix: run `agentbus install` from a login shell, then: %s\n",
-			f.PID, f.Started, f.Supervisor, callerDir, restartCmd(f))
+			f.PID, f.Started, f.Supervisor, callerDir, restartCmd())
 	}
 	if f.CallerHerdr == "" && f.Checked {
 		return "herdr is not installed or not on the login PATH.\n"
@@ -78,11 +78,8 @@ func pathHasDir(path, dir string) bool {
 	return false
 }
 
-func restartCmd(f herdrFacts) string {
-	if f.GOOS == "darwin" {
-		return fmt.Sprintf("launchctl kickstart -k gui/%d/%s", f.UID, launchdLabel)
-	}
-	return "systemctl --user restart agentbus"
+func restartCmd() string {
+	return "agentbus service restart"
 }
 
 // diagnoseSandbox reports a tunnel socket missing from the Claude Code
@@ -112,7 +109,7 @@ func diagnoseDaemon(f daemonFacts) string {
 		return ""
 	}
 	if !f.Running {
-		return "agentbusd is not running.\nfix: " + f.Restart + "\n"
+		return "agentbusd is not running.\nfix: run `agentbus service status` or `" + f.Restart + "`\n"
 	}
 	if f.RunningBuild == "" || f.InstalledBuild == "" || f.RunningBuild == f.InstalledBuild {
 		return ""
@@ -356,7 +353,7 @@ func gatherSandbox(env []string, socket string) (string, string, []string, bool)
 }
 
 func gatherDaemonFacts(ctx context.Context, home string) daemonFacts {
-	f := daemonFacts{Restart: restartCmd(herdrFacts{GOOS: runtime.GOOS, UID: os.Getuid()})}
+	f := daemonFacts{Restart: restartCmd()}
 	listProcsFn := listDoctorProcs
 	if fn := hooksFrom(ctx).listDoctorProcs; fn != nil {
 		listProcsFn = fn

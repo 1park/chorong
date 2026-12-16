@@ -28,6 +28,7 @@ agentbus lease status --all
 agentbus lease check --path src/main.go
 agentbus lease release
 agentbus lease adopt
+agentbus lease takeover
 agentbus lease pause --with w1:p2
 agentbus lease unshare w1:p2
 agentbus lease resume --as-is
@@ -39,10 +40,11 @@ agentbus lease install-hook
 | `claim --for <d> [--urgent] [--why <text>]` | Take a free checkout, or join its queue. Never blocks. Prints `granted <checkout> until HH:MM; checkout on <branch>` (or `checkout at <sha> (detached)`) or `queued for <checkout>, position N (holder X, bid ends HH:MM, ...)` followed by the same `holder:` line `status` prints (showing pane state and overdue time). Re-claimed by the same holder within 1 hour of a release that switched branches, it adds `(you were on <branch> when you released at HH:MM)`; `--json` adds `branch` and `previous_branch`. |
 | `extend --for <d>` | Holder only. Move the soft deadline to now plus `--for`. |
 | `leave` | Leave the queue, or hand a `needs-adopt` lease on without adopting. |
-| `status [--all]`, `status --guarded` | Holder (with live pane state `busy`, `idle`, `gone`, or `unknown`, bid end, and `overdue by X`), state, and queue. `--all` lists every checkout the daemon has seen. `--guarded` only tells whether `--path` is in a guarded checkout, from this machine's `lease_checkouts`, without contacting the daemon or hub; it exits 0 either way, and `--json` prints `{"guarded": true, "checkout": "<key>"}` or `{"guarded": false}`. Tools such as prsync use it to skip unguarded checkouts. |
+| `status [--all]`, `status --guarded` | Holder (with live pane state `busy`, `idle`, `gone`, or `unknown` with adapter error detail, bid end, and `overdue by X`), state, `takeover blocked:` reason when overdue/dead, and queue. `--all` lists every checkout the daemon has seen. `--guarded` only tells whether `--path` is in a guarded checkout, from this machine's `lease_checkouts`, without contacting the daemon or hub; it exits 0 either way, and `--json` prints `{"guarded": true, "checkout": "<key>"}` or `{"guarded": false}`. Tools such as prsync use it to skip unguarded checkouts. |
 | `check` | Exit 0 when you hold the lease or the path is not guarded, 1 with a one-line reason when you do not, 3 when it cannot tell. |
 | `release` | Holder only. Leave the checkout clean on the default branch and hand it to the next waiter, or hand a `needs-adopt` lease on without adopting. See [Release](#release). |
-| `adopt [--force]` | The needs-adopt holder, or the user. Save leftovers to a backup ref, then reset the checkout. See [Takeover and adopt](#takeover-and-adopt). |
+| `adopt [--force]` | `needs-adopt` leases only (refuses `held`, `releasing`, and `paused`): the needs-adopt holder, or the user from a plain terminal pane or outside herdr. Save leftovers to a backup ref, then reset the checkout. See [Takeover and adopt](#takeover-and-adopt). |
+| `takeover [--force]` | The user only (plain terminal pane or outside herdr). Escape hatch to move a stale/overdue or gone-pane `held`/`releasing` lease to `needs-adopt` with a backup ref regardless of `lease_takeover`, queue length, or `pane unknown` (`--force` also takes over a live non-overdue holder). See [Takeover and adopt](#takeover-and-adopt). |
 | `pause [--with <pane or name>]...` | The user only. Take the checkout, or go to the front of the queue and ask the holder to release. See [User pause and resume](#user-pause-and-resume). |
 | `unshare <pane or name>...` | The user only. Take panes off the pause's `--with` list. |
 | `resume [--as-is]` | The user only. Release for the user. |
@@ -93,11 +95,14 @@ when the checkout is free. `name` is the registered name, or empty.
 {"checkout": "local:/home/u/src/repo", "state": "held",
  "holder": {"handle": "...", "name": "...", "since": "RFC3339",
             "deadline": "RFC3339", "why": "...",
-            "pane": "busy|idle|gone|unknown (agent holders only)"},
+            "pane": "busy|idle|gone|unknown (agent holders only)",
+            "pane_detail": "... (when pane is unknown)"},
  "queue": [{"handle": "...", "name": "...", "urgent": false,
             "for": "40m", "since": "RFC3339"}],
  "backup_ref": "... (only when there is one)",
- "with": ["... (panes the user's pause is shared with, when any)"]}
+ "with": ["... (panes the user's pause is shared with, when any)"],
+ "takeover": "log|on",
+ "takeover_blocked": "... (only when overdue/dead and auto-takeover is blocked)"}
 ```
 
 The daemon keeps lease state in `leases.json` in its state directory,
@@ -228,13 +233,20 @@ Then, every check interval, it reads the holder's herdr state:
 - `unknown` (the machine cannot be reached): never take over; keep
   waiting. The silence timer starts over.
 
-With nobody queued, an overrun holder is checked in on once and then
-left alone. A holder whose pane herdr reports `gone` is taken over at
-once when a waiter is queued, without waiting for the bid to end. The
+With nobody queued, a live overrun holder is checked in on once and then
+left alone; an overdue holder whose pane is `gone` is reclaimed
+automatically as unassigned `needs-adopt` (with `lease_takeover = "on"`)
+so a dead pane does not stall `factory gate` or wait for a manual waiter.
+A holder whose pane is `gone` while a waiter is queued is taken over at
+once, without waiting for the bid to end. The
 user's hold and a job's are never checked in on. `extend` or claiming again resets
 the check-in. A lease left `releasing` by a release that died midway
 gets the same rules as `held`, so it never blocks the queue; the holder
 can still run `release` again.
+When an overdue or dead-pane lease has not been reclaimed, `lease status`
+(and `agentbus report-failure`) prints a `takeover blocked:` diagnostic
+naming why (such as `pane unknown (<adapter error>)`, `0 queued`, or
+`lease_takeover=log`).
 
 Each check-in and silent extend is a `lease_checkin` or
 `lease_auto_extend` event. The timers are kept in `leases.json`, so
@@ -341,9 +353,21 @@ nobody waiting it stays `needs-adopt` with no holder, and the next
    `needs-adopt` with you.
 4. The lease becomes `held` by you.
 
-The user may always run `adopt` from a pane with no agent or from
-outside herdr; the checkout is then held by `user`, and an agent that
-was to adopt goes back to the front of the queue.
+The user may always run `adopt` from a plain terminal pane (with no
+running agent) or from outside herdr; the checkout is then held by
+`user`, and an agent that was to adopt goes back to the front of the
+queue. `adopt` only applies to `needs-adopt` leases (it refuses `held`,
+`releasing`, and `paused` leases).
+
+To recover a stale or wedged `held` (or `releasing`) lease manually —
+even when `lease_takeover = "log"`, `0` waiters are queued, or the
+holder's pane reports `unknown` — run `agentbus lease takeover` from a
+plain terminal pane or outside herdr (pass `--force` if the holder is
+still live and before its bid end, or is a job). That moves the lease
+directly to `needs-adopt` with a backup ref (granting the first live
+waiter if any, else unassigned). Then run `agentbus lease adopt` to save
+leftovers and reset the checkout, followed by `agentbus lease resume` to
+free it.
 
 `lease status` lists the checkout's backup refs; the tool never deletes
 them. Look at one with `git show <ref>` or `git log -p <ref>`, and get

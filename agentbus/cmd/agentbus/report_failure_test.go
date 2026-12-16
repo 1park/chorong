@@ -14,6 +14,7 @@ import (
 	"github.com/chorong-sh/chorong/agentbus/internal/adapter/fake"
 	"github.com/chorong-sh/chorong/agentbus/internal/daemon"
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
+	"github.com/chorong-sh/chorong/agentbus/internal/lease"
 	"github.com/chorong-sh/chorong/agentbus/internal/paths"
 )
 
@@ -501,5 +502,34 @@ func TestRedactCommandArgs(t *testing.T) {
 				t.Errorf("redactCommandArgs(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReportFailureIncludesBlockedLeaseDiagnostics(t *testing.T) {
+	t.Parallel()
+	w := newLeaseWorld(t)
+	now := w.cfg.Now()
+	w.cfg.Now = func() time.Time { return now }
+	w.cfg.LeaseTiming.Takeover = lease.TakeoverOn
+	stop := startDaemon(t, w.dirs, w.cfg)
+	defer stop()
+
+	w.mustLease(t, "p1", "claim", "--for", "40m")
+	now = now.Add(2 * time.Hour)
+	w.ad.StateErr = map[string]error{leaseAlice: errors.New("herdr timeout")}
+
+	code, stdout, stderr := runWithHooks(quietReportCtx(), []string{"report-failure", "--since", "30m"}, w.as("p1"), "")
+	if code != 0 || stderr != "" {
+		t.Fatalf("report-failure = %d, stderr %q\nstdout:\n%s", code, stderr, stdout)
+	}
+	for _, want := range []string{
+		"## Leases",
+		"local:" + w.repo + ": held",
+		"pane unknown (herdr: herdr timeout)",
+		"takeover blocked: pane unknown (herdr: herdr timeout)",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("report missing %q:\n%s", want, stdout)
+		}
 	}
 }

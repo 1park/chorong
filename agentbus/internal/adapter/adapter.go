@@ -3,11 +3,17 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/chorong-sh/chorong/agentbus/internal/eventlog"
 )
+
+// ErrNoAgent is returned by Adapter.Identify when the transport answered
+// cleanly and the caller's pane or session has no running agent (for
+// example, a plain shell pane inside herdr).
+var ErrNoAgent = errors.New("no agent")
 
 // State is the normalized agent state every adapter reports.
 type State string

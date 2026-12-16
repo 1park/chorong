@@ -162,11 +162,11 @@ func (a *Adapter) Identify(ctx context.Context, env []string) (string, error) {
 			continue
 		}
 		if item.Session.Value == "" {
-			return "", fmt.Errorf("herdr pane %s has no agent session id", pane)
+			return "", fmt.Errorf("herdr pane %s has no agent session id: %w", pane, adapter.ErrNoAgent)
 		}
 		return handle(localMachine, item.Session.Value, pane), nil
 	}
-	return "", fmt.Errorf("herdr pane %s is not in the agent list", pane)
+	return "", fmt.Errorf("herdr pane %s is not in the agent list: %w", pane, adapter.ErrNoAgent)
 }
 
 // AsHandleEnv names the hub-mode caller handle in a command's environment.

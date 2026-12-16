@@ -532,9 +532,10 @@ automates the five-step restart sequence (handoff request, `hibernate --hold` pa
 
 ## Troubleshooting
 
-`agentbus doctor`, `agentbus health`, and `agentbus log` are the first checks.
+`agentbus doctor`, `agentbus health`, `agentbus service status`, and `agentbus log` are the first checks.
 To collect an issue-ready Markdown bundle for a failing bus command (command
-output, versions, mode, `health`, `doctor`, message `status`/`thread` with
+output, versions, mode, `health`, `doctor`, active leases with blocked-takeover
+diagnostics, message `status`/`thread` with
 `--msg`, and matching event-log lines in `--since`, defaulting to `30m`), run:
 
 ```bash

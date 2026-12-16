@@ -2,6 +2,7 @@ package herdr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -682,4 +683,24 @@ func TestAgyComposerInfoAndProbe(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestIdentifyPlainShellPaneWrapsErrNoAgent(t *testing.T) {
+	ad := &Adapter{Run: func(_ context.Context, _ []string) (string, string, int, error) {
+		return `{"result":{"agents":[{"pane_id":"w1:p2","agent":"claude","agent_status":"no-agent","agent_session":{"value":""}}]}}`, "", 0, nil
+	}}
+	for _, pane := range []string{"w1:p9", "w1:p2"} {
+		_, err := ad.Identify(t.Context(), []string{"HERDR_PANE_ID=" + pane})
+		if !errors.Is(err, adapter.ErrNoAgent) {
+			t.Errorf("Identify(%s) err = %v, want errors.Is(_, adapter.ErrNoAgent)", pane, err)
+		}
+	}
+	// A failing herdr invocation must not wrap ErrNoAgent.
+	down := &Adapter{Run: func(_ context.Context, _ []string) (string, string, int, error) {
+		return "", "no herdr server", 1, nil
+	}}
+	_, err := down.Identify(t.Context(), []string{"HERDR_PANE_ID=w1:p9"})
+	if err == nil || errors.Is(err, adapter.ErrNoAgent) {
+		t.Fatalf("Identify(down) err = %v, want non-ErrNoAgent error", err)
+	}
 }

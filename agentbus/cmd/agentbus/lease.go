@@ -58,7 +58,9 @@ extend --for <duration>
          a holder still working (or releasing) is extended silently;
          one idle and silent for lease_idle_grace (5m) after the
          check-in, or whose pane is gone, is taken over. Nobody queued:
-         one check-in only. Takeover tells the old holder "[lease] taken
+         one check-in only for a live holder, while an overdue holder
+         whose pane is gone is reclaimed automatically as unassigned
+         needs-adopt. Takeover tells the old holder "[lease] taken
          over from you: <checkout>; your uncommitted work will be saved
          to <backup ref>" and grants the next waiter as needs-adopt.
          Takeover runs only with lease_takeover = "on"; with "log" (the
@@ -68,11 +70,16 @@ extend --for <duration>
          lease_notify_repeat, default 1h, per holder and reason).
 leave    leave the queue, or hand a needs-adopt lease on without adopting
 status [--all | --guarded]
-         holder (with pane state: busy, idle, gone, or unknown, bid end,
-         and overdue time), state, and queue; --all lists every checkout
-         the daemon has seen (default: false, this checkout). Ends with
-         "takeover: log" or "takeover: on"; --json has a "takeover"
-         field. --guarded only tells whether --path is in a guarded
+         holder (with pane state: busy, idle, gone, or unknown with
+         adapter error detail, bid end, and overdue time), state, and
+         queue; --all lists every checkout the daemon has seen
+         (default: false, this checkout). Overdue or dead-pane leases
+         also print a "takeover blocked:" line explaining why auto-
+         takeover has not fired (e.g. pane unknown detail, 0 queued,
+         or lease_takeover=log). Ends with "takeover: log" or
+         "takeover: on"; --json adds "takeover", optional
+         "pane_detail" on holder, and optional "takeover_blocked".
+         --guarded only tells whether --path is in a guarded
          checkout, from lease_checkouts on this machine, without
          contacting the daemon or hub: it prints the checkout key, or
          "<path> is not in a guarded checkout", and exits 0 either way;
@@ -101,18 +108,32 @@ release  holder only: for a needs-adopt lease, skip git and hand it on
          and granted_to. resume prints the same; adopt prints the
          switch and pull lines after its backup lines.
 adopt [--force]
-         the needs-adopt holder, or the user from a pane with no agent
-         or outside herdr: refuse while a process other than a shell,
-         agent CLI, editor, pager or agentbus (lease_ignore_procs) or a
-         warn-only program (lease_warn_procs) has its working directory
-         in the checkout, naming them and showing a lease_ignore_procs
-         config line; --force goes on anyway (default: false). Then save any uncommitted
-         work, untracked files included, as a commit on
+         needs-adopt leases only (refuses held, releasing, and paused
+         leases; to recover a stale or wedged held lease, run
+         'agentbus lease takeover' first, then 'agentbus lease adopt'):
+         the needs-adopt holder, or the user from a plain terminal pane
+         (no agent) or outside herdr. Refuse while a process other than
+         a shell, agent CLI, editor, pager or agentbus
+         (lease_ignore_procs) or a warn-only program (lease_warn_procs)
+         has its working directory in the checkout, naming them and
+         showing a lease_ignore_procs config line; --force goes on
+         anyway (default: false). Then save any uncommitted work,
+         untracked files included, as a commit on
          refs/lease-backup/<UTC time>-<old holder> (never a branch or
          git stash), abort a rebase/merge/cherry-pick/revert after
          recording it, clean, switch to the default branch and pull.
          The lease becomes held by you. status lists the backup refs;
          they are never deleted.
+takeover [--force]
+         the user only (a plain terminal pane with no agent, or outside
+         herdr; refused from an agent's pane): escape hatch to recover
+         a stale/overdue or gone-pane held/releasing lease immediately,
+         regardless of lease_takeover, queue length, or pane unknown.
+         Moves the lease to needs-adopt with a backup ref (granting the
+         first live waiter if any, else unassigned). A live holder
+         whose bid has not ended (or a job holder) requires --force
+         (default: false). Follow with 'agentbus lease adopt' (and
+         'agentbus lease resume' to free the checkout).
 pause [--with <pane or name>]...
          the user only (a pane with no agent, or outside herdr; refused
          from an agent's pane): take the checkout. Free: it is paused,
@@ -219,6 +240,8 @@ func parseLeaseFlags(sub string, args []string, stderr io.Writer) (leaseFlags, e
 		fs.BoolVar(&f.guarded, "guarded", false, "only tell whether --path is guarded, without contacting the daemon")
 	case "adopt":
 		fs.BoolVar(&f.force, "force", false, "adopt even when other processes work in the checkout")
+	case "takeover":
+		fs.BoolVar(&f.force, "force", false, "take over even when the holder's pane is live and its bid has not ended")
 	case "pause":
 		fs.Var(&f.with, "with", "an agent pane or name that may edit under the pause (repeatable)")
 	case "resume":
@@ -267,7 +290,7 @@ func cmdLease(ctx context.Context, args, env []string, stdout, stderr io.Writer)
 	}
 	sub := args[0]
 	switch sub {
-	case "claim", "extend", "leave", "status", "check", "release", "adopt", "pause", "unshare", "resume":
+	case "claim", "extend", "leave", "status", "check", "release", "adopt", "takeover", "pause", "unshare", "resume":
 	default:
 		fmt.Fprintf(stderr, "agentbus lease: unknown subcommand %q\nrun 'agentbus lease --help' for usage\n", sub)
 		return 2
@@ -316,7 +339,7 @@ func leaseOnHub(ctx context.Context, sub string, f leaseFlags, largs lease.Args,
 		largs.With = resolveWith(routed, cfg.Machine, largs.With, env)
 	}
 	code := runLeaseOp(routed, sub, f, largs, env, stdout, stderr)
-	if code == 0 && (sub == "release" || sub == "leave" || sub == "resume" || sub == "unshare") {
+	if code == 0 && (sub == "release" || sub == "leave" || sub == "resume" || sub == "unshare" || sub == "takeover") {
 		// The hub drops its own cache; this machine's hook cache is here.
 		dropLocalCache(env, largs.Checkout)
 	}
@@ -394,7 +417,7 @@ func printStatusText(r lease.Reply, env []string, stdout io.Writer) {
 		if i > 0 {
 			fmt.Fprintln(stdout)
 		}
-		printStatus(stdout, s, now)
+		printStatus(stdout, s, now, r.Takeover)
 		root, local := strings.CutPrefix(s.Checkout, machine+":")
 		if machine == "" || !local {
 			continue
@@ -423,7 +446,7 @@ func leaseArgs(sub string, f leaseFlags, env []string, stdout, stderr io.Writer)
 		fmt.Fprintf(stderr, "agentbus lease %s: %s\n", sub, err)
 		return lease.Args{}, cfg, failed, false
 	}
-	largs := lease.Args{For: f.bid, Urgent: f.urgent, Why: f.why, All: f.all, With: f.with}
+	largs := lease.Args{For: f.bid, Urgent: f.urgent, Why: f.why, All: f.all, Force: f.force, With: f.with}
 	if sub != "status" || !f.all {
 		key, code := leaseKey(sub, f, cfg, env, stdout, stderr)
 		if key == "" {
@@ -635,30 +658,55 @@ func printLease(sub string, f leaseFlags, r lease.Reply, branch string, env []st
 		fmt.Fprintf(stdout, "left the queue for %s\n", s.Checkout)
 	case lease.ResultReleased:
 		printHandOnNeedsAdopt(stdout, s.Checkout, r)
+	case lease.ResultTakenOver:
+		fmt.Fprintf(stdout, "took over %s from %s (needs-adopt; backup %s)\n", s.Checkout, r.From, s.BackupRef)
+		for _, skipped := range r.Skipped {
+			fmt.Fprintf(stdout, "skipped gone waiter: %s\n", skipped)
+		}
+		switch r.Granted {
+		case "":
+			fmt.Fprintln(stdout, "next: run 'agentbus lease adopt' (then 'agentbus lease resume' to free it)")
+		case lease.UserHolder:
+			fmt.Fprintln(stdout, "granted to user (needs-adopt); run 'agentbus lease adopt'")
+		default:
+			fmt.Fprintf(stdout, "granted to %s (needs-adopt)\n", r.Granted)
+		}
 	}
 	return 0
 }
 
 // statusJSON is the status --json shape: the stable lease.Status plus
-// the daemon's effective lease_takeover, "log" or "on".
+// the daemon's effective lease_takeover ("log" or "on") and optional
+// takeover_blocked diagnostic when overdue/dead.
 type statusJSON struct {
 	lease.Status
-	Takeover lease.TakeoverMode `json:"takeover,omitempty"`
+	Takeover        lease.TakeoverMode `json:"takeover,omitempty"`
+	TakeoverBlocked string             `json:"takeover_blocked,omitempty"` //nolint:tagliatelle // stable status shape
 }
 
 // printStatusReply prints status: one object for a checkout, an array
 // for --all, or text. Each object carries the takeover mode; text ends
 // with it.
 func printStatusReply(f leaseFlags, r lease.Reply, env []string, stdout io.Writer) {
+	now := replyNow(r)
 	switch {
 	case f.jsonOut && f.all:
 		out := make([]statusJSON, 0, len(r.Leases))
 		for _, s := range r.Leases {
-			out = append(out, statusJSON{Status: s, Takeover: r.Takeover})
+			out = append(out, statusJSON{
+				Status:          s,
+				Takeover:        r.Takeover,
+				TakeoverBlocked: lease.TakeoverBlockedReason(s, r.Takeover, now),
+			})
 		}
 		writeJSON(stdout, out)
 	case f.jsonOut:
-		writeJSON(stdout, statusJSON{Status: r.Leases[0], Takeover: r.Takeover})
+		s := r.Leases[0]
+		writeJSON(stdout, statusJSON{
+			Status:          s,
+			Takeover:        r.Takeover,
+			TakeoverBlocked: lease.TakeoverBlockedReason(s, r.Takeover, now),
+		})
 	default:
 		printStatusText(r, env, stdout)
 		if r.Takeover != "" {
@@ -726,6 +774,9 @@ func holderLine(h *lease.HolderView, now time.Time) string {
 	}
 	if h.Pane != "" {
 		line += ", pane " + string(h.Pane)
+		if h.PaneDetail != "" {
+			line += " (" + h.PaneDetail + ")"
+		}
 	}
 	if h.Why != "" {
 		line += ", why: " + h.Why
@@ -749,10 +800,13 @@ func who(handle, name string) string {
 	return name + " (" + handle + ")"
 }
 
-func printStatus(w io.Writer, s lease.Status, now time.Time) {
+func printStatus(w io.Writer, s lease.Status, now time.Time, mode lease.TakeoverMode) {
 	fmt.Fprintf(w, "%s: %s\n", s.Checkout, s.State)
 	if h := s.Holder; h != nil {
 		fmt.Fprintln(w, holderLine(h, now))
+	}
+	if reason := lease.TakeoverBlockedReason(s, mode, now); reason != "" {
+		fmt.Fprintf(w, "takeover blocked: %s\n", reason)
 	}
 	if s.BackupRef != "" {
 		fmt.Fprintf(w, "backup: %s\n", s.BackupRef)

@@ -99,11 +99,11 @@ func CheckInText(checkout string) string {
 }
 
 // Watched lists the agent holders whose pane state Observe needs: those
-// with a waiter queued, and those past their deadline who have not been
-// checked in on yet. A releasing holder counts as held. An adopter of a
-// needs-adopt checkout is watched while someone waits, in case its pane
-// goes gone. The user and a job are never watched, and a holder marked for
-// takeover only while someone still waits.
+// with a waiter queued, and those past their deadline (so an overdue
+// holder can be checked in on once and reclaimed if its pane goes gone).
+// A releasing holder counts as held. An adopter of a needs-adopt
+// checkout is watched while someone waits, in case its pane goes gone.
+// The user and a job are never watched.
 func (t *Table) Watched() []Watch {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -115,12 +115,15 @@ func (t *Table) Watched() []Watch {
 			continue
 		}
 		waiting := len(rec.Queue) > 0
+		overdue := !h.Deadline.IsZero() && !now.Before(h.Deadline)
 		watch := false
 		switch {
-		case rec.State == StateNeedsAdopt, !h.TakeoverAt.IsZero():
+		case rec.State == StateNeedsAdopt:
 			watch = waiting && takeable(rec.State)
+		case !h.TakeoverAt.IsZero():
+			watch = (waiting || overdue) && takeable(rec.State)
 		case active(rec.State):
-			watch = waiting || (!now.Before(h.Deadline) && h.CheckedIn.IsZero())
+			watch = waiting || overdue
 		}
 		if watch {
 			out = append(out, Watch{Checkout: k, Holder: h.Handle})
@@ -186,9 +189,10 @@ func (t *Table) Observe(w Watch, p Pane, tm Timing) (Decision, error) {
 func softDeadline(rec *record, checkout string, p Pane, tm Timing, now time.Time) (Decision, []eventlog.Event) {
 	h := rec.Holder
 	waiting := len(rec.Queue) > 0
+	overdue := !h.Deadline.IsZero() && !now.Before(h.Deadline)
 	switch {
 	case !h.TakeoverAt.IsZero() && tm.Takeover == TakeoverOn:
-		if waiting {
+		if waiting || overdue {
 			return Decision{TakeOver: "takeover pending since " + h.TakeoverAt.Format(time.RFC3339)}, nil
 		}
 		return Decision{}, nil
@@ -198,21 +202,63 @@ func softDeadline(rec *record, checkout string, p Pane, tm Timing, now time.Time
 		}
 		return Decision{}, nil
 	}
-	if p == PaneGone && waiting {
+	if p == PaneGone && (waiting || overdue) {
 		return Decision{TakeOver: "pane gone"}, nil
 	}
-	if now.Before(h.Deadline) {
+	if !overdue {
 		return Decision{}, nil
 	}
 	o := &observation{h: h, checkout: checkout, now: now, tm: tm}
 	if h.CheckedIn.IsZero() {
 		o.checkIn("bid ended at " + h.Deadline.Format(time.RFC3339))
 	}
-	// With nobody waiting: one check-in, then leave the holder be.
+	// With nobody waiting: one check-in, then leave a live holder be
+	// (an overdue gone pane is reclaimed above).
 	if waiting {
 		o.pane(p)
 	}
 	return o.d, o.events
+}
+
+// TakeoverBlockedReason explains why automatic takeover has not
+// reclaimed an overdue or dead-pane lease, or returns "" when takeover
+// is not blocked.
+func TakeoverBlockedReason(s Status, mode TakeoverMode, now time.Time) string {
+	if s.Holder == nil || !IsPaneHolder(s.Holder.Handle) {
+		return ""
+	}
+	if s.State != StateHeld && s.State != StateReleasing {
+		return ""
+	}
+	if s.Holder.Pane == PaneBusy {
+		return ""
+	}
+	overdue := Overdue(s.Holder.Deadline, now) != ""
+	gone := s.Holder.Pane == PaneGone
+	if !overdue && !gone {
+		return ""
+	}
+	var reasons []string
+	if mode != TakeoverOn {
+		reasons = append(reasons, `lease_takeover=log (logging only; set lease_takeover = "on" or run 'agentbus lease takeover')`)
+	}
+	switch s.Holder.Pane {
+	case PaneUnknown:
+		if s.Holder.PaneDetail != "" {
+			reasons = append(reasons, "pane unknown ("+s.Holder.PaneDetail+")")
+		} else {
+			reasons = append(reasons, "pane unknown")
+		}
+	case PaneIdle:
+		if len(s.Queue) == 0 {
+			reasons = append(reasons, "0 queued (idle holder is only taken over when a waiter is queued)")
+		}
+	case PaneGone:
+		if !overdue && len(s.Queue) == 0 {
+			reasons = append(reasons, "0 queued (gone pane before deadline is only taken over when a waiter is queued)")
+		}
+	}
+	return strings.Join(reasons, "; ")
 }
 
 // wouldTakeOver is the event for a takeover that lease_takeover "log"
