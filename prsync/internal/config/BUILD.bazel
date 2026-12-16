@@ -11,6 +11,7 @@ go_library(
         "parse.go",
         "policy.go",
         "scope.go",
+        "team_request.go",
     ],
     importpath = "github.com/chorong-sh/chorong/prsync/internal/config",
     visibility = ["//prsync:__subpackages__"],
@@ -30,6 +31,7 @@ go_test(
         "opentabs_test.go",
         "policy_test.go",
         "scope_test.go",
+        "team_request_test.go",
     ],
     embed = [":go_default_library"],
 )

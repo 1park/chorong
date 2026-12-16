@@ -88,6 +88,7 @@ type Candidate struct {
 	Number       int
 	PR           *scan.PR
 	MainReview   *scan.MainReview
+	TeamRequest  *TeamRequestTarget
 	forceCatchup bool
 }
 
@@ -202,7 +203,7 @@ func autoCatchupRequest(req Request, cfg config.Config) Request {
 }
 
 func shouldFollowUpCatchup(c Candidate, cfg config.Config, req Request, item Item, dry bool) bool {
-	if req.CIFix || req.Rebase || req.Merge || req.Job != nil || c.forceCatchup || c.MainReview != nil {
+	if req.CIFix || req.Rebase || req.Merge || req.Job != nil || c.forceCatchup || c.MainReview != nil || c.TeamRequest != nil {
 		return false
 	}
 	if c.PR == nil || !c.PR.Unaddressed || !needsAutoCatchup(*c.PR, cfg) || !autoCatchupEnabled(cfg) {
@@ -262,6 +263,9 @@ func Evaluate(c Candidate, cfg config.Config, st State, req Request, now time.Ti
 }
 
 func candidateKind(c Candidate, cfg config.Config, req Request) string {
+	if c.TeamRequest != nil {
+		return KindTeamRequest
+	}
 	if c.MainReview != nil {
 		return KindMainReview
 	}
@@ -400,6 +404,8 @@ func dedupeAction(st State, key string, pr scan.PR, kind, reviewID string, force
 			return ActionSkippedDeduped, fmt.Sprintf("main_review %s recorded at %s", reviewID, at)
 		}
 		return "", ""
+	case KindTeamRequest:
+		return "", ""
 	case KindRebase, KindMerge:
 		if action, detail, bypassRound := catchupDedupe(st, key, pr, kind, now, cfg); action != "" || bypassRound {
 			return action, detail
@@ -522,6 +528,19 @@ func ciFixIncomplete(status string) bool {
 // dedupe state and stops the batch so a re-run can retry the same comment
 // after the user answers.
 func Run(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, now time.Time) (Document, error) {
+	cands, err := Candidates(req.Doc, req.PRs)
+	if err != nil {
+		return Document{
+			GeneratedAt: now.UTC().Format(time.RFC3339),
+			DryRun:      cfg.DryRun,
+			Results:     []Item{},
+		}, err
+	}
+	cands = expandMainReviewCandidates(cands, cfg, req)
+	return runWithCandidates(ctx, h, store, cfg, req, cands, now)
+}
+
+func runWithCandidates(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req Request, cands []Candidate, now time.Time) (Document, error) {
 	doc := Document{
 		GeneratedAt: now.UTC().Format(time.RFC3339),
 		DryRun:      cfg.DryRun,
@@ -535,19 +554,15 @@ func Run(ctx context.Context, h Herdr, store StateStore, cfg config.Config, req 
 			return doc, fmt.Errorf("%w: %s: %s", ErrLeaseRequired, key, reason)
 		}
 	}
-	cands, err := Candidates(req.Doc, req.PRs)
-	if err != nil {
-		return doc, err
-	}
-	cands = expandMainReviewCandidates(cands, cfg, req)
 	if req.Held == nil && cfg.DispatchHoldFile != "" {
 		req.Held = LoadHoldFile(ctx, cfg.DispatchHoldFile)
 	}
 	if cfg.DryRun {
-		doc, err = runDry(ctx, h, store, cfg, req, cands, doc, now)
-	} else {
-		doc, err = runLive(ctx, h, store, cfg, req, now, cands, doc)
+		doc, err := runDry(ctx, h, store, cfg, req, cands, doc, now)
+		labelKinds(&doc, cands, cfg, req)
+		return doc, err
 	}
+	doc, err := runLive(ctx, h, store, cfg, req, now, cands, doc)
 	labelKinds(&doc, cands, cfg, req)
 	return doc, err
 }
@@ -882,6 +897,9 @@ func recordDispatch(st State, c Candidate, cfg config.Config, req Request, now t
 	case KindMainReview:
 		st.RecordMainReview(key, candidateReviewID(c), now)
 		return
+	case KindTeamRequest:
+		st.RecordTeamRequest(key, c.PR.HeadSHA, now)
+		return
 	case KindCIFix:
 		st.RecordCIFix(key, c.PR.HeadSHA, now)
 	case KindRebase:
@@ -903,7 +921,8 @@ func sendPrompt(ctx context.Context, h Herdr, cfg config.Config, c Candidate, re
 	pane := *pr.Tab.PaneID
 	item := Item{Repo: c.Repo, Number: c.Number, Machine: pr.Tab.Machine, ReviewID: candidateReviewID(c)}
 	var rendered string
-	if c.MainReview != nil {
+	switch {
+	case c.MainReview != nil:
 		bodyPath, err := writeMainReviewBodyFile(cfg, pr, *c.MainReview)
 		if err != nil {
 			item.Action = ActionFailed
@@ -911,7 +930,9 @@ func sendPrompt(ctx context.Context, h Herdr, cfg config.Config, c Candidate, re
 			return item
 		}
 		rendered = renderCandidatePrompt(cfg, req, c, bodyPath)
-	} else {
+	case c.TeamRequest != nil:
+		rendered = renderCandidatePrompt(cfg, req, c, "")
+	default:
 		rendered = renderPrompt(cfg, req, pr)
 	}
 	h, err := tabHerdr(h, req, *pr.Tab)
@@ -1238,6 +1259,13 @@ func evaluateDry(c Candidate, cfg config.Config, st State, req Request, now time
 
 func renderCandidatePrompt(cfg config.Config, req Request, c Candidate, bodyPath string) string {
 	pr := *c.PR
+	if c.TeamRequest != nil {
+		body := applyLeaseInstruction(c.TeamRequest.Prompt, pr, cfg)
+		if cfg.PromptSuffix == "" {
+			return body
+		}
+		return body + "\n\n" + cfg.PromptSuffix
+	}
 	if c.MainReview == nil {
 		return renderPrompt(cfg, req, pr)
 	}

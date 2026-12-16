@@ -261,6 +261,18 @@ type Config struct {
 	MainReviewIgnorePatterns []*regexp.Regexp
 	// MainReviewPromptTemplate is the prompt rendered for main_review items.
 	MainReviewPromptTemplate string
+	// TeamRequestDispatch is off (default), dry-run, or auto. When dry-run or
+	// auto, each round evaluates open PRs for pending review requests from
+	// TeamRequestTeams and prompts the PR's tab using TeamRequestPromptTemplate.
+	TeamRequestDispatch string
+	// TeamRequestTeams lists org/slug teams that trigger a team-request dispatch
+	// while pending in a PR's reviewRequests.
+	TeamRequestTeams []string
+	// TeamRequestPromptTemplate is a Go text/template rendered for team-request
+	// dispatches. Required when TeamRequestDispatch is dry-run or auto.
+	TeamRequestPromptTemplate string
+	// TeamRequestOnce is head (default, once per head SHA) or pr (once per PR).
+	TeamRequestOnce string
 	// PromptSuffix is appended after a blank line to every rendered dispatch
 	// prompt. Empty leaves prompts unchanged. It is not part of dedupe.
 	PromptSuffix string
@@ -506,6 +518,8 @@ func Defaults() Config {
 		DispatchMainReviews:       DispatchMainReviewsOff,
 		MainReviewStates:          slices.Clone(defaultMainReviewStates),
 		MainReviewPromptTemplate:  defaultMainReviewPromptTemplate,
+		TeamRequestDispatch:       PolicyOff,
+		TeamRequestOnce:           TeamRequestOnceHead,
 		CIFixPromptTemplate:       defaultCIFixPromptTemplate,
 		DispatchMaxParallel:       1,
 		DispatchLeaseInstruction:  defaultDispatchLeaseInstruction,
@@ -739,7 +753,10 @@ func validateDispatchPromptOptions(c Config) error {
 	if c.DispatchThreads != DispatchThreadsUnaddressed && c.DispatchThreads != DispatchThreadsUnresolved {
 		return &KeyError{Key: "dispatch_threads", Reason: fmt.Sprintf("invalid value %q", c.DispatchThreads)}
 	}
-	return validateMainReview(c)
+	if err := validateMainReview(c); err != nil {
+		return err
+	}
+	return validateTeamRequest(c)
 }
 
 func validateWaive(c Config) error {
@@ -970,6 +987,8 @@ func applyExtraKey(cfg *Config, key, val string) error {
 		return nil
 	case key == "dispatch_main_reviews" || strings.HasPrefix(key, "main_review_"):
 		return applyMainReviewKey(cfg, key, val)
+	case strings.HasPrefix(key, "team_request_"):
+		return applyTeamRequestKey(cfg, key, val)
 	case strings.HasPrefix(key, "loop_"):
 		return applyLoopKey(cfg, key, val)
 	case strings.HasPrefix(key, "waive_"):

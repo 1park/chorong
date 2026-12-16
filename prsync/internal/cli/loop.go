@@ -225,8 +225,10 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 			finalizeLoopRound(ctx, exec, cfg, held, &res)
 			return res
 		}
+		var inboxDoc *dispatch.Document
 		if cfg.Policy.CIFix != config.PolicyOff {
-			inboxDoc, inboxErr := processCIFixInboxWithDocDedupe(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out), deduper, "prsync loop", held)
+			var inboxErr error
+			inboxDoc, inboxErr = processCIFixInboxWithDocDedupe(ctx, exec, cfg, scanDoc, nil, false, dispatchedPRSet(out), deduper, "prsync loop", held)
 			if inboxDoc != nil && len(inboxDoc.Results) > 0 {
 				res.CIFixInbox = inboxDoc.Results
 			}
@@ -239,6 +241,30 @@ func cliLoopRunner(exec executor.Executor) loop.RoundRunner {
 					res.RateLimitReset = resolveRateLimitReset(ctx, exec, cfg, inboxErr, time.Now().UTC())
 				}
 				res.Err = inboxErr.Error()
+			}
+		}
+		if res.FatalErr == nil && cfg.TeamRequestDispatch != config.PolicyOff {
+			skipPRs := roundDispatchedPRSet(cfg.DryRun, out, inboxDoc)
+			teamDoc, teamErr := processTeamRequestsWithDoc(ctx, exec, cfg, scanDoc, skipPRs, deduper, "prsync loop", held)
+			if len(teamDoc.Decisions) > 0 {
+				res.TeamRequest = teamDoc.Decisions
+			}
+			if teamDoc.BlockedLeaseHolder != nil && res.BlockedLeaseHolder == nil {
+				res.BlockedLeaseHolder = teamDoc.BlockedLeaseHolder
+			}
+			if teamErr != nil {
+				if errors.Is(teamErr, dispatch.ErrLeaseRequired) {
+					res.FatalErr = dispatchExit(teamErr, cfg)
+				}
+				if gh.IsRateLimited(teamErr) {
+					res.RateLimited = true
+					res.RateLimitReset = resolveRateLimitReset(ctx, exec, cfg, teamErr, time.Now().UTC())
+				}
+				if res.Err != "" {
+					res.Err += "; " + teamErr.Error()
+				} else {
+					res.Err = teamErr.Error()
+				}
 			}
 		}
 		if cfg.Policy.BotRereview != config.PolicyOff {
@@ -387,19 +413,67 @@ func runLoopBotRereview(ctx context.Context, exec executor.Executor, cfg config.
 	return doc.Decisions, nil
 }
 
-func dispatchedPRSet(doc *dispatch.Document) map[string]bool {
-	if doc == nil {
-		return nil
-	}
-	var out map[string]bool
-	for _, r := range doc.Results {
-		switch r.Action {
-		case dispatch.ActionDispatched, dispatch.ActionDispatchedTimeout,
-			dispatch.ActionDispatchedBlocked, dispatch.ActionOpenedTabAndDispatched:
-			if out == nil {
-				out = make(map[string]bool)
+func processTeamRequestsWithDoc(
+	ctx context.Context,
+	exec executor.Executor,
+	cfg config.Config,
+	doc scan.Document,
+	skipPRs map[string]bool,
+	roundDedupe dispatch.RoundDeduper,
+	processName string,
+	held *dispatch.HoldSet,
+) (dispatch.TeamRequestDocument, error) {
+	h := herdr.NewClient(exec, cfg.HerdrBin)
+	ctx = withGateProbes(ctx, exec, cfg, h)
+	opts := dispatch.TeamRequestOptions{
+		Doc:         doc,
+		SkipPRs:     skipPRs,
+		RunnerPane:  h.RunnerPane(ctx),
+		Ledger:      &ledger.Store{Path: cfg.ResolvedLedgerFile()},
+		Guard:       dispatch.ExecGuardRunner{Exec: exec},
+		RoundDedupe: roundDedupe,
+		ProcessName: processName,
+		Held:        held,
+		Remote:      func(machine string) dispatch.Herdr { return machineHerdr(exec, cfg, machine) },
+		Opener: func(machine string) dispatch.TabOpener {
+			if machine == "" {
+				return h
 			}
-			out[fmt.Sprintf("%s#%d", r.Repo, r.Number)] = true
+			return machineHerdr(exec, cfg, machine)
+		},
+	}
+	if cfg.WakeBeforePrompt == "auto" {
+		opts.Waker = promptWaker(exec)
+	}
+	out, err := dispatch.RunTeamRequests(ctx, h, dispatch.FileStore{Path: cfg.StateFile, Scope: cfg.TabMachine}, cfg, opts, time.Now())
+	return out, err //nolint:wrapcheck // caller classifies dispatch errors
+}
+
+func dispatchedPRSet(doc *dispatch.Document) map[string]bool {
+	return roundDispatchedPRSet(false, doc)
+}
+
+func roundDispatchedPRSet(dryRun bool, docs ...*dispatch.Document) map[string]bool {
+	var out map[string]bool
+	for _, doc := range docs {
+		if doc == nil {
+			continue
+		}
+		for _, r := range doc.Results {
+			matched := false
+			switch r.Action {
+			case dispatch.ActionDispatched, dispatch.ActionDispatchedTimeout,
+				dispatch.ActionDispatchedBlocked, dispatch.ActionOpenedTabAndDispatched:
+				matched = true
+			case dispatch.ActionWouldDispatch, dispatch.ActionWouldOpenTab:
+				matched = dryRun
+			}
+			if matched {
+				if out == nil {
+					out = make(map[string]bool)
+				}
+				out[fmt.Sprintf("%s#%d", r.Repo, r.Number)] = true
+			}
 		}
 	}
 	return out

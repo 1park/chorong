@@ -87,6 +87,7 @@ const (
 	KindCIFix         = "ci-fix"
 	KindMergeQueueFix = "merge-queue-fix"
 	KindMainReview    = "main_review"
+	KindTeamRequest   = "team-request"
 )
 
 // Document is the outbound dispatch JSON document.
@@ -116,7 +117,7 @@ type Item struct {
 	Number int    `json:"number"`
 	Action string `json:"action"`
 	// Kind is the prompt kind: comment, rebase, merge, ci-fix,
-	// merge-queue-fix, or main_review. Every dispatch result sets it; comment results omit it.
+	// merge-queue-fix, main_review, or team-request. Every dispatch result sets it; comment results omit it.
 	Kind string `json:"kind,omitempty"`
 	// ReviewID is the review or comment node ID for a main_review item.
 	ReviewID string `json:"review_id,omitempty"` //nolint:tagliatelle // outbound contract

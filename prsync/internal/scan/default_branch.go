@@ -64,3 +64,23 @@ func (l *defaultBranchLookup) fetch(ctx context.Context, client GH, repo string)
 func (l *defaultBranchLookup) report(ctx context.Context) {
 	runlog.FromContext(ctx).Info(fmt.Sprintf("scan: default branch %d hits/%d calls", l.count.hits, l.count.calls))
 }
+
+// IsStacked reports whether pr targets a branch other than the repository's
+// default branch (falling back to defaultBranches when DefaultBranch is empty).
+func IsStacked(pr PR, defaultBranches []string) bool {
+	if pr.Base == "" {
+		return false
+	}
+	if pr.DefaultBranch != "" {
+		return pr.Base != pr.DefaultBranch
+	}
+	if len(defaultBranches) == 0 {
+		return false
+	}
+	for _, b := range defaultBranches {
+		if pr.Base == b {
+			return false
+		}
+	}
+	return true
+}

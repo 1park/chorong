@@ -212,3 +212,28 @@ func TestRunTargetsPopulatesDefaultBranchOncePerRepo(t *testing.T) {
 		t.Fatalf("defaultBranchCalls = %d, want 1", g.defaultBranchCalls["acme/widgets"])
 	}
 }
+
+func TestIsStacked(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		pr              PR
+		defaultBranches []string
+		want            bool
+	}{
+		{name: "empty base", pr: PR{Base: "", DefaultBranch: "main"}, defaultBranches: []string{"main"}, want: false},
+		{name: "matches default branch", pr: PR{Base: "trunk", DefaultBranch: "trunk"}, defaultBranches: []string{"main"}, want: false},
+		{name: "differs from default branch", pr: PR{Base: "feat-parent", DefaultBranch: "trunk"}, defaultBranches: []string{"main"}, want: true},
+		{name: "fallback default branch matches", pr: PR{Base: "main"}, defaultBranches: []string{"main", "master"}, want: false},
+		{name: "fallback default branch stacked", pr: PR{Base: "feat-parent"}, defaultBranches: []string{"main", "master"}, want: true},
+		{name: "no default branch info", pr: PR{Base: "feat-parent"}, defaultBranches: nil, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsStacked(tc.pr, tc.defaultBranches); got != tc.want {
+				t.Fatalf("IsStacked(%+v, %v) = %v, want %v", tc.pr, tc.defaultBranches, got, tc.want)
+			}
+		})
+	}
+}

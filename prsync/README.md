@@ -210,6 +210,10 @@ are `KEY=VALUE`. A `#` starts a comment. Unknown keys are ignored.
 | `bot_rereview`             | `off`           | `off` / `dry-run` / `auto` (`maintain` and `loop`) to request bot re-review once per head when its threads are resolved. |
 | `bot_rereview_login`       | empty           | Bot GitHub login (required when `bot_rereview` is `dry-run` or `auto`). |
 | `bot_rereview_body`        | empty           | Comment body posted to ask the bot to review again (required when `bot_rereview` is `dry-run` or `auto`). |
+| `team_request_dispatch`    | `off`           | `off` / `dry-run` / `auto` (`loop`) to prompt a PR's tab when a configured reviewer team is requested. |
+| `team_request_teams`       | empty           | Comma-separated `org/slug` teams that trigger `team-request` dispatches (required when on). |
+| `team_request_prompt_template` | empty       | Inline or `@/path` Go `text/template` for `team-request` prompts (required when on). |
+| `team_request_once`        | `head`          | `head` (once per head SHA) or `pr` (once per PR) ledger dedupe for `team-request`. |
 | `loop_pre_round_cmd`       | empty           | Optional argv gate command run before each `loop` round's dispatches; non-zero scans, dispatches nothing, and pauses. |
 | `loop_pre_round_timeout`   | `30s`           | Timeout for `loop_pre_round_cmd` (timeouts and exec errors count as gated). |
 | `loop_gate_pause`          | `5m`            | Default `loop` pause when gated without `retry_after=`; `SIGUSR1` or `loop_wake_agentbus_name` wakes early. |

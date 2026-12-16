@@ -57,34 +57,35 @@ func (realSleeper) Sleep(ctx context.Context, d time.Duration) error {
 
 // RoundResult captures the outcome of one scan+dispatch round in loop mode.
 type RoundResult struct {
-	Round              int                          `json:"round"`
-	StartedAt          time.Time                    `json:"started_at"` //nolint:tagliatelle // outbound contract
-	EndedAt            time.Time                    `json:"ended_at"`   //nolint:tagliatelle // outbound contract
-	Scan               scan.Document                `json:"-"`
-	Scanned            int                          `json:"scanned"`
-	Gated              bool                         `json:"gated,omitempty"`
-	GateReason         string                       `json:"gate_reason,omitempty"` //nolint:tagliatelle // outbound contract
-	GateChecked        bool                         `json:"-"`
-	GatePause          time.Duration                `json:"-"`
-	RateLimited        bool                         `json:"rate_limited,omitempty"`     //nolint:tagliatelle // outbound contract
-	RateLimitReset     time.Time                    `json:"rate_limit_reset,omitempty"` //nolint:tagliatelle // outbound contract
-	Dispatch           dispatch.Document            `json:"dispatch"`
-	CIFixInbox         []dispatch.Item              `json:"ci_fix_inbox,omitempty"` //nolint:tagliatelle // outbound contract
-	BotRereview        []policy.Decision            `json:"bot_rereview,omitempty"` //nolint:tagliatelle // outbound contract
-	RereviewPreview    []policy.Decision            `json:"-"`
-	BlockedLeaseHolder *dispatch.BlockedLeaseHolder `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // outbound contract
-	HeldPRs            []dispatch.HeldPR            `json:"held_prs,omitempty"`             //nolint:tagliatelle // outbound contract
-	NeedsJudgment      []JudgmentItem               `json:"needs_judgment"`                 //nolint:tagliatelle // outbound contract
-	NeedsJudgmentCount int                          `json:"needs_judgment_count"`           //nolint:tagliatelle // outbound contract
-	Dispatches         map[string]map[string]int    `json:"dispatches"`
-	Skips              map[string]int               `json:"skips"`
-	Errors             []string                     `json:"errors"`
-	NextPause          string                       `json:"next_pause"`                  //nolint:tagliatelle // outbound contract
-	NextPauseKind      string                       `json:"next_pause_kind,omitempty"`   //nolint:tagliatelle // outbound contract
-	NextPauseReason    string                       `json:"next_pause_reason,omitempty"` //nolint:tagliatelle // outbound contract
-	NextPauseUntil     *time.Time                   `json:"next_pause_until,omitempty"`  //nolint:tagliatelle // outbound contract
-	Err                string                       `json:"error,omitempty"`
-	FatalErr           error                        `json:"-"`
+	Round              int                            `json:"round"`
+	StartedAt          time.Time                      `json:"started_at"` //nolint:tagliatelle // outbound contract
+	EndedAt            time.Time                      `json:"ended_at"`   //nolint:tagliatelle // outbound contract
+	Scan               scan.Document                  `json:"-"`
+	Scanned            int                            `json:"scanned"`
+	Gated              bool                           `json:"gated,omitempty"`
+	GateReason         string                         `json:"gate_reason,omitempty"` //nolint:tagliatelle // outbound contract
+	GateChecked        bool                           `json:"-"`
+	GatePause          time.Duration                  `json:"-"`
+	RateLimited        bool                           `json:"rate_limited,omitempty"`     //nolint:tagliatelle // outbound contract
+	RateLimitReset     time.Time                      `json:"rate_limit_reset,omitempty"` //nolint:tagliatelle // outbound contract
+	Dispatch           dispatch.Document              `json:"dispatch"`
+	CIFixInbox         []dispatch.Item                `json:"ci_fix_inbox,omitempty"` //nolint:tagliatelle // outbound contract
+	BotRereview        []policy.Decision              `json:"bot_rereview,omitempty"` //nolint:tagliatelle // outbound contract
+	TeamRequest        []dispatch.TeamRequestDecision `json:"team_request,omitempty"` //nolint:tagliatelle // outbound contract
+	RereviewPreview    []policy.Decision              `json:"-"`
+	BlockedLeaseHolder *dispatch.BlockedLeaseHolder   `json:"blocked_lease_holder,omitempty"` //nolint:tagliatelle // outbound contract
+	HeldPRs            []dispatch.HeldPR              `json:"held_prs,omitempty"`             //nolint:tagliatelle // outbound contract
+	NeedsJudgment      []JudgmentItem                 `json:"needs_judgment"`                 //nolint:tagliatelle // outbound contract
+	NeedsJudgmentCount int                            `json:"needs_judgment_count"`           //nolint:tagliatelle // outbound contract
+	Dispatches         map[string]map[string]int      `json:"dispatches"`
+	Skips              map[string]int                 `json:"skips"`
+	Errors             []string                       `json:"errors"`
+	NextPause          string                         `json:"next_pause"`                  //nolint:tagliatelle // outbound contract
+	NextPauseKind      string                         `json:"next_pause_kind,omitempty"`   //nolint:tagliatelle // outbound contract
+	NextPauseReason    string                         `json:"next_pause_reason,omitempty"` //nolint:tagliatelle // outbound contract
+	NextPauseUntil     *time.Time                     `json:"next_pause_until,omitempty"`  //nolint:tagliatelle // outbound contract
+	Err                string                         `json:"error,omitempty"`
+	FatalErr           error                          `json:"-"`
 }
 
 // DispatchCount returns the total number of dispatches across all kinds and outcomes.
@@ -408,6 +409,11 @@ func roundDispatched(res RoundResult) bool {
 	}
 	for _, d := range res.BotRereview {
 		if d.Decision == policy.DecisionDispatch || (dryRun && d.Decision == policy.DecisionDryRun) {
+			return true
+		}
+	}
+	for _, d := range res.TeamRequest {
+		if d.Decision == dispatch.TeamRequestDecisionDispatch || (dryRun && d.Decision == dispatch.TeamRequestDecisionDryRun) {
 			return true
 		}
 	}

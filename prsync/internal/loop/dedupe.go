@@ -67,7 +67,7 @@ func NormalizeJobKind(kind string) string {
 // last comment id, and head SHA. It returns "" when no identifying state is present.
 func RoundDedupeKey(pr scan.PR, kind string) string {
 	jobKind := NormalizeJobKind(kind)
-	if jobKind == dispatch.KindMainReview {
+	if jobKind == dispatch.KindMainReview || jobKind == dispatch.KindTeamRequest {
 		return ""
 	}
 	prID := fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
@@ -95,7 +95,7 @@ func (d *RoundDeduper) Deduped(pr scan.PR, kind string) (bool, string) {
 		return false, ""
 	}
 	jobKind := NormalizeJobKind(kind)
-	if jobKind == dispatch.KindMainReview {
+	if jobKind == dispatch.KindMainReview || jobKind == dispatch.KindTeamRequest {
 		return false, ""
 	}
 	slot := dedupeSlot{pr: fmt.Sprintf("%s#%d", pr.Repo, pr.Number), kind: jobKind}

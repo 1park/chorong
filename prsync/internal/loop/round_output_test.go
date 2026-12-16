@@ -455,3 +455,73 @@ func TestLoopRoundOutputReportsMainReviewDispatchesAndSkips(t *testing.T) {
 		t.Errorf("dispatch.results = %+v", got.Dispatch.Results)
 	}
 }
+
+func TestLoopRoundOutputReportsTeamRequestDispatchesAndSkips(t *testing.T) {
+	t.Parallel()
+
+	cfg := testCfg(t, "team-request-json.config")
+	cfg.LoopQuietPause = 5 * time.Minute
+	clk := &fakeClock{now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	slp := &fakeSleeper{clock: clk}
+
+	var stdout bytes.Buffer
+	runner := RoundFunc(func(_ context.Context, _ config.Config, round int) RoundResult {
+		clk.Advance(time.Second)
+		if round == 1 {
+			return RoundResult{
+				Scanned: 4,
+				TeamRequest: []dispatch.TeamRequestDecision{
+					{PR: "acme/widgets#1", Repo: "acme/widgets", Number: 1, HeadSHA: "h1", Kind: dispatch.KindTeamRequest, Mode: config.PolicyAuto, Team: "acme/security", Decision: dispatch.TeamRequestDecisionDispatch, Outcome: "dispatched"},
+					{PR: "acme/widgets#2", Repo: "acme/widgets", Number: 2, HeadSHA: "h2", Kind: dispatch.KindTeamRequest, Mode: config.PolicyAuto, Team: "acme/security", Decision: dispatch.TeamRequestDecisionSkip, Reason: "already_sent_for_head"},
+					{PR: "acme/widgets#3", Repo: "acme/widgets", Number: 3, HeadSHA: "h3", Kind: dispatch.KindTeamRequest, Mode: config.PolicyAuto, Decision: dispatch.TeamRequestDecisionSkip, Reason: "no_team_request"},
+					{PR: "acme/widgets#4", Repo: "acme/widgets", Number: 4, HeadSHA: "h4", Kind: dispatch.KindTeamRequest, Mode: config.PolicyAuto, Team: "acme/security", Decision: dispatch.TeamRequestDecisionError, Reason: "send_failed", Detail: "pane vanished"},
+				},
+			}
+		}
+		return RoundResult{
+			Scanned: 1,
+			TeamRequest: []dispatch.TeamRequestDecision{
+				{PR: "acme/widgets#1", Repo: "acme/widgets", Number: 1, HeadSHA: "h1", Kind: dispatch.KindTeamRequest, Mode: config.PolicyDryRun, Team: "acme/security", Decision: dispatch.TeamRequestDecisionDryRun, Outcome: "dry-run"},
+			},
+		}
+	})
+
+	if err := Run(context.Background(), cfg, runner, Options{
+		MaxRounds:         2,
+		Pause:             30 * time.Second,
+		HeartbeatInterval: time.Hour,
+		Clock:             clk,
+		Sleeper:           slp,
+		Stdout:            &stdout,
+	}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("lines = %d, want 2:\n%s", len(lines), stdout.String())
+	}
+	var r1, r2 RoundResult
+	if err := json.Unmarshal([]byte(lines[0]), &r1); err != nil {
+		t.Fatalf("decode round 1: %v", err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &r2); err != nil {
+		t.Fatalf("decode round 2: %v", err)
+	}
+	if r1.Dispatches[dispatch.KindTeamRequest]["dispatched"] != 1 || r1.Dispatches[dispatch.KindTeamRequest]["error"] != 1 {
+		t.Errorf("round 1 dispatches = %+v", r1.Dispatches)
+	}
+	if r1.Skips["already_sent_for_head"] != 1 || r1.Skips["no_team_request"] != 1 {
+		t.Errorf("round 1 skips = %+v", r1.Skips)
+	}
+	if len(r1.Errors) != 1 || r1.Errors[0] != "acme/widgets#4 team-request: pane vanished" {
+		t.Errorf("round 1 errors = %+v", r1.Errors)
+	}
+	// Round 1 had a live dispatch, so it uses normal pause (30s) rather than quiet pause (5m).
+	if r1.NextPauseKind != pauseKindSleep || r1.NextPause != "30s" {
+		t.Errorf("round 1 next_pause = %q (%q), want 30s (pause)", r1.NextPause, r1.NextPauseKind)
+	}
+	if r2.Dispatches[dispatch.KindTeamRequest]["dry-run"] != 1 {
+		t.Errorf("round 2 dispatches = %+v, want team-request.dry-run=1", r2.Dispatches)
+	}
+}

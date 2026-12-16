@@ -106,6 +106,12 @@ func populateRoundSummary(res *RoundResult, plan pausePlan) {
 			itemDetails = append(itemDetails, detail)
 		}
 	}
+	for _, d := range res.TeamRequest {
+		if msg, detail, ok := recordTeamRequestDecision(res, d); ok {
+			itemErrs = append(itemErrs, msg)
+			itemDetails = append(itemDetails, detail)
+		}
+	}
 	res.Errors = mergeRoundErrors(res.Err, itemErrs, itemDetails)
 
 	if plan.duration > 0 {
@@ -170,6 +176,46 @@ func recordPolicyDecision(res *RoundResult, d policy.Decision) (string, string, 
 		return "", "", false
 	case policy.DecisionError:
 		addDispatchOutcome(res.Dispatches, kind, string(policy.DecisionError))
+		detail := strings.TrimSpace(d.Detail)
+		msg := fmt.Sprintf("%s %s", d.PR, kind)
+		if detail != "" {
+			msg = fmt.Sprintf("%s %s: %s", d.PR, kind, detail)
+		}
+		return msg, detail, true
+	default:
+		return "", "", false
+	}
+}
+
+func recordTeamRequestDecision(res *RoundResult, d dispatch.TeamRequestDecision) (string, string, bool) {
+	kind := d.Kind
+	if kind == "" {
+		kind = dispatch.KindTeamRequest
+	}
+	switch d.Decision {
+	case dispatch.TeamRequestDecisionSkip:
+		reason := d.Reason
+		if reason == "" {
+			reason = dispatch.TeamRequestDecisionSkip
+		}
+		res.Skips[reason]++
+		return "", "", false
+	case dispatch.TeamRequestDecisionDispatch:
+		outcome := d.Outcome
+		if outcome == "" {
+			outcome = "dispatched"
+		}
+		addDispatchOutcome(res.Dispatches, kind, outcome)
+		return "", "", false
+	case dispatch.TeamRequestDecisionDryRun:
+		outcome := d.Outcome
+		if outcome == "" {
+			outcome = dispatch.TeamRequestDecisionDryRun
+		}
+		addDispatchOutcome(res.Dispatches, kind, outcome)
+		return "", "", false
+	case dispatch.TeamRequestDecisionError:
+		addDispatchOutcome(res.Dispatches, kind, dispatch.TeamRequestDecisionError)
 		detail := strings.TrimSpace(d.Detail)
 		msg := fmt.Sprintf("%s %s", d.PR, kind)
 		if detail != "" {

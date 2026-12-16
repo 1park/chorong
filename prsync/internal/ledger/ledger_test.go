@@ -169,3 +169,59 @@ func TestBotRereviewLedgerDedupeAndDailyCap(t *testing.T) {
 		t.Fatalf("CountToday() = %d, %v, want 0", today, err)
 	}
 }
+
+func TestTeamRequestLedgerDedupePRAndDailyCap(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "ledger.jsonl")
+	s := &Store{Path: path}
+	day := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+
+	// Dry-run and failed entries must not count as dispatched for HasDispatchedPR.
+	for _, e := range []Entry{
+		{PR: "acme/widgets#55", HeadSHA: "h1", Kind: KindTeamRequest, Time: day, Outcome: OutcomeDryRun},
+		{PR: "acme/widgets#55", HeadSHA: "h1", Kind: KindTeamRequest, Time: day.Add(time.Minute), Outcome: OutcomeFailed},
+	} {
+		if err := s.Append(e); err != nil {
+			t.Fatalf("Append(%+v) error = %v", e, err)
+		}
+	}
+	seen, err := s.HasDispatchedPR("acme/widgets#55", KindTeamRequest)
+	if err != nil || seen {
+		t.Fatalf("HasDispatchedPR(non-dispatched) = %v, %v, want false", seen, err)
+	}
+
+	if err := s.Append(Entry{
+		PR:      "acme/widgets#55",
+		HeadSHA: "h1",
+		Kind:    KindTeamRequest,
+		Time:    day.Add(2 * time.Minute),
+		Outcome: OutcomeDispatched,
+		Detail:  "team=acme/security",
+	}); err != nil {
+		t.Fatalf("Append(dispatched) error = %v", err)
+	}
+
+	reloaded := &Store{Path: path}
+	// Head-level dedupe matches h1, not h2.
+	if got, err := reloaded.HasDispatched("acme/widgets#55", "h1", KindTeamRequest); err != nil || !got {
+		t.Fatalf("HasDispatched(h1) = %v, %v, want true", got, err)
+	}
+	if got, err := reloaded.HasDispatched("acme/widgets#55", "h2", KindTeamRequest); err != nil || got {
+		t.Fatalf("HasDispatched(h2) = %v, %v, want false", got, err)
+	}
+	// PR-level dedupe matches regardless of head, and only for the matching kind/PR.
+	if got, err := reloaded.HasDispatchedPR("acme/widgets#55", KindTeamRequest); err != nil || !got {
+		t.Fatalf("HasDispatchedPR(#55) = %v, %v, want true", got, err)
+	}
+	if got, err := reloaded.HasDispatchedPR("acme/widgets#55", "ci-fix"); err != nil || got {
+		t.Fatalf("HasDispatchedPR(other kind) = %v, %v, want false", got, err)
+	}
+	if got, err := reloaded.HasDispatchedPR("acme/widgets#99", KindTeamRequest); err != nil || got {
+		t.Fatalf("HasDispatchedPR(other PR) = %v, %v, want false", got, err)
+	}
+	// team-request counts toward daily cap.
+	today, err := reloaded.CountToday(day)
+	if err != nil || today != 1 {
+		t.Fatalf("CountToday() = %d, %v, want 1", today, err)
+	}
+}

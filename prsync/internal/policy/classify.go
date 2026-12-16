@@ -72,21 +72,7 @@ func matchesAnyPattern(body string, patterns []*regexp.Regexp) bool {
 }
 
 func isStackedPR(pr scan.PR, defaultBranches []string) bool {
-	if pr.Base == "" {
-		return false
-	}
-	if pr.DefaultBranch != "" {
-		return pr.Base != pr.DefaultBranch
-	}
-	if len(defaultBranches) == 0 {
-		return false
-	}
-	for _, b := range defaultBranches {
-		if pr.Base == b {
-			return false
-		}
-	}
-	return true
+	return scan.IsStacked(pr, defaultBranches)
 }
 
 // BotLoginMatches reports whether two GitHub logins refer to the same bot

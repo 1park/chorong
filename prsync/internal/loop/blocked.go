@@ -94,7 +94,7 @@ func (t *BlockedTracker) Update(doc scan.Document, res RoundResult, now time.Tim
 		}
 		key := blockedTabKey(pr)
 		seen[key] = struct{}{}
-		if isTabBlocked(pr, res.Dispatch.Results, res.CIFixInbox) {
+		if isTabBlocked(pr, res.Dispatch.Results, res.CIFixInbox, res.TeamRequest) {
 			if _, ok := t.Since[key]; !ok {
 				t.Since[key] = now
 			}
@@ -146,13 +146,21 @@ func blockedMinutesFromMap(since map[string]time.Time, pr scan.PR, now time.Time
 	return mins
 }
 
-func isTabBlocked(pr scan.PR, dispatchItems, inboxItems []dispatch.Item) bool {
+func isTabBlocked(pr scan.PR, dispatchItems, inboxItems []dispatch.Item, teamReqs []dispatch.TeamRequestDecision) bool {
 	if pr.Tab == nil {
 		return false
 	}
 	if pr.Tab.AgentStatus == "blocked" {
 		return true
 	}
-	return hasPRItemAction(dispatchItems, pr.Repo, pr.Number, dispatch.ActionDispatchedBlocked) ||
-		hasPRItemAction(inboxItems, pr.Repo, pr.Number, dispatch.ActionDispatchedBlocked)
+	if hasPRItemAction(dispatchItems, pr.Repo, pr.Number, dispatch.ActionDispatchedBlocked) ||
+		hasPRItemAction(inboxItems, pr.Repo, pr.Number, dispatch.ActionDispatchedBlocked) {
+		return true
+	}
+	for _, d := range teamReqs {
+		if d.Repo == pr.Repo && d.Number == pr.Number && d.Outcome == "blocked" {
+			return true
+		}
+	}
+	return false
 }

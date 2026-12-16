@@ -46,6 +46,7 @@ type JudgmentInput struct {
 	Dispatch           dispatch.Document
 	CIFixInbox         []dispatch.Item
 	BotRereview        []policy.Decision
+	TeamRequest        []dispatch.TeamRequestDecision
 	RereviewPreview    []policy.Decision
 	InboxRequests      []dispatch.InboxRequest
 	InboxDir           string
@@ -71,6 +72,9 @@ func PopulateNeedsJudgment(ctx context.Context, res *RoundResult, in JudgmentInp
 	}
 	if len(in.BotRereview) == 0 && len(res.BotRereview) > 0 {
 		in.BotRereview = res.BotRereview
+	}
+	if len(in.TeamRequest) == 0 && len(res.TeamRequest) > 0 {
+		in.TeamRequest = res.TeamRequest
 	}
 	if len(in.RereviewPreview) == 0 && len(res.RereviewPreview) > 0 {
 		in.RereviewPreview = res.RereviewPreview
@@ -160,7 +164,7 @@ func evaluateScanPRJudgments(
 				Reason:  ReasonAmbiguousTab,
 				Detail:  detail,
 			})
-		} else if pr.TabUnknown == "" && !openedTabInRound(pr, in.Dispatch.Results, in.CIFixInbox) {
+		} else if pr.TabUnknown == "" && !openedTabInRound(pr, in.Dispatch.Results, in.CIFixInbox, in.TeamRequest) {
 			c.add(JudgmentItem{
 				Repo:    pr.Repo,
 				PR:      pr.Number,
@@ -168,7 +172,7 @@ func evaluateScanPRJudgments(
 				Reason:  ReasonNoTab,
 			})
 		}
-	} else if isTabBlocked(pr, in.Dispatch.Results, in.CIFixInbox) {
+	} else if isTabBlocked(pr, in.Dispatch.Results, in.CIFixInbox, in.TeamRequest) {
 		mins := blockedMinutesFromMap(in.BlockedSince, pr, now)
 		c.add(JudgmentItem{
 			Repo:    pr.Repo,
@@ -435,9 +439,17 @@ func ambiguousTabMatch(pr scan.PR, warnings []string) (string, bool) {
 	return "", false
 }
 
-func openedTabInRound(pr scan.PR, dispatchItems, inboxItems []dispatch.Item) bool {
-	return hasPRItemAction(dispatchItems, pr.Repo, pr.Number, dispatch.ActionOpenedTabAndDispatched) ||
-		hasPRItemAction(inboxItems, pr.Repo, pr.Number, dispatch.ActionOpenedTabAndDispatched)
+func openedTabInRound(pr scan.PR, dispatchItems, inboxItems []dispatch.Item, teamReqs []dispatch.TeamRequestDecision) bool {
+	if hasPRItemAction(dispatchItems, pr.Repo, pr.Number, dispatch.ActionOpenedTabAndDispatched) ||
+		hasPRItemAction(inboxItems, pr.Repo, pr.Number, dispatch.ActionOpenedTabAndDispatched) {
+		return true
+	}
+	for _, d := range teamReqs {
+		if d.Repo == pr.Repo && d.Number == pr.Number && d.TabID != "" && d.Decision == dispatch.TeamRequestDecisionDispatch {
+			return true
+		}
+	}
+	return false
 }
 
 func hasPRItemAction(items []dispatch.Item, repo string, number int, action string) bool {

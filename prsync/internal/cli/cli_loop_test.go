@@ -1974,3 +1974,304 @@ func TestCLILoopDispatchCatchupRetrySkipsInRoundOutput(t *testing.T) {
 		t.Fatalf("round 2 skips = %+v, want skipped_deduped=1", r2.Skips)
 	}
 }
+
+func TestCLILoopTeamRequestDispatch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ghBin, herdrBin := fixtureBins(t)
+
+	writeSearchAndView := func(t *testing.T, dir, headSHA, baseRef string, isDraft bool, reviewRequestsJSON string) (string, string) {
+		t.Helper()
+		searchPath := filepath.Join(dir, "search.json")
+		prViewPath := filepath.Join(dir, "pr-view.json")
+		writeFile(t, searchPath, fmt.Sprintf(`{
+  "data": {
+    "search": {
+      "nodes": [
+        {
+          "number": 123,
+          "title": "[PROJ-123] Fix the widget",
+          "url": "https://github.com/acme/widgets/pull/123",
+          "state": "OPEN",
+          "baseRefName": %q,
+          "headRefName": "fix-widget",
+          "headRefOid": %q,
+          "updatedAt": "2026-01-01T10:00:00Z",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "isDraft": %t,
+          "reviewDecision": "REVIEW_REQUIRED",
+          "reviewRequests": {"nodes": %s}
+        }
+      ]
+    }
+  }
+}`, baseRef, headSHA, isDraft, reviewRequestsJSON))
+		writeFile(t, prViewPath, fmt.Sprintf(`{
+  "number": 123,
+  "title": "[PROJ-123] Fix the widget",
+  "url": "https://github.com/acme/widgets/pull/123",
+  "state": "OPEN",
+  "baseRefName": %q,
+  "headRefName": "fix-widget",
+  "headRefOid": %q,
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "CLEAN",
+  "isDraft": %t,
+  "reviewDecision": "REVIEW_REQUIRED",
+  "reviewRequests": [],
+  "latestReviews": [],
+  "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+}`, baseRef, headSHA, isDraft))
+		return searchPath, prViewPath
+	}
+
+	teamReqNodes := `[{"requestedReviewer":{"__typename":"Team","name":"Security","slug":"security"}}]`
+	emptyThreads := emptyReviewThreadsFile(t)
+
+	t.Run("dry_run_records_decision_without_sending", func(t *testing.T) {
+		dir := t.TempDir()
+		searchPath, prViewPath := writeSearchAndView(t, dir, "sha1", "main", false, teamReqNodes)
+		promptLog := filepath.Join(dir, "prompts.log")
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+		t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath)
+		t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyThreads)
+		t.Setenv("HERDR_FAKE_PROMPT_LOG", promptLog)
+
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(dir, "state.json"),
+			"team_request_dispatch=dry-run",
+			"team_request_teams=acme/security",
+			"team_request_prompt_template=Run /pre-review for {{.Team}} on {{.Repo}}#{{.Number}}",
+			"loop_quiet_pause=0s",
+		)
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "1"}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("dry-run exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+		}
+		var rr loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &rr); err != nil {
+			t.Fatalf("decode round: %v\n%s", err, stdout.String())
+		}
+		if len(rr.TeamRequest) != 1 || rr.TeamRequest[0].Decision != dispatch.TeamRequestDecisionDryRun || rr.TeamRequest[0].Team != "acme/security" {
+			t.Fatalf("TeamRequest = %+v, want dry-run for acme/security", rr.TeamRequest)
+		}
+		if rr.TeamRequest[0].Prompt != "Run /pre-review for acme/security on acme/widgets#123" {
+			t.Errorf("Prompt = %q", rr.TeamRequest[0].Prompt)
+		}
+		if _, err := os.Stat(promptLog); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal("dry-run sent prompt to herdr")
+		}
+	})
+
+	t.Run("auto_once_head_and_new_head_and_gone", func(t *testing.T) {
+		dir := t.TempDir()
+		searchPath, prViewPath := writeSearchAndView(t, dir, "sha1", "main", false, teamReqNodes)
+		promptLog := filepath.Join(dir, "prompts.log")
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+		t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath)
+		t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyThreads)
+		t.Setenv("HERDR_FAKE_PROMPT_LOG", promptLog)
+
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(dir, "state.json"),
+			"team_request_dispatch=auto",
+			"team_request_teams=acme/security",
+			"team_request_prompt_template=Run /pre-review for {{.Team}} on {{.Repo}}#{{.Number}} ({{.URL}})",
+			"team_request_once=head",
+			"loop_quiet_pause=0s",
+		)
+
+		// Round 1 & 2 on sha1: sends once, skips second round with already_sent_for_head.
+		var stdout, stderr bytes.Buffer
+		code := Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "2"}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("rounds 1-2 exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+		}
+		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("lines = %d, want 2", len(lines))
+		}
+		var r1, r2 loop.RoundResult
+		if err := json.Unmarshal([]byte(lines[0]), &r1); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(lines[1]), &r2); err != nil {
+			t.Fatal(err)
+		}
+		if len(r1.TeamRequest) != 1 || r1.TeamRequest[0].Decision != dispatch.TeamRequestDecisionDispatch || r1.TeamRequest[0].Team != "acme/security" {
+			t.Fatalf("round 1 TeamRequest = %+v, want dispatch", r1.TeamRequest)
+		}
+		if r1.Dispatches[dispatch.KindTeamRequest]["dispatched"] != 1 {
+			t.Fatalf("round 1 dispatches = %+v", r1.Dispatches)
+		}
+		if len(r2.TeamRequest) != 1 || r2.TeamRequest[0].Decision != dispatch.TeamRequestDecisionSkip || r2.TeamRequest[0].Reason != "already_sent_for_head" {
+			t.Fatalf("round 2 TeamRequest = %+v, want skip/already_sent_for_head", r2.TeamRequest)
+		}
+		rawPrompts, err := os.ReadFile(promptLog)
+		if err != nil {
+			t.Fatalf("read prompt log: %v", err)
+		}
+		if !strings.Contains(string(rawPrompts), "Run /pre-review for acme/security on acme/widgets#123") {
+			t.Fatalf("prompt log = %q", string(rawPrompts))
+		}
+
+		// Round 3 with new head sha2 while team request still pending -> dispatches again.
+		searchPath2, prViewPath2 := writeSearchAndView(t, dir, "sha2", "main", false, teamReqNodes)
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath2)
+		t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath2)
+		stdout.Reset()
+		stderr.Reset()
+		code = Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "1"}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("round 3 exit = %d, stderr=%q", code, stderr.String())
+		}
+		var r3 loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &r3); err != nil {
+			t.Fatal(err)
+		}
+		if len(r3.TeamRequest) != 1 || r3.TeamRequest[0].Decision != dispatch.TeamRequestDecisionDispatch {
+			t.Fatalf("round 3 TeamRequest = %+v, want dispatch on new head", r3.TeamRequest)
+		}
+
+		// Round 4: team request gone (member reviewed) -> no_team_request.
+		searchPath3, prViewPath3 := writeSearchAndView(t, dir, "sha3", "main", false, `[]`)
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath3)
+		t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath3)
+		stdout.Reset()
+		stderr.Reset()
+		code = Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "1"}, &stdout, &stderr, executor.NewBasicExecutor())
+		if code != ExitOK {
+			t.Fatalf("round 4 exit = %d, stderr=%q", code, stderr.String())
+		}
+		var r4 loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &r4); err != nil {
+			t.Fatal(err)
+		}
+		if len(r4.TeamRequest) != 1 || r4.TeamRequest[0].Decision != dispatch.TeamRequestDecisionSkip || r4.TeamRequest[0].Reason != "no_team_request" {
+			t.Fatalf("round 4 TeamRequest = %+v, want skip/no_team_request", r4.TeamRequest)
+		}
+	})
+
+	t.Run("once_pr_does_not_resend_on_new_head", func(t *testing.T) {
+		dir := t.TempDir()
+		searchPath, prViewPath := writeSearchAndView(t, dir, "sha1", "main", false, teamReqNodes)
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+		t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath)
+		t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyThreads)
+
+		cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(dir, "state.json"),
+			"team_request_dispatch=auto",
+			"team_request_teams=acme/security",
+			"team_request_prompt_template=Pre-review {{.Team}} on #{{.Number}}",
+			"team_request_once=pr",
+			"loop_quiet_pause=0s",
+		)
+
+		var stdout, stderr bytes.Buffer
+		if code := Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "1"}, &stdout, &stderr, executor.NewBasicExecutor()); code != ExitOK {
+			t.Fatalf("round 1 exit = %d, stderr=%q", code, stderr.String())
+		}
+		searchPath2, prViewPath2 := writeSearchAndView(t, dir, "sha2", "main", false, teamReqNodes)
+		t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath2)
+		t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath2)
+		stdout.Reset()
+		stderr.Reset()
+		if code := Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "1"}, &stdout, &stderr, executor.NewBasicExecutor()); code != ExitOK {
+			t.Fatalf("round 2 exit = %d, stderr=%q", code, stderr.String())
+		}
+		var r2 loop.RoundResult
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &r2); err != nil {
+			t.Fatal(err)
+		}
+		if len(r2.TeamRequest) != 1 || r2.TeamRequest[0].Decision != dispatch.TeamRequestDecisionSkip || r2.TeamRequest[0].Reason != "already_sent_for_pr" {
+			t.Fatalf("round 2 TeamRequest = %+v, want skip/already_sent_for_pr", r2.TeamRequest)
+		}
+	})
+
+	t.Run("held_draft_stacked_and_already_dispatched_this_round", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			baseRef    string
+			isDraft    bool
+			holdLine   string
+			wantReason string
+		}{
+			{name: "held", baseRef: "main", holdLine: "acme/widgets#123\thold reason\n", wantReason: "held"},
+			{name: "draft", baseRef: "main", isDraft: true, wantReason: "draft"},
+			{name: "stacked", baseRef: "feat-parent", wantReason: "stacked_pr"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				searchPath, prViewPath := writeSearchAndView(t, dir, "sha1", tc.baseRef, tc.isDraft, teamReqNodes)
+				t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+				t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath)
+				t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", emptyThreads)
+
+				extra := []string{
+					"team_request_dispatch=auto",
+					"team_request_teams=acme/security",
+					"team_request_prompt_template=Pre-review {{.Team}} on #{{.Number}}",
+					"loop_quiet_pause=0s",
+				}
+				if tc.holdLine != "" {
+					holdPath := filepath.Join(dir, "holds.tsv")
+					writeFile(t, holdPath, tc.holdLine)
+					extra = append(extra, "dispatch_hold_file="+holdPath)
+				}
+				cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(dir, "state.json"), extra...)
+				var stdout, stderr bytes.Buffer
+				if code := Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "1"}, &stdout, &stderr, executor.NewBasicExecutor()); code != ExitOK {
+					t.Fatalf("exit = %d, stderr=%q", code, stderr.String())
+				}
+				var rr loop.RoundResult
+				if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &rr); err != nil {
+					t.Fatal(err)
+				}
+				if len(rr.TeamRequest) != 1 || rr.TeamRequest[0].Decision != dispatch.TeamRequestDecisionSkip || rr.TeamRequest[0].Reason != tc.wantReason {
+					t.Fatalf("TeamRequest = %+v, want skip/%s", rr.TeamRequest, tc.wantReason)
+				}
+			})
+		}
+
+		// PR with an unaddressed comment gets comment dispatch on round 1 ->
+		// team-request skips with already_dispatched_this_round, then dispatches on round 2.
+		t.Run("one_prompt_per_tab_per_round", func(t *testing.T) {
+			dir := t.TempDir()
+			searchPath, prViewPath := writeSearchAndView(t, dir, "sha1", "main", false, teamReqNodes)
+			t.Setenv("GH_FAKE_OPEN_PR_SEARCH_FILE", searchPath)
+			t.Setenv("GH_FAKE_PR_VIEW_FILE", prViewPath)
+			// Leave GH_FAKE_REVIEW_THREADS_FILE unset so the default fixture unaddressed review thread triggers comment dispatch.
+			t.Setenv("GH_FAKE_REVIEW_THREADS_FILE", "")
+
+			cfgPath := writeLiveConfig(t, ghBin, herdrBin, filepath.Join(dir, "state.json"),
+				"team_request_dispatch=auto",
+				"team_request_teams=acme/security",
+				"team_request_prompt_template=Pre-review {{.Team}} on #{{.Number}}",
+				"loop_quiet_pause=0s",
+			)
+			var stdout, stderr bytes.Buffer
+			if code := Execute(context.Background(), []string{"loop", "--config", cfgPath, "--max-rounds", "2"}, &stdout, &stderr, executor.NewBasicExecutor()); code != ExitOK {
+				t.Fatalf("exit = %d, stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+			}
+			lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("lines = %d, want 2", len(lines))
+			}
+			var r1, r2 loop.RoundResult
+			if err := json.Unmarshal([]byte(lines[0]), &r1); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(lines[1]), &r2); err != nil {
+				t.Fatal(err)
+			}
+			if len(r1.Dispatch.Results) != 1 || r1.Dispatch.Results[0].Action != dispatch.ActionDispatched {
+				t.Fatalf("round 1 dispatch = %+v, want comment dispatched", r1.Dispatch.Results)
+			}
+			if len(r1.TeamRequest) != 1 || r1.TeamRequest[0].Decision != dispatch.TeamRequestDecisionSkip || r1.TeamRequest[0].Reason != "already_dispatched_this_round" {
+				t.Fatalf("round 1 TeamRequest = %+v, want skip/already_dispatched_this_round", r1.TeamRequest)
+			}
+			if len(r2.TeamRequest) != 1 || r2.TeamRequest[0].Decision != dispatch.TeamRequestDecisionDispatch {
+				t.Fatalf("round 2 TeamRequest = %+v, want dispatch on retry round", r2.TeamRequest)
+			}
+		})
+	})
+}

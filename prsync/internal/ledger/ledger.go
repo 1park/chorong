@@ -21,6 +21,9 @@ const KindWaiveRepost = "waive-repost"
 // KindBotRereview is the ledger kind for automated bot re-review comments.
 const KindBotRereview = "bot-rereview"
 
+// KindTeamRequest is the ledger kind for team-request dispatches.
+const KindTeamRequest = "team-request"
+
 // Outcome constants recorded in the dispatch ledger.
 const (
 	OutcomeDispatched = "dispatched"
@@ -180,6 +183,24 @@ func (s *Store) HasDispatched(pr, headSHA, kind string) (bool, error) {
 	}
 	for _, e := range entries {
 		if e.PR == pr && e.HeadSHA == headSHA && e.Kind == kind && countsAsDispatched(e.Outcome) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HasDispatchedPR reports whether (pr, kind) already has any dispatched entry
+// in the ledger, regardless of head SHA.
+func (s *Store) HasDispatchedPR(pr, kind string) (bool, error) {
+	if pr == "" || kind == "" {
+		return false, nil
+	}
+	entries, err := s.Load()
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.PR == pr && e.Kind == kind && countsAsDispatched(e.Outcome) {
 			return true, nil
 		}
 	}

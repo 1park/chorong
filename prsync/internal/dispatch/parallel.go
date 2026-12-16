@@ -768,13 +768,21 @@ func appendLedgerEntry(lgr *ledger.Store, c Candidate, cfg config.Config, req Re
 	if kind == "" {
 		kind = candidateKind(c, cfg, req)
 	}
+	detail := item.Detail
+	if c.TeamRequest != nil && c.TeamRequest.Team != "" {
+		if detail != "" {
+			detail = "team=" + c.TeamRequest.Team + "; " + detail
+		} else {
+			detail = "team=" + c.TeamRequest.Team
+		}
+	}
 	if err := lgr.Append(ledger.Entry{
 		PR:      prKey(c.Repo, c.Number),
 		HeadSHA: headSHA,
 		Kind:    kind,
 		Time:    now,
 		Outcome: outcome,
-		Detail:  item.Detail,
+		Detail:  detail,
 	}); err != nil {
 		return fmt.Errorf("append ledger: %w", err)
 	}

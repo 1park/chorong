@@ -55,6 +55,7 @@ type Entry struct {
 	DispatchedMergeQueueFixSHA string            `json:"dispatched_merge_queue_fix_sha,omitempty"` //nolint:tagliatelle // brief outbound contract
 	DispatchedMergeSHA         string            `json:"dispatched_merge_sha,omitempty"`           //nolint:tagliatelle // brief outbound contract
 	DispatchedMergeAt          string            `json:"dispatched_merge_at,omitempty"`            //nolint:tagliatelle // outbound contract
+	DispatchedTeamRequestSHA   string            `json:"dispatched_team_request_sha,omitempty"`    //nolint:tagliatelle // outbound contract
 	PostedHeadSHA              string            `json:"posted_head_sha,omitempty"`                //nolint:tagliatelle // brief outbound contract
 	PostedBody                 string            `json:"posted_body,omitempty"`                    //nolint:tagliatelle // brief outbound contract
 	DispatchedAt               string            `json:"dispatched_at"`                            //nolint:tagliatelle // brief outbound contract
@@ -264,6 +265,7 @@ func (s State) Record(key string, commentIDs []string, at time.Time) {
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
 		DispatchedMergeAt:          prev.DispatchedMergeAt,
+		DispatchedTeamRequestSHA:   prev.DispatchedTeamRequestSHA,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),
@@ -351,6 +353,7 @@ func (s State) RecordHead(key, sha string, at time.Time) {
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
 		DispatchedMergeAt:          prev.DispatchedMergeAt,
+		DispatchedTeamRequestSHA:   prev.DispatchedTeamRequestSHA,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               ts,
@@ -381,6 +384,7 @@ func (s State) RecordCIFix(key, sha string, at time.Time) {
 		DispatchedMergeQueueFixSHA: prev.DispatchedMergeQueueFixSHA,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
 		DispatchedMergeAt:          prev.DispatchedMergeAt,
+		DispatchedTeamRequestSHA:   prev.DispatchedTeamRequestSHA,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),
@@ -411,6 +415,7 @@ func (s State) RecordMergeQueueFix(key, sha string, at time.Time) {
 		DispatchedMergeQueueFixSHA: sha,
 		DispatchedMergeSHA:         prev.DispatchedMergeSHA,
 		DispatchedMergeAt:          prev.DispatchedMergeAt,
+		DispatchedTeamRequestSHA:   prev.DispatchedTeamRequestSHA,
 		PostedHeadSHA:              prev.PostedHeadSHA,
 		PostedBody:                 prev.PostedBody,
 		DispatchedAt:               at.UTC().Format(time.RFC3339),
@@ -436,6 +441,18 @@ func (s State) RecordMerge(key, sha string, at time.Time) {
 	entry.DispatchedMergeSHA = sha
 	entry.DispatchedMergeAt = ts
 	entry.DispatchedAt = ts
+	s[key] = entry
+}
+
+// RecordTeamRequest stores the head SHA for a team-request dispatch. Every
+// other field on the PR entry is preserved.
+func (s State) RecordTeamRequest(key, sha string, at time.Time) {
+	entry := s[key]
+	ts := at.UTC().Format(time.RFC3339)
+	entry.DispatchedTeamRequestSHA = sha
+	if entry.DispatchedAt == "" {
+		entry.DispatchedAt = ts
+	}
 	s[key] = entry
 }
 
