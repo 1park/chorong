@@ -121,12 +121,17 @@ arrow keys or `j`/`k` to choose 5, 15, or 30 minutes. Custom time accepts
 the same formats as Snooze, such as `45m`, `17:30`, or `mon 9:00`.
 Set `ui.keys["compose.sendLater"]` to change the shortcut.
 
-Press `g` then `l` to open Scheduled messages. Select a pending message
-and press `d` to cancel it before dispatch. Press `r` to refresh the list.
+Open **Scheduled** in the sidebar or press `g` then `l`. Select a pending
+message and press `d` to cancel it before dispatch. The list refreshes
+while open. Press `r` to refresh immediately.
 Messages are picked up on the local Decide service's next follow pass,
-even when the Inbox is closed. A queued message was accepted by the
-transport and may still be awaiting delivery. Check failed or interrupted
-messages before sending again.
+even when the Inbox is closed. **Pending** messages are reserved for a
+future send. **Queued** messages have been accepted by the transport and
+are awaiting delivery confirmation. **Delivered** means delivery has
+been confirmed. **Recorded locally** means the message was saved without
+a transport delivery. Check failed or interrupted entries before sending
+anything again. A queued reservation made by an older version may keep its
+queued label when only the thread was saved for a reply.
 
 ## Persistent drafts
 

@@ -37,6 +37,7 @@ type ScheduledMessage struct {
 	Targets   []ReplyTarget `json:"targets,omitempty"`
 	Status    string        `json:"status"`
 	Result    string        `json:"result,omitempty"`
+	MessageAt time.Time     `json:"messageAt,omitzero"`
 	Error     string        `json:"error,omitempty"`
 }
 
@@ -60,7 +61,7 @@ func (l *Ledger) ScheduleMessage(message ScheduledMessage) (ScheduledMessage, er
 	message.ID = rand.Text()
 	message.At = message.At.UTC()
 	message.Status = ScheduledPending
-	message.Result, message.Error = "", ""
+	message.Result, message.MessageAt, message.Error = "", time.Time{}, ""
 	_, err := l.withScheduled(func(entries *[]ScheduledMessage) bool {
 		*entries = append(*entries, message)
 		return true
@@ -68,9 +69,71 @@ func (l *Ledger) ScheduleMessage(message ScheduledMessage) (ScheduledMessage, er
 	return message, err
 }
 
-// ScheduledMessages lists reservations, including outcomes for manual review.
+// ScheduledMessages lists reservations and resolves queued outcomes from the
+// corresponding message delivery records.
 func (l *Ledger) ScheduledMessages() ([]ScheduledMessage, error) {
-	return l.withScheduled(nil)
+	entries, err := l.withScheduled(nil)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(entries, func(entry ScheduledMessage) bool {
+		return entry.Status == ScheduledQueued && entry.Result != ""
+	}) {
+		return entries, nil
+	}
+	items, err := l.List()
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*Item, len(items))
+	for i := range items {
+		byID[items[i].ID] = &items[i]
+	}
+	for i := range entries {
+		if entries[i].Status == ScheduledQueued {
+			entries[i].refreshDelivery(byID[entries[i].Result])
+		}
+	}
+	return entries, nil
+}
+
+// refreshDelivery uses the delivery records for this message alone. A
+// reservation may have multiple targets, and all must confirm delivery.
+func (entry *ScheduledMessage) refreshDelivery(item *Item) {
+	if item == nil {
+		return
+	}
+	at := entry.MessageAt
+	if at.IsZero() {
+		// Older reservations only identify the thread. A new note
+		// created that thread, while a reply could be any message in it.
+		if entry.Thread != "" || len(item.Messages) == 0 {
+			return
+		}
+		at = item.Messages[0].Time
+	}
+	delivered := false
+	var failed *Delivery
+	for i := range item.Delivery {
+		d := &item.Delivery[i]
+		if !d.Compose || !d.Message.Equal(at) {
+			continue
+		}
+		if d.State() == OutcomeWaiting || d.Pending() {
+			return
+		}
+		switch d.State() {
+		case OutcomeFailed:
+			failed = d
+		case OutcomeDelivered:
+			delivered = true
+		}
+	}
+	if failed != nil {
+		entry.Status, entry.Error = ScheduledFailed, failed.Error
+	} else if delivered {
+		entry.Status = ScheduledDelivered
+	}
 }
 
 // CancelScheduled removes a reservation before the dispatcher claims it.
@@ -92,10 +155,17 @@ func (l *Ledger) CancelScheduled(id string) error {
 	return err
 }
 
+// ScheduledDispatchResult links a reservation to the message produced by dispatch.
+type ScheduledDispatchResult struct {
+	Status    string
+	Thread    string
+	MessageAt time.Time
+}
+
 // DispatchScheduled claims due reservations before invoking send. A separate
 // process lock lets readers and cancellations proceed while delivery runs.
 // Finding a claim after taking that lock means its dispatcher has exited.
-func (l *Ledger) DispatchScheduled(now time.Time, send func(ScheduledMessage) (status, thread string, err error)) error {
+func (l *Ledger) DispatchScheduled(now time.Time, send func(ScheduledMessage) (ScheduledDispatchResult, error)) error {
 	//nolint:gosec // operator-local state file
 	f, err := os.OpenFile(filepath.Join(l.dir, "scheduled-dispatch.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -128,32 +198,35 @@ func (l *Ledger) DispatchScheduled(now time.Time, send func(ScheduledMessage) (s
 		if entry.Status != ScheduledPending || entry.At.After(now) {
 			continue
 		}
-		claimed, err := l.updateScheduled(entry.ID, ScheduledPending, ScheduledDispatching, "", "")
+		claimed, err := l.updateScheduled(entry.ID, ScheduledPending, ScheduledDispatchResult{Status: ScheduledDispatching}, "")
 		if err != nil {
 			return err
 		}
 		if !claimed {
 			continue
 		}
-		status, thread, sendErr := send(entry)
+		result, sendErr := send(entry)
 		var detail string
 		if sendErr != nil {
-			status, detail = ScheduledFailed, sendErr.Error()
+			result.Status, detail = ScheduledFailed, sendErr.Error()
 		}
-		if _, err := l.updateScheduled(entry.ID, ScheduledDispatching, status, thread, detail); err != nil {
+		if _, err := l.updateScheduled(entry.ID, ScheduledDispatching, result, detail); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (l *Ledger) updateScheduled(id, from, to, result, detail string) (bool, error) {
+func (l *Ledger) updateScheduled(id, from string, result ScheduledDispatchResult, detail string) (bool, error) {
 	var changed bool
 	_, err := l.withScheduled(func(entries *[]ScheduledMessage) bool {
 		for i := range *entries {
 			entry := &(*entries)[i]
 			if entry.ID == id && entry.Status == from {
-				entry.Status, entry.Result, entry.Error = to, result, detail
+				entry.Status = result.Status
+				entry.Result = result.Thread
+				entry.MessageAt = result.MessageAt
+				entry.Error = detail
 				changed = true
 				return true
 			}
