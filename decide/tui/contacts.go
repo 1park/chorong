@@ -630,37 +630,14 @@ func (m *Model) contactsScreen(width int) []screenLine {
 	return lines
 }
 
-// contactName is the row label, including a plain aka suffix. The row
-// style paints the whole line; a pre-rendered suffix would reset it.
-func (m *Model) contactName(row contact) string {
-	if len(row.Aka) == 0 {
-		return row.Name
-	}
-	return row.Name + " " + akaSuffix(row)
-}
-
-// akaSuffix is the other names a merged row shows.
-func akaSuffix(row contact) string {
-	return "aka " + strings.Join(row.Aka, ", ")
-}
-
-// contactCell is the name column. dimAka is set only for a row with no
-// style of its own. A reverse or faint row must not contain a reset,
-// or the highlight stops at the aka suffix.
-func (m *Model) contactCell(row contact, dimAka bool) string {
-	if len(row.Aka) == 0 || !dimAka {
-		return m.contactName(row)
-	}
-	useStyles()
-	return row.Name + " " + dimNav.Render(akaSuffix(row))
-}
-
-// starredCell is the name column with the favorite mark.
-func (m *Model) starredCell(row contact, dimAka bool) string {
+// starredCell is the name column with the favorite mark. The row shows
+// the canonical name only: other names (aka) are in the detail panel and
+// in search results (user, decide R-299).
+func (m *Model) starredCell(row contact) string {
 	if m.isFavorite(row.Name) {
-		return favoriteMark + " " + m.contactCell(row, dimAka)
+		return favoriteMark + " " + row.Name
 	}
-	return m.contactCell(row, dimAka)
+	return row.Name
 }
 
 // contactRowStyle is the highlight for contact row i. dimAka is true
@@ -689,20 +666,8 @@ func (m *Model) highlightedContactCell(row contact, match recipientMatch, style 
 	if dimAka {
 		suffixStyle = dimNav
 	}
-	if len(row.Aka) > 0 {
-		b.WriteString(style.Render(" "))
-		b.WriteString(suffixStyle.Render("aka "))
-		for j, a := range row.Aka {
-			if j > 0 {
-				b.WriteString(suffixStyle.Render(", "))
-			}
-			if a == match.alias {
-				b.WriteString(paintSpans(a, suffixStyle, match.aliasSpans))
-			} else {
-				b.WriteString(suffixStyle.Render(a))
-			}
-		}
-	} else if match.alias != "" && len(match.nameSpans) == 0 {
+	// Only the aka the search matched, so the row says why it is listed.
+	if match.alias != "" && len(match.nameSpans) == 0 {
 		b.WriteString(style.Render(" "))
 		b.WriteString(suffixStyle.Render("aka "))
 		b.WriteString(paintSpans(match.alias, suffixStyle, match.aliasSpans))
@@ -721,9 +686,9 @@ func (m *Model) contactTable(width int, now time.Time, rows []contact) []screenL
 	headers := []string{"name", "state", "liveness", "open", "activity"}
 	loc := m.zone()
 	cell := func(row contact, i int) ([]string, lipgloss.Style) {
-		style, dimAka := m.contactRowStyle(row, i)
+		style, _ := m.contactRowStyle(row, i)
 		return []string{
-			m.starredCell(row, dimAka),
+			m.starredCell(row),
 			row.stateLabel(),
 			row.liveLabel(),
 			strconv.Itoa(row.Open),

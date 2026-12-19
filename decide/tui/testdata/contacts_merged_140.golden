@@ -1,7 +1,7 @@
 [1m┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐[0m
-│Inbox        2 name                      state  liveness open activity                            [1mcoord/primary[0m                           │
-│Snoozed      0 [7mcoord/primary aka primary active alive    1    today 15:01 · in 1m                [0m state      active                       │
-│Answered     0 coord/backup [2maka backup[0m   active alive    1    15:00 · now                         liveness   alive                        │
+│Inbox        2 name          state  liveness open activity                                        [1mcoord/primary[0m                           │
+│Snoozed      0 [7mcoord/primary active alive    1    today 15:01 · in 1m                            [0m state      active                       │
+│Answered     0 coord/backup  active alive    1    15:00 · now                                     liveness   alive                        │
 │Done         0                                                                                    when       -                            │
 │Withdrawn    0                                                                                    items      1 open, 0 answered, 0 done,  │
 │Status                                                                                                       0 withdrawn                  │
