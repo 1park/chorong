@@ -12,10 +12,30 @@ import (
 
 type schedulePicker struct {
 	message      decide.ScheduledMessage
+	lookup       string
+	resetFor     string
+	resets       []scheduleResetOption
 	cursor       int
 	custom       string
 	routeWarning string
 	error        string
+}
+
+// ScheduleResets holds the upcoming reset times for one recipient.
+type ScheduleResets struct {
+	FiveHour time.Time
+	Weekly   time.Time
+}
+
+type scheduleResetOption struct {
+	label string
+	at    time.Time
+}
+
+type scheduleResetMsg struct {
+	picker    *schedulePicker
+	recipient string
+	resets    ScheduleResets
 }
 
 type scheduledList struct {
@@ -64,7 +84,46 @@ func (m *Model) beginSchedule(kind composerKind) {
 	case composerReply:
 		message.Thread = m.detail.ID
 	}
-	m.schedule = &schedulePicker{message: message}
+	m.schedule = &schedulePicker{message: message, lookup: m.scheduleRecipient(message)}
+}
+
+func (m *Model) scheduleRecipient(message decide.ScheduledMessage) string {
+	if message.Thread == "" {
+		return message.Recipient
+	}
+	if m.detail != nil && m.detail.ID == message.Thread && !m.detail.HasOtherWorker() && !m.detail.NotifyClosed && len(m.detail.DigestManagers) == 0 {
+		return m.detail.Owner
+	}
+	return ""
+}
+
+func (m *Model) scheduleResetCmd() tea.Cmd {
+	p, lookup := m.schedule, m.scheduleResets
+	if p == nil || p.lookup == "" || lookup == nil {
+		return nil
+	}
+	recipient := p.lookup
+	p.lookup = ""
+	return func() tea.Msg { return scheduleResetMsg{picker: p, recipient: recipient, resets: lookup(recipient)} }
+}
+
+func (m *Model) applyScheduleResets(msg scheduleResetMsg) {
+	p := m.schedule
+	if p == nil || p != msg.picker {
+		return
+	}
+	p.resetFor = msg.recipient
+	customSelected := p.cursor == len(sendDelays)
+	now := m.now()
+	for _, preset := range []scheduleResetOption{{"After 5h reset", msg.resets.FiveHour}, {"After weekly reset", msg.resets.Weekly}} {
+		if preset.at.After(now) {
+			preset.at = preset.at.Add(time.Second)
+			p.resets = append(p.resets, preset)
+		}
+	}
+	if customSelected {
+		p.cursor += len(p.resets)
+	}
 }
 
 func (m *Model) scheduleKey(key tea.KeyMsg) {
@@ -79,7 +138,7 @@ func (m *Model) scheduleKey(key tea.KeyMsg) {
 		}
 		return
 	}
-	customIndex := len(sendDelays)
+	customIndex := len(sendDelays) + len(p.resets)
 	switch key.Type {
 	case tea.KeyUp:
 		p.cursor = max(0, p.cursor-1)
@@ -113,6 +172,12 @@ func (m *Model) scheduleKey(key tea.KeyMsg) {
 		p.error = ""
 		if p.cursor < len(sendDelays) {
 			p.message.At = m.now().Add(sendDelays[p.cursor])
+		} else if p.cursor < customIndex {
+			if m.scheduleRecipient(p.message) != p.resetFor {
+				p.error = "The recipient changed. Reopen Send later to refresh the reset times."
+				return
+			}
+			p.message.At = p.resets[p.cursor-len(sendDelays)].at
 		} else {
 			at, err := m.parseCustomTime(p.custom)
 			if err != nil {
@@ -158,11 +223,15 @@ func (m *Model) scheduleLines() []screenLine {
 		for i, delay := range sendDelays {
 			lines = append(lines, scheduleRow(i == p.cursor, fmt.Sprintf("%dm", int(delay.Minutes()))))
 		}
+		for i, preset := range p.resets {
+			lines = append(lines, scheduleRow(len(sendDelays)+i == p.cursor, preset.label+"  "+preset.at.In(m.zone()).Format("Jan 2 15:04")))
+		}
+		customIndex := len(sendDelays) + len(p.resets)
 		text := p.custom
-		if p.cursor == len(sendDelays) {
+		if p.cursor == customIndex {
 			text = withCursor(text, len([]rune(text)))
 		}
-		lines = append(lines, scheduleRow(p.cursor == len(sendDelays), "Custom time  "+text),
+		lines = append(lines, scheduleRow(p.cursor == customIndex, "Custom time  "+text),
 			screenLine{text: "↑/↓ or j/k choose · Enter schedule · Esc back"},
 			screenLine{text: "Custom time  " + customTimeExamples})
 	}

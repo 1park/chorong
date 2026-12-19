@@ -97,6 +97,7 @@ var Folders = []struct {
 // with Key and Reload.
 type Model struct {
 	schedule          *schedulePicker
+	scheduleResets    func(string) ScheduleResets
 	scheduled         *scheduledList
 	Dir               string
 	Now               func() time.Time

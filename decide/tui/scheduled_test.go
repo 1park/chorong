@@ -113,6 +113,44 @@ func TestScheduleComposerShortcutAndCancel(t *testing.T) {
 	}
 }
 
+func TestScheduleQuotaPresetSelection(t *testing.T) {
+	m, led, _ := composerModel(t, composerNote)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	m.scheduleResets = func(recipient string) ScheduleResets {
+		if recipient != m.Targets[0].Name {
+			t.Fatalf("recipient = %q, want %q", recipient, m.Targets[0].Name)
+		}
+		return ScheduleResets{FiveHour: now.Add(2 * time.Hour), Weekly: now.Add(48 * time.Hour)}
+	}
+	typeDraft(t, m)
+	m.beginSchedule(composerNote)
+	m.Update(m.scheduleResetCmd()())
+	press(t, m, "jjj\r")
+	messages, err := led.ScheduledMessages()
+	want := now.Add(2*time.Hour + time.Second)
+	if err != nil || len(messages) != 1 || !messages[0].At.Equal(want) {
+		t.Fatalf("reservation = %+v, err = %v, want at %v", messages, err, want)
+	}
+}
+
+func TestScheduleQuotaLookupPreservesCustomTime(t *testing.T) {
+	m, _, _ := composerModel(t, composerNote)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	m.scheduleResets = func(string) ScheduleResets {
+		return ScheduleResets{FiveHour: now.Add(time.Hour)}
+	}
+	typeDraft(t, m)
+	m.beginSchedule(composerNote)
+	lookup := m.scheduleResetCmd()
+	press(t, m, "45m")
+	m.Update(lookup())
+	if m.schedule == nil || m.schedule.custom != "45m" || m.schedule.cursor != len(sendDelays)+1 {
+		t.Fatalf("async reset lookup changed custom selection: %+v", m.schedule)
+	}
+}
+
 func TestSendLaterPresetNavigation(t *testing.T) {
 	m, led, _ := composerModel(t, composerNote)
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)

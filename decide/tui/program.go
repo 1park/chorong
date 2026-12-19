@@ -91,6 +91,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if extEdit := m.externalEditCmd(); extEdit != nil {
 		cmd = tea.Batch(cmd, extEdit)
 	}
+	if lookup := m.scheduleResetCmd(); lookup != nil {
+		cmd = tea.Batch(cmd, lookup)
+	}
 	return next, cmd
 }
 
@@ -124,6 +127,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.MouseMsg:
 		return m.updateMouse(msg)
+	case scheduleResetMsg:
+		m.applyScheduleResets(msg)
+		return m, nil
 	case reloadMsg:
 		next, cmd := m.updateReload()
 		if bus := m.busReload(); bus != nil {
