@@ -635,21 +635,20 @@ func TestContactsResolveDuplicateNames(t *testing.T) {
 	if slicesAKA != strings.Join(wantAka, ",") {
 		t.Fatalf("aka %q", got["coord/primary"].Aka)
 	}
-	text := contactNameText(got["coord/primary"])
-	if !strings.Contains(text, "aka "+strings.Join(wantAka, ", ")) {
+	if text := contactNameText(got["coord/primary"]); text != "coord/primary" {
 		t.Fatalf("name cell %q", text)
 	}
 	only := buildContacts([]decide.Item{
 		{Owner: "primary", State: decide.StateOpen, CreatedAt: now, Kind: decide.KindRelay},
 	}, []Target{{Name: "coord/primary", Live: "alive", Bus: true}}, true, nil)
-	if len(only) != 1 || only[0].Name != "coord/primary" || !strings.Contains(contactNameText(only[0]), "aka primary") {
-		t.Fatalf("primary row %+v %q", only, contactNameText(only[0]))
+	if len(only) != 1 || only[0].Name != "coord/primary" || strings.Join(only[0].Aka, ",") != "primary" {
+		t.Fatalf("primary row %+v", only)
 	}
 }
 
 func contactNameText(c contact) string {
 	m := &Model{}
-	return m.contactName(c)
+	return m.starredCell(c)
 }
 
 func TestAliasKeyMergesTheSelectedContact(t *testing.T) {
@@ -683,9 +682,8 @@ func TestAliasKeyMergesTheSelectedContact(t *testing.T) {
 	if got := contactNames(m.contacts); strings.Join(got, ",") != "coord/primary" {
 		t.Fatalf("contacts %q", got)
 	}
-	view := m.View()
-	if !strings.Contains(view, "aka old-label") {
-		t.Fatalf("view missing aka\n%s", view)
+	if aka := m.contacts[0].Aka; strings.Join(aka, ",") != "old-label" {
+		t.Fatalf("aka %q", aka)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(data), "old-label") || !strings.Contains(string(data), "coord/primary") {
@@ -737,18 +735,15 @@ func TestMergedRowSelectionRunsToTheEnd(t *testing.T) {
 	m.width = 140
 	view := m.View()
 	// The detail panel also names the selected contact, so find the rows
-	// by their aka suffix.
-	selected := lineContaining(view, "aka primary")
-	other := lineContaining(view, "aka backup")
+	// by name and state.
+	selected := lineContainingAll(view, "coord/primary", "active")
+	other := lineContainingAll(view, "coord/backup", "active")
 	if selected == "" || other == "" || selected == other {
 		t.Fatalf("merged rows\n%s", view)
 	}
-	assertReverseRunsThrough(t, selected, "aka primary")
+	assertReverseRunsThrough(t, selected, "coord/primary")
 	if strings.Contains(other, "\x1b[7m") {
 		t.Fatalf("non-selected row is reversed\n%s", other)
-	}
-	if got := sgrBeforeLine(t, other, "aka backup"); !sgrFaint(got) {
-		t.Fatalf("aka sgr %q\n%s", got, other)
 	}
 	checkGolden(t, "contacts_merged_140.golden", view)
 }
@@ -775,8 +770,8 @@ func TestComposeToLiveContactFocusesTheText(t *testing.T) {
 func TestComposeToMergedRowUsesTheCanonicalName(t *testing.T) {
 	m := openContacts(t, []string{"primary"}, `[{"name":"coord/primary","liveness":"alive"}]`)
 	selectContact(t, m, "coord/primary")
-	if !strings.Contains(m.View(), "aka primary") {
-		t.Fatalf("row is not merged\n%s", m.View())
+	if got := contactNames(m.contacts); strings.Join(got, ",") != "coord/primary" {
+		t.Fatalf("row is not merged %q", got)
 	}
 	press(t, m, "c")
 	assertComposeRecipient(t, m, "coord/primary")
@@ -956,5 +951,28 @@ func TestContactDetailPanel(t *testing.T) {
 	press(t, m, "i")
 	if strings.Contains(m.View(), "deliveries") {
 		t.Fatal("i did not hide the panel")
+	}
+}
+
+// The row shows the canonical name only; aka stays in the detail panel
+// and in a search that matched through it (user, decide R-299).
+func TestContactRowHidesAkaButDetailAndSearchKeepIt(t *testing.T) {
+	m := openContacts(t, []string{"backup", "primary"}, `[
+		{"name":"coord/backup","liveness":"alive"},
+		{"name":"coord/primary","liveness":"alive"}
+	]`)
+	selectContact(t, m, "coord/primary")
+	m.width = 140
+	view := m.View()
+	if row := lineContaining(view, "coord/backup"); row == "" || strings.Contains(row, "aka") {
+		t.Fatalf("row shows aka %q\n%s", row, view)
+	}
+	if detail := lineContaining(view, "aka "); !strings.Contains(detail, "primary") {
+		t.Fatalf("detail lost aka\n%s", view)
+	}
+	row := contact{Name: "nav/lead", Aka: []string{"old-tab", "other"}}
+	hit := m.highlightedContactCell(row, recipientMatch{alias: "old-tab", aliasSpans: []matchSpan{{0, 3}}}, plainLine, true)
+	if !strings.Contains(hit, "aka ") || !strings.Contains(hit, "tab") || strings.Contains(hit, "other") {
+		t.Fatalf("alias search cell %q", hit)
 	}
 }
